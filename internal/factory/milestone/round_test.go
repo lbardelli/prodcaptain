@@ -81,6 +81,10 @@ func (f *fixture) schemas(t *testing.T, names ...string) {
 // the report, and records the report's results.
 func (f *fixture) reported(t *testing.T, issues string, results ...ReportIssue) {
 	t.Helper()
+	// milestone.round decides the round from the report.
+	if err := os.Remove(filepath.Join(f.dir, RoundFile)); err != nil {
+		t.Fatal(err)
+	}
 	f.milestone(t, issues)
 	if res, err := f.call(t, context.Background(), IssuesName, map[string]string{"milestone": "6"}); err != nil || res.Captures["ok"] != "true" {
 		t.Fatalf("issues = %+v %v, %v; want ok", res.Outcome, res.Captures, err)
@@ -110,14 +114,16 @@ func (f *fixture) readRound(t *testing.T) Round {
 	return r
 }
 
-// TestRoundDecides: the round holds the issues the report says will need a
-// contract approval or are unclear, among those the run may deliver, never
-// a release issue (J3b.8). It drafts at origin/<base>, where each issue
-// starts, and its designer reads each issue with what the report said. With
-// none, or no report, the run has no round, and says why. A resume reads
-// the decision it recorded, and asks GitHub nothing again.
+// TestRoundDecides: the round holds every issue the run may deliver,
+// whatever the report says of it, an issue reported ready included, and
+// never a release issue (J3b.8, #288). It drafts at origin/<base>, where
+// each issue starts, and its designer reads each issue with what the report
+// said, and where to write its lists. With none, the run has no round, and
+// says why. With no valid report, the step fails, and its next action runs
+// the report again: no issue starts. A resume reads the decision it
+// recorded, and asks GitHub nothing again.
 func TestRoundDecides(t *testing.T) {
-	t.Run("two issues need contract changes", func(t *testing.T) {
+	t.Run("every issue the run may deliver", func(t *testing.T) {
 		f := newFixture(t, roundDocs, nil)
 		f.reported(t, page(openIssue(3, "Cache the reads: see ADR-023."), openIssue(4, "Use the cache."), openIssue(5, "Fix a typo."), openIssue(6, "Release", "release")),
 			ReportIssue{Issue: 3, Title: "Issue 3", Result: "contract_approval", Why: "it needs ADR-023"},
@@ -127,7 +133,8 @@ func TestRoundDecides(t *testing.T) {
 		calls := len(f.ghCalls(t))
 		res := f.roundStep(t)
 		base := strings.TrimSpace(gittest.Git(t, f.worktree, "rev-parse", "refs/remotes/origin/main"))
-		want := map[string]string{"needed": "true", "ask": "true", "issues": "#3, #4", "branch": "docs/milestone-m-1", "slug": "milestone-6-m-1", "base_git_sha": base}
+		want := map[string]string{"needed": "true", "ask": "true", "issues": "#3, #4, #5", "branch": "docs/milestone-m-1", "slug": "milestone-6-m-1", "base_git_sha": base,
+			"lists": ".prodcaptain/runs/m-1/" + RoundLists}
 		for k, v := range want {
 			if res.Captures[k] != v {
 				t.Errorf("capture %s = %q, want %q", k, res.Captures[k], v)
@@ -138,9 +145,11 @@ func TestRoundDecides(t *testing.T) {
 		if err != nil || json.Unmarshal(data, &in) != nil {
 			t.Fatalf("the designer's input %s = %s, %v", res.Captures["input"], data, err)
 		}
-		if len(in.Issues) != 2 || in.Issues[0].Number != 3 || in.Issues[0].Body != "Cache the reads: see ADR-023." || in.Issues[0].Result != "contract_approval" ||
-			in.Issues[1].Number != 4 || in.Issues[1].Result != "unclear" || in.Issues[1].Why != "no acceptance criteria" || !slices.Equal(in.LaterMarkers, []string{LaterOpen, LaterEnd}) {
-			t.Errorf("the designer's input = %+v, want #3 and #4, each with its body and the report's result, and the markers", in)
+		if len(in.Issues) != 3 || in.Issues[0].Number != 3 || in.Issues[0].Body != "Cache the reads: see ADR-023." || in.Issues[0].Result != "contract_approval" ||
+			in.Issues[1].Number != 4 || in.Issues[1].Result != "unclear" || in.Issues[1].Why != "no acceptance criteria" ||
+			in.Issues[2].Number != 5 || in.Issues[2].Result != "ready" ||
+			!slices.Equal(in.LaterMarkers, []string{LaterOpen, LaterEnd}) || in.Lists != res.Captures["lists"] {
+			t.Errorf("the designer's input = %+v, want #3, #4 and #5, each with its body and the report's result, the markers and where the lists go", in)
 		}
 		if head := strings.TrimSpace(gittest.Git(t, f.worktree, "rev-parse", "HEAD")); head != base {
 			t.Errorf("the worktree is at %s, want origin/main %s, where each issue starts", head, base)
@@ -153,7 +162,7 @@ func TestRoundDecides(t *testing.T) {
 		}
 		calls = len(f.ghCalls(t))
 		again := f.roundStep(t)
-		if again.Captures["issues"] != "#3, #4" || again.Captures["ask"] != "true" {
+		if again.Captures["issues"] != "#3, #4, #5" || again.Captures["ask"] != "true" {
 			t.Errorf("a resume's captures = %v, want the round it recorded", again.Captures)
 		}
 		if n := len(f.ghCalls(t)); n != calls {
@@ -161,16 +170,15 @@ func TestRoundDecides(t *testing.T) {
 		}
 	})
 
-	t.Run("none needs one", func(t *testing.T) {
+	t.Run("none the run may deliver", func(t *testing.T) {
 		f := newFixture(t, roundDocs, nil)
-		f.reported(t, page(openIssue(5, "Fix a typo."), openIssue(6, "Release", "release")),
-			ReportIssue{Issue: 5, Title: "Issue 5", Result: "ready", Why: "clear"},
+		f.reported(t, page(openIssue(6, "Release", "release")),
 			ReportIssue{Issue: 6, Title: "Issue 6", Result: "contract_approval", Why: "the release"})
 		res := f.roundStep(t)
 		if res.Captures["needed"] != "false" || res.Captures["ask"] != "false" {
 			t.Errorf("captures = %v, want no round", res.Captures)
 		}
-		if r := f.readRound(t); r.Needed || !strings.Contains(r.Why, "no issue the run may deliver") {
+		if r := f.readRound(t); r.Needed || !strings.Contains(r.Why, "no open issue of the milestone is one the run may deliver") {
 			t.Errorf("round = %+v, want none, as the only one is a release issue", r)
 		}
 		if branch := strings.TrimSpace(gittest.Git(t, f.worktree, "branch", "--show-current")); branch != "main" {
@@ -178,19 +186,43 @@ func TestRoundDecides(t *testing.T) {
 		}
 	})
 
-	t.Run("no report", func(t *testing.T) {
-		f := newFixture(t, roundDocs, nil)
-		f.reported(t, page(openIssue(3, "x")))
-		if err := stateio.WriteJSONDurable(filepath.Join(f.dir, ReportFile), Report{V: 1, Warning: "the report step gave no answer"}); err != nil {
-			t.Fatal(err)
-		}
-		if res := f.roundStep(t); res.Captures["needed"] != "false" {
-			t.Errorf("captures = %v, want no round", res.Captures)
-		}
-		if r := f.readRound(t); !strings.Contains(r.Why, "no report on the issues") || !strings.Contains(r.Why, "Approve and merge") {
-			t.Errorf("round = %+v, want none, saying that J3b.4 checks each pull request", r)
-		}
-	})
+	// ADR-027: with no valid report, no issue starts. The step fails before
+	// deciding anything, and its next action runs the report again; once the
+	// report is valid, the same step decides the round.
+	for name, report := range map[string]string{
+		"a report with a warning": `{"v": 1, "at": "2026-12-28T00:00:00Z", "milestone": {"number": 6, "title": "", "url": ""}, "issues": [], "warning": "the report step gave no answer"}`,
+		"an unreadable report":    "{not json",
+		"no report":               "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, roundDocs, nil)
+			f.reported(t, page(openIssue(3, "x")))
+			if err := os.Remove(filepath.Join(f.dir, ReportFile)); err != nil {
+				t.Fatal(err)
+			}
+			if report != "" {
+				write(t, filepath.Join(f.dir, ReportFile), report)
+			}
+			res, err := f.call(t, context.Background(), RoundName, map[string]string{"report": "report"})
+			if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "so no issue starts") ||
+				res.Outcome.Next != "`prodcaptain resume m-1 --from report` runs the report again; no issue starts before it is valid" {
+				t.Fatalf("round = %+v, %v; want refused, with a resume from the report as the next action", res.Outcome, err)
+			}
+			if _, ok, _ := ReadRound(f.dir); ok {
+				t.Errorf("the round was recorded, want nothing decided without a valid report")
+			}
+			if res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"}); err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "no issue starts before its round") {
+				t.Errorf("next = %+v, %v; want refused, as the run has no round", res.Outcome, err)
+			}
+			// The next action: the report runs again, and is valid this time.
+			if err := stateio.WriteJSONDurable(filepath.Join(f.dir, ReportFile), Report{V: 1, Milestone: Milestone{Number: 6}, Issues: []ReportIssue{{Issue: 3, Title: "Issue 3", Result: "ready", Why: "clear"}}}); err != nil {
+				t.Fatal(err)
+			}
+			if res := f.roundStep(t); res.Captures["needed"] != "true" || res.Captures["issues"] != "#3" {
+				t.Errorf("round after the report ran again = %v, want #3's", res.Captures)
+			}
+		})
+	}
 }
 
 // approvedRound stands for the round's designer and gate: it writes files in

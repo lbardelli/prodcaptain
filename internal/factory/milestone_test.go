@@ -46,7 +46,26 @@ func newMilestoneDelivery(t *testing.T) delivery {
 	d.gh.On(t, "api --include --paginate repos/o/r/pulls?state=open&per_page=100", ok(`[]`))
 	// The report's read-only drafter (J3b.5).
 	write(t, filepath.Join(d.stub, "drafter.json"), `{"issues": [{"issue": 7, "result": "ready", "why": "It names the file and the text."}, {"issue": 8, "result": "unclear", "why": "No acceptance criteria."}]}`, 0o644)
+	// The round's designer (J3b.8, #288): #7, reported ready, is in the round,
+	// and needs no contract change.
+	d.phase(t, "milestone-contracts", roundLists(`{"no_change": [7], "by_hand": []}`)+handoffDone("#7 needs no contract change.", "[]"))
 	return d
+}
+
+// roundLists is the round's designer writing its lists, the JSON document
+// lists, where the round's input says.
+func roundLists(lists string) string {
+	return `printf '%s' ` + quote(lists) + ` > "$run/` + milestone.RoundLists + `"
+`
+}
+
+// approveRound starts deliver-milestone on milestone 6 with params, answers
+// the round's designer, approves its gate, and returns the run as it is then.
+func (d delivery) approveRound(t *testing.T, params ...string) result {
+	t.Helper()
+	r, park := d.toGate(t, params...)
+	d.result(t, "approve", r.ID, "--sha256", park.ManifestSHA256, "--wait")
+	return d.result(t, "status", r.ID)
 }
 
 // deliveredItem checks the milestone run r completed with #7 alone delivered,
@@ -78,8 +97,12 @@ func (d delivery) deliveredItem(t *testing.T, r result, state string) milestone.
 	if child.Summary == nil || child.Summary.HeadSHA == nil || *child.Summary.HeadSHA != it.Head {
 		t.Errorf("the child's summary = %+v, want the head the ledger approved, %s", child.Summary, it.Head)
 	}
-	if got := d.recorded(t, "phases"); got != "implement\nrepair\nremediate\n" {
-		t.Errorf("agent phases = %q, want one delivery's", got)
+	// #288: the round, for #7 reported ready, then its delivery.
+	if got := d.recorded(t, "phases"); got != "interactive milestone-contracts\nimplement\nrepair\nremediate\n" {
+		t.Errorf("agent phases = %q, want the round, then one delivery", got)
+	}
+	if round, ok, err := milestone.ReadRound(r.Dir); err != nil || !ok || !round.Done() || len(round.Issues) != 1 || round.Issues[0].Issue != 7 || !slices.Equal(round.NoChange, []int{7}) {
+		t.Errorf("round = %+v (%v, %v), want #7 alone, needing no change, and done", round, ok, err)
 	}
 	// J3b.5: before the first issue, the read-only drafter reported on both
 	// open issues, the release issue included.
@@ -122,8 +145,7 @@ esac
 	gh := strings.Replace(fmt.Sprintf(recorder, "gh", quote(filepath.Join(d.stub, "calls")), quote(d.gh.Path)), "exec ", pr+"exec ", 1)
 	write(t, filepath.Join(filepath.Dir(d.stub), "bin", "gh"), gh, 0o755)
 
-	r := d.result(t, "run", "deliver-milestone", "milestone=6", "--wait")
-	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	r := d.approveRound(t)
 	if it := d.deliveredItem(t, r, milestone.StateReady); it.Merge != nil {
 		t.Errorf("ledger item = %+v, want it not merged", it)
 	}
@@ -163,8 +185,7 @@ esac
 	write(t, filepath.Join(filepath.Dir(d.stub), "bin", "gh"), gh, 0o755)
 	d.gh.On(t, "api --include -X PUT repos/o/r/pulls/12/merge", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `{"merged": true}`})
 
-	r := d.result(t, "run", "deliver-milestone", "milestone=6", "auto_merge=true", "--wait")
-	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	r := d.approveRound(t, "auto_merge=true")
 	it := d.deliveredItem(t, r, milestone.StateMerged)
 	if it.Merge == nil || it.Merge.By != "runner" || it.Merge.Head != it.Head {
 		t.Errorf("merge = %+v, want by the runner at %s", it.Merge, it.Head)
@@ -178,6 +199,7 @@ esac
 		case milestone.MergeName:
 			merges = append(merges, w)
 		case milestone.DeliverName: // the child's, checked in TestDevelopIssue
+		case milestone.RoundName: // the worktree put at origin/main for the round
 		default:
 			t.Errorf("a write outside milestone.merge, and outside the child's delivery: %s", w)
 		}
@@ -344,7 +366,7 @@ func newRoundDelivery(t *testing.T) delivery {
 printf '%s' `+quote(roundJourneysDoc)+` > docs/journeys.md
 mkdir -p docs/adr
 printf '%s' `+quote(roundADRDoc)+` > docs/adr/ADR-001-fixed.md
-`+handoffDone("J1: a.txt says fixed, for #7 and #9; ADR-001, its results to be filled in by #7.", "[]"))
+`+roundLists(`{"no_change": [], "by_hand": []}`)+handoffDone("J1: a.txt says fixed, for #7 and #9; ADR-001, its results to be filled in by #7.", "[]"))
 
 	realGit, err := exec.LookPath("git")
 	if err != nil {
@@ -573,6 +595,126 @@ func (d delivery) filledAndDelivered(t *testing.T, r result) {
 	if owner := d.claimedBy(t); owner != "" {
 		t.Errorf("the completed run left the worktree claimed by %s", owner)
 	}
+}
+
+// The architecture of TestDeliverMilestoneDescribes: on main before the run,
+// as the round approves it with a new member of the technology set, and as
+// #7's delivery describes what it built.
+const (
+	describeArch      = "# Architecture\n\n## Technology set\n\n- Go: the core.\n\n## Components\n\n- a.txt says how things are.\n"
+	describeArchRound = "# Architecture\n\n## Technology set\n\n- Go: the core.\n- Lima: the project runtime, for #7.\n\n## Components\n\n- a.txt says how things are.\n"
+	describeArchLine  = "- a.txt says fixed, as #7 delivers.\n"
+)
+
+// J3b.8, J3b.4 and ADR-027 end to end, with auto-merge on (#288): #7, which
+// the report calls ready, and #9, blocked by #7, are both in the round. Its
+// designer adds Lima to the technology set for #7, lists #9 as needing no
+// change and Lima's install by hand for #7, answered done; the contracts
+// gate shows the exact text of the new member, and the round's pull request
+// merges it. #7's delivery then adds a line that describes it to the
+// architecture: its pull request is merged with no further approval, under
+// ADR-027's rule, the architecture is approved at its new revision, and the
+// run's result lists the edit. #9 is delivered in the same run.
+func TestDeliverMilestoneDescribes(t *testing.T) {
+	t.Parallel()
+	d := newRoundDelivery(t)
+	w, _ := json.Marshal(d.worktree)
+	write(t, filepath.Join(d.envValue("PRODCAPTAIN_HOME"), "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": [{"role": "user_journey", "path": "docs/journeys.md"}, {"role": "architecture", "path": "docs/architecture.md"}, {"role": "adr_dir", "path": "docs/adr/"}], "plans_dir": "docs/plans"},
+  "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "says-fixed", "command": "grep -q fixed a.txt", "required": true, "timeout_s": 60}]}`, 0o600)
+	write(t, filepath.Join(d.worktree, "docs", "architecture.md"), describeArch, 0o644)
+	d.git(t, "add", "docs/architecture.md")
+	d.git(t, "commit", "-q", "-m", "architecture")
+	d.git(t, "push", "-q", "origin", "main")
+	write(t, filepath.Join(d.stub, "drafter.json"), `{"issues": [`+
+		`{"issue": 7, "result": "ready", "why": "It names the file and the text."}, `+
+		`{"issue": 8, "result": "unclear", "why": "No acceptance criteria."}, `+
+		`{"issue": 9, "result": "ready", "why": "It uses the thing."}]}`, 0o644)
+	d.phase(t, "milestone-contracts", `printf '%s' `+quote(describeArchRound)+` > docs/architecture.md
+`+roundLists(`{"no_change": [9], "by_hand": [{"issue": 7, "kind": "install", "what": "Install Lima 1.0 on the Mac.", "answer": "done"}]}`)+
+		handoffDone("Lima joins the technology set for #7.", "[]"))
+	// Each delivery describes what it built, once: #7's.
+	d.phase(t, "implement", `f=docs/architecture.md
+grep -q 'as #7 delivers' "$f" || printf '%s' `+quote(describeArchLine)+` >> "$f"
+echo delivered >> delivered.txt
+`+implementBroken+handoffDone("Made a.txt say it.", "[]"))
+
+	r, park := d.toGate(t, "auto_merge=true")
+	// The round asked about the new member, with its exact text.
+	if !strings.Contains(park.Diff, "+- Lima: the project runtime, for #7.\n") {
+		t.Errorf("the gate's diff lacks the new member of the technology set:\n%s", park.Diff)
+	}
+	d.result(t, "approve", r.ID, "--sha256", park.ManifestSHA256, "--wait")
+	r = d.result(t, "status", r.ID)
+	want(t, r, runs.Completed, "", "", "")
+
+	round, ok, err := milestone.ReadRound(r.Dir)
+	if err != nil || !ok || !round.Merged() || len(round.Issues) != 2 || round.Issues[0].Result != "ready" || !slices.Equal(round.NoChange, []int{9}) ||
+		len(round.ByHand) != 1 || round.ByHand[0].Answer != milestone.ByHandDone {
+		t.Errorf("round = %+v (%v, %v); want #7 and #9, both reported ready, #9 needing no change, Lima's install done, merged", round, ok, err)
+	}
+	led, err := milestone.ReadLedger(r.Dir)
+	if err != nil || len(led.Items) != 2 {
+		t.Fatalf("ledger = %+v, %v; want #7 and #9", led.Items, err)
+	}
+	for i, tc := range []struct {
+		issue     int
+		described []string
+	}{{7, []string{"docs/architecture.md"}}, {9, nil}} {
+		if it := led.Items[i]; it.Issue != tc.issue || it.State != milestone.StateMerged || it.Merge == nil || it.Merge.By != "runner" || !slices.Equal(it.Described, tc.described) {
+			t.Errorf("ledger item = %+v, want #%d merged by the runner, with %v merged under ADR-027", it, tc.issue, tc.described)
+		}
+	}
+	if got, want := gittest.Git(t, d.remote, "show", "main:docs/architecture.md"), describeArchRound+describeArchLine; got != want {
+		t.Errorf("main's architecture = %q, want the round's, with #7's line", got)
+	}
+	schemas, err := handoff.Content(r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved, err := contract.ReadApproved(context.Background(), gitx.Repo{Dir: d.worktree}, schemas, contract.ApprovalsDir(d.envValue("PRODCAPTAIN_HOME"), "demo"))
+	if err != nil || approved.Record("docs/architecture.md", contract.SHA256([]byte(describeArchRound+describeArchLine))) == "" {
+		t.Errorf("approvals = %v, %v; want the architecture approved at #7's revision", approved, err)
+	}
+	// One round question, before both deliveries; nothing else asked.
+	if got := d.recorded(t, "phases"); got != "interactive milestone-contracts\nimplement\nrepair\nremediate\nimplement\nrepair\nremediate\n" {
+		t.Errorf("agent phases = %q, want the round, then #7's and #9's deliveries", got)
+	}
+	status := d.prodcaptain(t, "status", r.ID)
+	for _, line := range []string{
+		"round #9 Use the thing: ready, needs no contract change",
+		"round #7 needs install by hand: Install Lima 1.0 on the Mac. (done)",
+		"merged without a separate approval: docs/architecture.md, as it only adds lines that describe the issue, under ADR-027",
+	} {
+		if !strings.Contains(status, line) {
+			t.Errorf("status lacks %q:\n%s", line, status)
+		}
+	}
+}
+
+// ADR-027 end to end: a report whose answer isn't valid stops the run before
+// the first issue, with its reason and next action, a resume from the
+// report step; no issue and no round starts. Following it, with the report
+// valid this time, the run goes on to its round.
+func TestDeliverMilestoneReportFails(t *testing.T) {
+	t.Parallel()
+	d := newMilestoneDelivery(t)
+	// #8 is left out: the answer is not valid.
+	write(t, filepath.Join(d.stub, "drafter.json"), `{"issues": [{"issue": 7, "result": "ready", "why": "It names the file and the text."}]}`, 0o644)
+	r := d.result(t, "run", "deliver-milestone", "milestone=6", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Failed, "report-check", "#8 is missing", "prodcaptain resume "+r.ID+" --from report")
+	if launches := d.recorded(t, "launches"); strings.Contains(launches, "Skill: develop-gh") || strings.Contains(launches, "Skill: milestone-contracts") {
+		t.Errorf("an issue or the round started after a failed report:\n%s", launches)
+	}
+	if _, ok, _ := milestone.ReadRound(r.Dir); ok {
+		t.Errorf("the run decided a round without a valid report")
+	}
+
+	write(t, filepath.Join(d.stub, "drafter.json"), `{"issues": [{"issue": 7, "result": "ready", "why": "It names the file and the text."}, {"issue": 8, "result": "unclear", "why": "No acceptance criteria."}]}`, 0o644)
+	r = d.result(t, "resume", r.ID, "--from", "report", "--wait")
+	want(t, r, string(model.ParkTerminal), "draft/designer", "is interactive", "--attach")
 }
 
 // branchHead is the head of the delivery branch of issue n, titled title, on

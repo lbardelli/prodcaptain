@@ -1,17 +1,19 @@
 // Package milestone is the Milestone Runner (J3b): deliver-milestone's
 // built-ins. milestone.awake keeps the Mac awake while the driver works;
 // milestone.issues and milestone.report make the report on the milestone's
-// open issues; milestone.round, milestone.round_save and
-// milestone.round_merge make the round that approves the contract changes
-// the issues need, and merges them, before the first issue starts (J3b.8,
-// ADR-023); milestone.next picks the milestone's first
-// eligible open issue, milestone.deliver runs the child develop-issue run
-// that delivers it, in this process and under the milestone run's worktree
-// claim, waits out a child's quota park and sets aside a child that can't be
-// delivered; milestone.merge, only with auto-merge on, merges the child's
-// pull request at the head its readiness approved, unless it changes a
-// contract document other than by filling in what the round approved for
-// later. Ports OldFactory's milestone.go (selection, failure classification, the
+// open issues, without which no issue starts; milestone.round,
+// milestone.round_lists, milestone.round_save and milestone.round_merge make
+// the round that approves the contract changes the issues need, with what
+// must be installed or proved by hand first, and merges them, before the
+// first issue starts (J3b.8, ADR-023, ADR-027); milestone.next picks the
+// milestone's first eligible open issue, milestone.deliver runs the child
+// develop-issue run that delivers it, in this process and under the
+// milestone run's worktree claim, waits out a child's quota park and sets
+// aside a child that can't be delivered; milestone.merge, only with
+// auto-merge on, merges the child's pull request at the head its readiness
+// approved, unless it changes a contract document other than by filling in
+// what the round approved for later or by only adding lines that describe
+// its issue to the architecture. Ports OldFactory's milestone.go (selection, failure classification, the
 // quota wait and the merge at the approved head). After its round, a
 // milestone run never parks for a person (ADR-021, ADR-023).
 //
@@ -133,6 +135,10 @@ type Item struct {
 	// the round's approval: it only fills in the parts the round marked to be
 	// filled in later (J3b.8).
 	Filled []string `json:"filled,omitempty"`
+	// Described are the contract documents its pull request changes, merged
+	// under ADR-027's rule: it only adds lines that describe the issue to the
+	// architecture (#288).
+	Described []string `json:"described,omitempty"`
 	// QuotaWaits counts the waits on the child's quota parks, against
 	// budgets.quota_retries; RetryAt is when the last one ends.
 	QuotaWaits int    `json:"quota_waits"`
@@ -319,6 +325,7 @@ func (r Runner) builtins() map[string]steps.Func {
 		DeliverName:    r.step((*milestoneRun).deliver),
 		MergeName:      r.step((*milestoneRun).merge),
 		RoundName:      r.step((*milestoneRun).round),
+		RoundListsName: r.step((*milestoneRun).roundLists),
 		RoundSaveName:  r.step((*milestoneRun).roundSave),
 		RoundMergeName: r.step((*milestoneRun).roundMerge),
 	}

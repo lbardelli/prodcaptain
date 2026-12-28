@@ -1610,6 +1610,56 @@ describe('webview', function () {
       assert.equal(text('.milestone-round-undelivered').includes('#258, which was not delivered'), true, 'the undelivered issue is named');
     });
 
+    it("shows the round's lists and each contract edit merged without a separate approval (J3b.8, issue 288)", () => {
+      const m = mount();
+      const envelope = fixture('status-completed');
+      const view = structuredClone(envelope.result as RunView);
+      view.workflow = 'deliver-milestone';
+      view.has_output = true;
+      view.milestone = {
+        milestone: { number: 9, title: 'M9', url: '' },
+        warnings: [],
+        issues: [
+          { issue: 248, title: 'Describe the cache', state: 'merged', pr: { number: 280, url: 'https://github.com/o/r/pull/280' }, described: ['docs/architecture.md'] },
+          { issue: 249, title: 'Fill in the proof', state: 'merged', pr: { number: 281, url: 'https://github.com/o/r/pull/281' }, filled: ['docs/adr/ADR-024-runtime.md'] },
+          { issue: 250, title: 'Still open', state: 'ready', pr: { number: 282, url: 'https://github.com/o/r/pull/282' }, described: ['docs/architecture.md'] },
+        ],
+        round: {
+          needed: true,
+          issues: [
+            { issue: 248, title: 'Describe the cache', result: 'ready', why: 'clear' },
+            { issue: 258, title: 'Run on Lima', result: 'contract_approval', why: 'it needs Lima' },
+          ],
+          no_change: [248],
+          by_hand: [
+            { issue: 258, kind: 'install', what: 'Install Lima 1.0.', answer: 'done' },
+            { issue: 258, kind: 'proof', what: "Run ADR-024's proof on a real Mac.", answer: 'not_yet' },
+          ],
+          approved: true,
+          docs: [{ path: 'docs/architecture.md', later: [] }],
+          pr: { number: 300, url: 'https://github.com/o/r/pull/300' },
+          merged: true,
+          undelivered: [],
+        },
+      };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      tab(m, 'Output');
+      const text = (sel: string) => m.container.querySelector(sel)?.textContent ?? '';
+      assert.equal(text('.milestone-round [data-issue="248"] .no-change'), 'Needs no contract change', 'an issue that needs none says so');
+      assert.equal(m.container.querySelector('.milestone-round [data-issue="258"] .no-change') === null, true, 'one that needs a change says nothing of it');
+      assert.deepEqual(
+        all(m, '.milestone-round-by-hand [data-issue]').map((li) => [li.getAttribute('data-issue'), li.getAttribute('data-answer'), li.textContent?.includes('Not done yet') ?? false]),
+        [
+          ['258', 'done', false],
+          ['258', 'not_yet', true],
+        ],
+        'each install or proof by hand, with its answer',
+      );
+      assert.equal(text('.milestone-issues [data-issue="248"] .merged-edit[data-path="docs/architecture.md"]').includes('only adds lines that describe the issue, under ADR-027'), true, 'a described edit is listed');
+      assert.equal(text('.milestone-issues [data-issue="249"] .merged-edit[data-path="docs/adr/ADR-024-runtime.md"]').includes('only fills in what the round marked'), true, 'a fill is listed');
+      assert.equal(m.container.querySelector('.milestone-issues [data-issue="250"] .merged-edit') === null, true, 'nothing is listed for a pull request not merged');
+    });
+
     it('says why a milestone run has no round (J3b.8)', () => {
       const m = mount();
       const envelope = fixture('status-completed');
@@ -1620,11 +1670,11 @@ describe('webview', function () {
         milestone: { number: 8, title: 'M8', url: '' },
         warnings: [],
         issues: [],
-        round: { needed: false, why: 'no open issue of the milestone needs a contract change or is unclear', issues: [], approved: false, docs: [], merged: false, undelivered: [] },
+        round: { needed: false, why: 'no open issue of the milestone is one the run may deliver', issues: [], approved: false, docs: [], merged: false, undelivered: [] },
       };
       deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
       tab(m, 'Output');
-      assert.equal(m.container.querySelector('.milestone-round-none')?.textContent, 'None: no open issue of the milestone needs a contract change or is unclear');
+      assert.equal(m.container.querySelector('.milestone-round-none')?.textContent, 'None: no open issue of the milestone is one the run may deliver');
       assert.equal(m.container.querySelector('.milestone-round-state') === null, true, 'no state, as there is no round');
     });
 

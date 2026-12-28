@@ -82,7 +82,19 @@ func newFixtureGH(t *testing.T, profileExtra string, budgets map[string]int) *fi
 	f.children = &fakeChildren{t: t, home: f.home, status: map[string]runs.Info{}}
 	f.power = &fakePower{}
 	f.runner = Runner{Env: append(os.Environ(), "PRODCAPTAIN_HOME="+f.home, f.gh.Env()), Clock: f.clock, Children: f.children, Power: f.power}
+	// The run's round is done, with no change and nothing to do by hand, so
+	// milestone.next picks issues (J3b.8); the round's own tests start
+	// without one (reported).
+	f.setRound(t, Round{V: 1, Needed: true, Approved: true, Listed: true, Manifest: "milestone-6-m-1.contracts.json", ManifestSHA256: strings.Repeat("e", 64)})
 	return f
+}
+
+// setRound writes the run's round.
+func (f *fixture) setRound(t *testing.T, r Round) {
+	t.Helper()
+	if err := stateio.WriteJSONDurable(filepath.Join(f.dir, RoundFile), r); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // fakePower records the process IDs it keeps the Mac awake for.
@@ -1575,10 +1587,10 @@ func TestKeepAwake(t *testing.T) {
 
 // TestReport: milestone.issues reads the milestone's open issues for the
 // report step, and milestone.report checks its answer: each open issue once,
-// with one of the four results and why (J3b.5). Neither fails the run, nor
-// changes the worktree's tracked files or GitHub: a missing answer, an
-// invalid one, and open issues that can't be read are warnings in the
-// report.
+// with one of the four results and why (J3b.5). Neither changes the
+// worktree's tracked files or GitHub. A missing answer, an invalid one, and
+// open issues that can't be read fail the step before the first issue
+// (ADR-027): its next action runs the report again, which clears it.
 func TestReport(t *testing.T) {
 	setup := func(t *testing.T) *fixture {
 		t.Helper()
@@ -1604,7 +1616,7 @@ func TestReport(t *testing.T) {
 	}
 	report := func(t *testing.T, f *fixture) Report {
 		t.Helper()
-		res, err := f.call(t, context.Background(), ReportName, nil)
+		res, err := f.call(t, context.Background(), ReportName, map[string]string{"report": "report"})
 		if err != nil || res.Outcome.Status != steps.StatusOK {
 			t.Fatalf("report = %+v, %v; want ok", res.Outcome, err)
 		}
@@ -1655,20 +1667,47 @@ func TestReport(t *testing.T) {
 			if text != "" {
 				answer(t, f, text)
 			}
-			if r := report(t, f); r.Warning == "" || len(r.Issues) != 0 {
-				t.Errorf("report = %+v, want a warning and no result", r)
+			res, err := f.call(t, context.Background(), ReportName, map[string]string{"report": "report"})
+			if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "there is no valid report on the issues") ||
+				res.Outcome.Next != "`prodcaptain resume m-1 --from report` runs the report again; no issue starts before it is valid" {
+				t.Fatalf("report = %+v, %v; want refused, with a resume from the report step as the next action", res.Outcome, err)
+			}
+			if r, ok, err := ReadReport(f.dir); err != nil || !ok || r.Warning == "" || len(r.Issues) != 0 {
+				t.Errorf("report = %+v (%v, %v), want a warning and no result", r, ok, err)
+			}
+			// The next action: the report step answers again, validly.
+			answer(t, f, `{"issues": [{"issue": 1, "result": "ready", "why": "clear"}, {"issue": 2, "result": "unclear", "why": "no criteria"}]}`)
+			if r := report(t, f); r.Warning != "" || len(r.Issues) != 2 {
+				t.Errorf("report after it ran again = %+v, want both issues and no warning", r)
 			}
 		})
 	}
 
 	t.Run("issues that can't be read", func(t *testing.T) {
 		f := setup(t)
-		f.gh.On(t, "api --include repos/o/r/milestones/6", ghtest.Reply{Header: ghtest.Head("500 Internal Server Error"), Code: 1, Stderr: "gh: server error (HTTP 500)"})
+		f.gh.Once(t, "api --include repos/o/r/milestones/6", ghtest.Reply{Header: ghtest.Head("500 Internal Server Error"), Code: 1, Stderr: "gh: server error (HTTP 500)"})
+		res, err := f.call(t, context.Background(), IssuesName, map[string]string{"milestone": "6"})
+		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Next, "prodcaptain resume m-1") {
+			t.Fatalf("issues = %+v, %v; want failed, with resume as the next action", res.Outcome, err)
+		}
+		if _, ok, _ := ReadReport(f.dir); ok {
+			t.Errorf("a report was written, want none before the issues are read")
+		}
+		// The next action: a resume reads them again, once GitHub answers.
+		f.milestone(t, page(openIssue(1, "")))
+		if res := issues(t, f); res.Captures["ok"] != "true" || res.Captures["issues"] != "1" {
+			t.Errorf("issues after the resume = %v, want #1 read for the report", res.Captures)
+		}
+	})
+
+	t.Run("no open issue", func(t *testing.T) {
+		f := setup(t)
+		f.milestone(t, page())
 		if res := issues(t, f); res.Captures["ok"] != "false" {
 			t.Fatalf("issues captures = %v, want ok false, which skips the report step", res.Captures)
 		}
-		if r := report(t, f); !strings.Contains(r.Warning, "can't be read") {
-			t.Errorf("report = %+v, want the warning of milestone.issues", r)
+		if r := report(t, f); r.Warning != "" || len(r.Issues) != 0 {
+			t.Errorf("report = %+v, want a valid, empty one", r)
 		}
 	})
 }

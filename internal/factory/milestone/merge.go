@@ -69,11 +69,13 @@ func ApproveMergeCommand(pr int) string {
 //   - A pull request that changes a contract document, the profile's
 //     context.docs or a file under its adr_dir, whichever step made the
 //     edit, is not merged: the issue waits for approval (J3b.7). So does
-//     one whose changed files can't be listed (ADR-020). The one exception
-//     is a pull request that only fills in the parts of documents the
-//     round marked to be filled in later (fillsRound): the round's
-//     approval covers it, and it is merged (J3b.8). When that can't be told,
-//     as when the check fails, it waits for approval too.
+//     one whose changed files can't be listed (ADR-020). The exceptions are
+//     a pull request whose each contract document only fills in the parts
+//     the round marked to be filled in later, or, for the architecture, only
+//     adds lines that describe its issue (covered): the round's approval or
+//     ADR-027's rule covers it, and it is merged (J3b.8, #288), and the
+//     ledger lists each such document. When that can't be told, as when the
+//     check fails, it waits for approval too.
 //   - A pull request whose head moved since readiness, that targets another
 //     base, comes from another repository, or that GitHub refuses to merge,
 //     is not merged: the issue stays ready to merge, with the reason.
@@ -140,22 +142,23 @@ func (m *milestoneRun) merge(ctx context.Context) (steps.Result, error) {
 		return waits("the files pull request #%d of #%d changes can't be listed, so whether it changes a contract document can't be told: %v", pr.Number, it.Issue, err)
 	}
 	if docs := m.contractDocs(files); len(docs) > 0 {
-		// Only filling in what the round approved for later needs no other
-		// approval (J3b.8): the round's, kept in the run folder, covers it.
-		// One whose check fails, like one whose files can't be listed, waits
-		// for approval: the run goes on (J3b.4).
-		filled, why, err := m.fillsRound(ctx, pr.Number, it.Head, docs)
+		// Only filling in what the round approved for later (J3b.8), or only
+		// adding lines that describe the issue to the architecture
+		// (ADR-027), needs no other approval. One whose check fails, like
+		// one whose files can't be listed, waits for approval: the run goes
+		// on (J3b.4).
+		filled, described, why, err := m.covered(ctx, pr.Number, it.Head, docs)
 		if err != nil {
 			if ctx.Err() != nil {
 				return steps.Result{}, ctx.Err()
 			}
-			filled = false
-			why = "; whether it only fills in what the round approved for later can't be told: " + err.Error()
+			filled, described = nil, nil
+			why = "; whether the round's approval or ADR-027's rule covers it can't be told: " + err.Error()
 		}
-		if !filled {
+		if len(filled)+len(described) == 0 {
 			return waits("pull request #%d of #%d changes the contract documents %s, which need approval before it is merged%s", pr.Number, it.Issue, strings.Join(docs, ", "), why)
 		}
-		it.Filled = docs
+		it.Filled, it.Described = filled, described
 	}
 	method := m.settings.Runner.MergeMethod
 	if method == "" {

@@ -224,20 +224,7 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 			fix := "write a valid handoff at " + rel + ", then `prodcaptain resume " + in.RunID() + "`; or " + again
 			return steps.Result{Outcome: steps.Failed(problem, fix)}, nil
 		}
-		r := Retry{Agent: agentPath(in.Path, agent), Path: rel, Errors: problem, Handoff: shown(written)}
-		// A handoff the step's agent was sent back for once already is not
-		// sent again on its own.
-		if prev, ok, err := ReadRetry(in.RunDir); err != nil {
-			return steps.Result{}, err
-		} else if ok && prev.Agent == r.Agent {
-			r.Sent = prev.Sent
-		}
-		if err := writeRetry(in.RunDir, r); err != nil {
-			return steps.Result{}, err
-		}
-		o := steps.Blocked("the handoff of step "+r.Agent+" is invalid: "+problem,
-			"ask its agent to fix it: `prodcaptain resume "+in.RunID()+" --fix-handoff`")
-		return steps.Result{Outcome: o, Output: Park{InvalidHandoff: &r}}, nil
+		return Invalid(in, agent, rel, problem, written)
 	}
 	if err != nil {
 		return invalid("the agent wrote no handoff at "+rel, nil)
@@ -288,6 +275,31 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 		}, nil
 	}
 	return steps.Result{Outcome: steps.OK(), Output: h, Captures: captures}, nil
+}
+
+// Invalid is the blocked outcome of a step, in, that found the output of the
+// agent step agent (a step ID of in's scope) invalid: problem says what is
+// wrong, and written is what the agent wrote, nil for nothing. It records the
+// retry (RetryFile) with rel, the agent's handoff path, so the driver sends
+// the step back to its agent once on its own, and resume --fix-handoff again
+// (#175); the agent's new session is told problem. handoff.validate uses it
+// for the handoff itself, and a step that checks another file the same agent
+// writes, such as a milestone round's lists, for that file.
+func Invalid(in steps.Input, agent, rel, problem string, written []byte) (steps.Result, error) {
+	r := Retry{Agent: agentPath(in.Path, agent), Path: rel, Errors: problem, Handoff: shown(written)}
+	// A handoff the step's agent was sent back for once already is not
+	// sent again on its own.
+	if prev, ok, err := ReadRetry(in.RunDir); err != nil {
+		return steps.Result{}, err
+	} else if ok && prev.Agent == r.Agent {
+		r.Sent = prev.Sent
+	}
+	if err := writeRetry(in.RunDir, r); err != nil {
+		return steps.Result{}, err
+	}
+	o := steps.Blocked("the handoff of step "+r.Agent+" is invalid: "+problem,
+		"ask its agent to fix it: `prodcaptain resume "+in.RunID()+" --fix-handoff`")
+	return steps.Result{Outcome: o, Output: Park{InvalidHandoff: &r}}, nil
 }
 
 // Blocked reports whether the handoff the run's last agent session left in
