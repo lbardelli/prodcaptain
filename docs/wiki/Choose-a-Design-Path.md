@@ -55,7 +55,7 @@ Both design paths begin with a research pass on the code, which the drawing leav
 | --- | --- | --- | --- |
 | **Direct** | Small, with no effect on journeys or architecture | Nothing | One issue |
 | **Standard design** | A journey changes, within today's architecture. Or the work is more than small | Contract text, approval, plan | A plan and its issues |
-| **Architecture** | A new service, data store, integration, trust boundary or technology | The same, plus choosing the solution | Also a solution architecture and decision records |
+| **[Architecture](Design-the-Architecture.md)** | A new service, data store, integration, trust boundary or technology | The same, plus choosing the solution | Also a solution architecture and decision records |
 | **Stop** | Unclear value, superseded, or against the roadmap | Decide whether you agree | A brief that says why |
 
 ## Why the levels differ
@@ -91,4 +91,4 @@ An **ADR**, or architecture decision record, keeps one decision with its context
 
 ## Next
 
-[Approve Contracts](Approve-Contracts.md), then [Plans and Plan Review](Plans-and-Plan-Review.md).
+On the architecture path, [Design the Architecture](Design-the-Architecture.md). Otherwise [Approve Contracts](Approve-Contracts.md), then [Plans and Plan Review](Plans-and-Plan-Review.md).

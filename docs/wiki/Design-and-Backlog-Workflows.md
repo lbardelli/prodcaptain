@@ -4,7 +4,7 @@
 
 [Home](Home.md) › Workflows
 
-Two workflows that turn intent into issues. The design workflows inside *Plan a new feature* are explained in [Choose a Design Path](Choose-a-Design-Path.md).
+Two workflows that turn intent into issues. The design workflows inside *Plan a new feature* are explained in [Choose a Design Path](Choose-a-Design-Path.md) and [Design the Architecture](Design-the-Architecture.md).
 
 ## Plan a new feature
 

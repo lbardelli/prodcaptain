@@ -15,7 +15,7 @@ flowchart TD
   gate{"You approve<br/>the contract documents"}
   idea["Plan a new feature"]
   path{"How much design?"}
-  design["Research and<br/>contract updates"]
+  design["Research, design and<br/>contract updates"]
   plan["Plan, then<br/>independent review"]
   backlog["Issues on GitHub"]
   deliver["Develop an issue<br/>or Deliver milestone"]
