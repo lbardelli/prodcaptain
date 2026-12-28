@@ -10,7 +10,7 @@ Use it from VS Code or the command line.
 
 [Install](docs/wiki/Install-and-Update.md) · [Your first run](docs/wiki/Your-First-Run.md) · [Documentation](https://github.com/lbardelli/prodcaptain/wiki) · [Known limitations](docs/wiki/Known-Limitations.md)
 
-[![An idea becomes an approved contract, an issue, a reviewed change and a pull request](docs/videos/overview.gif)](docs/videos/overview.mp4)
+[![Journeys, contracts, issues, checks and review run in order, and you approve, merge and release](docs/videos/overview.gif)](docs/videos/overview.mp4)
 
 _The clips are recreations: ProdCaptain's real program and screens on a demo project, with scripted agents and a simulated GitHub. Select one for the version with sound._
 
@@ -27,6 +27,8 @@ By default, nothing is merged without you. If a rule can't be met, the run stops
 
 ## Start from where you are
 
+[![A new project goes from an interview to its first issues, and an existing one from its code to approved contracts](docs/videos/onboarding.gif)](docs/videos/onboarding.mp4)
+
 - **A new idea.** ProdCaptain interviews you, helps you write the brief, journeys and architecture, and publishes your first backlog. [Start a new project](docs/wiki/Start-a-New-Project.md)
 - **A project already under way.** It studies your code, issues and releases, then asks about the intent that code can't show. [Onboard an existing project](docs/wiki/Onboard-an-Existing-Project.md)
 
@@ -34,13 +36,13 @@ By default, nothing is merged without you. If a rule can't be met, the run stops
 
 ### The user journey comes first
 
-<!-- video: journeys -->
+[![The journey builder asks one question at a time and draws the journey, which then becomes a contract](docs/videos/journeys.gif)](docs/videos/journeys.mp4)
 
 **For designers as much as developers.** You describe what people want to do and what can go wrong. The journey builder asks one question at a time and draws the journey as you answer. No code needed. The approved journey then decides how the product behaves, and every planned issue cites it. [Why you write the journeys](docs/wiki/Why-You-Write-the-Journeys.md)
 
 ### Built to scale or kept small: you choose
 
-[![A run stops at a technology outside the architecture](docs/videos/complexity.gif)](docs/videos/complexity.mp4)
+[![Two designs are compared, one is chosen and recorded, and runs that go outside it stop](docs/videos/complexity.gif)](docs/videos/complexity.mp4)
 
 For a change that needs new architecture, the design workflow researches your code, compares options for your expected load, cost and effort, and leans towards the simplest one that works. You choose, and each decision you agree to is recorded.
 
@@ -48,25 +50,25 @@ After that, complexity has to earn its place. Small changes skip the design phas
 
 ### Contracts keep the product in shape
 
-[![A contract changes, and the run that relies on it waits for approval](docs/videos/contracts.gif)](docs/videos/contracts.mp4)
+[![A contract changes, the run that relies on it waits, and continues once the new text is approved](docs/videos/contracts.gif)](docs/videos/contracts.mp4)
 
 Your journeys, architecture and decision records are contracts. Agents work from them, and only you can approve them. The product grows by decisions you made, not by what each prompt happened to add. [What contracts are](docs/wiki/What-Contracts-Are.md)
 
 ### Issues with a real project structure
 
-[![A plan becomes three GitHub issues, and a milestone run delivers the first](docs/videos/issues.gif)](docs/videos/issues.mp4)
+[![A plan becomes GitHub issues on a project board, and ProdCaptain delivers the one marked Ready](docs/videos/issues.gif)](docs/videos/issues.mp4)
 
 A reviewed plan becomes GitHub issues with acceptance criteria, dependencies, milestones and a place on your GitHub Project. Deliver one, or run a whole milestone one issue at a time. [Publish the backlog](docs/wiki/Publish-the-Backlog.md)
 
 ### Reviews that get challenged, by more than one AI
 
-[![Three findings are challenged, one is fixed, two are rejected](docs/videos/review.gif)](docs/videos/review.mp4)
+[![Three review findings are challenged, one is accepted and fixed, and two are rejected](docs/videos/review.gif)](docs/videos/review.mp4)
 
 Don't want to trust Claude alone? Let ChatGPT review the code. By default, Claude Code writes and Codex, OpenAI's coding agent, reviews. A challenger then accepts or rejects each finding, only the accepted ones are fixed, and a verifier checks each fix. You can choose the tool and model for each role. [Independent review](docs/wiki/Independent-Review.md) · [Roles and models](docs/wiki/Roles-and-Models.md)
 
 ### Security from scratch
 
-[![A leaked key and an unauthorised commit each stop a run](docs/videos/security.gif)](docs/videos/security.mp4)
+[![A leaked key and an unauthorised commit each stop a run, and a table shows what each role can reach](docs/videos/security.gif)](docs/videos/security.mp4)
 
 Setup turns each security gap it finds into a numbered requirement, and a review finding that cites one can't be waved away. Your project's checks run in a macOS sandbox, and ProdCaptain scans for secrets before each commit it makes.
 
@@ -74,7 +76,9 @@ One limit to know: agents that edit code run under your macOS account, and ProdC
 
 ### Budget control
 
-You set how many times a run may repeat repairs, review fixes and research. When a budget runs out, the run stops and shows what is still open. Budgets limit repetition, not money or tokens. Runs use your subscriptions, and API billing is refused unless you allow it. [Budgets](docs/wiki/Budgets.md)
+[![43 of 49 steps in a delivery run without a model, and a run stops when its repair budget is spent](docs/videos/budget.gif)](docs/videos/budget.mp4)
+
+Git, your checks and the secret scan run on your Mac without a model, so they use no tokens. You set how many times a run may repeat repairs, review fixes and research. When a budget runs out, the run stops and shows what is still open. Budgets limit repetition, not money or tokens. Runs use your subscriptions, and API billing is refused unless you allow it. [Budgets](docs/wiki/Budgets.md)
 
 ## Roadmap
 
