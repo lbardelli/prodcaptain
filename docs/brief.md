@@ -25,7 +25,7 @@ An experienced engineer runs an engineering methodology across GitHub projects w
 In priority order (§2):
 
 1. **An improved Old Factory.** The same methodology and journeys, with fewer stops and less friction.
-2. **Small and lean.** One binary with a small dependency set, and no daemon, database, container or external runtime.
+2. **Small and lean.** One binary with a small dependency set, and no daemon, database or required external runtime. A project that needs local services or mobile test devices for its checks can add an optional runtime, which only its runs start and stop (*operator*, 2026-12-28, #258, #259).
 3. **Only the Agent Runner features the factory runs.** Everything else is left out.
 4. **Go only.** All logic is Go, and the VS Code extension contains no business logic.
 5. **Maximum reuse.** Old Factory's skills, schemas, profile format, delivery logic and Go code, and Agent Runner's engine, adapters, state and locking.
@@ -50,7 +50,7 @@ From §2:
 - A visual workflow editor. Workflows ship inside the binary, and the canvas edits node settings only.
 - Agent CLIs other than Claude Code and Codex.
 - Any platform other than macOS on Apple silicon (arm64): no Linux, no Intel Macs and no Windows. The operator decided this on 2026-12-14 (§10, Decided).
-- Cloud or hosted execution, multi-tenancy, a database, Docker or a custom LLM gateway.
+- Cloud or hosted execution, multi-tenancy, a database of ProdCaptain's own, the operator's Docker or a custom LLM gateway. A project's optional runtime, a Lima VM with its own Docker Engine, is not one: it runs only the project's checks and tasks (#258).
 - An agent chat UI. The Claude and Codex extensions stay available for interactive work, and the journey builder is a guided question form, not a chat.
 - Automatic merging, except the Milestone Runner's opt-in auto-merge.
 
@@ -148,10 +148,10 @@ ProdCaptain is not an MVP. The first release is the production release: it inclu
 - A CLI that works without VS Code. Every UI action is also a CLI command, so the UI can do nothing the CLI cannot (§5, §6.5).
 - Claude Code and Codex as agent CLIs. Roles can be reassigned per profile or per run. Each provider can have up to three accounts, and a run moves to the next one on quota (§3, §6.3). If a CLI can't keep each account's sign-in separate, or can't tell quota errors apart from other failures, that provider is limited to one account until it can (§9).
 - Interactive steps such as interviews, which take input but ask for no approval (§4, §6.6).
-- Installation help for the first-time operator. `prodcaptain install-cli [claude|codex]` installs the pinned, verified builds of Claude Code and Codex. ProdCaptain never installs `gh` or git: `doctor` links to `gh`'s official install instructions and offers `xcode-select --install` for git. The user guide covers both (D3, [ADR-015](adr/ADR-015-install-cli.md)).
+- Installation help for the first-time operator. `prodcaptain install-cli [claude|codex]` installs the pinned, verified builds of Claude Code and Codex. ProdCaptain never installs `gh`, git, Lima, Xcode or the Android SDK: `doctor` links to `gh`'s official install instructions, offers `xcode-select --install` for git and `brew install lima` for a project that configures a runtime, and links to the official instructions for Xcode and the Android emulator for a project that registers mobile checks. The user guide covers them all (D3, [ADR-015](adr/ADR-015-install-cli.md), [ADR-024](adr/ADR-024-project-runtime-for-checks.md), [ADR-025](adr/ADR-025-mobile-test-devices.md)).
 - Migration from Old Factory. `prodcaptain profile import` converts a Old Factory profile. Old Factory runs are finished in Old Factory, and ProdCaptain never reads their run folders (D7).
 
-The work is done in this order, and nothing ships in between (§9): engine; core and delivery; VS Code extension; design and backlog; project setup; Milestone Runner and doc triage; release qualification.
+The work is done in this order, and nothing ships in between (§9): engine; core and delivery; VS Code extension; design and backlog; project setup; Milestone Runner and doc triage; release qualification. Stage 8, v1.01, then adds the optional project runtime and test devices (#258, #259).
 
 ### Later
 
@@ -164,7 +164,8 @@ None. Pricing is not needed and is left out (*operator*). There is no automatic 
   - Each provider CLI does its own sign-in. ProdCaptain never reads, copies or stores tokens.
   - Agents never write externally. ProdCaptain makes commits, pushes, PRs, comments and issues itself, with reconciliation.
   - The reviewer and the challenger are read-only and run separately. Reduced model-family independence is recorded, not hidden.
-  - Factory-run checks are the only certification. An agent runs checks only in a sandbox with no network, no git metadata and no credentials. A missing check is never reported as a pass.
+  - Factory-run checks are the only certification. An agent runs checks, tasks and commands only in a sandbox with no git metadata and no credentials, and with no network except, in a project that configures them, the services its run owns and the test devices assigned to the run (#258, #259). A missing check is never reported as a pass.
+  - A project's runtime and test devices belong to its runs. A run reaches only its own project's VM, the services it started and the devices assigned to it, never the operator's Docker, credentials, git metadata, other worktrees or other devices. When the run completes, fails, parks or is stopped, it stops what it started and leaves everything else alone ([ADR-024](adr/ADR-024-project-runtime-for-checks.md), [ADR-025](adr/ADR-025-mobile-test-devices.md)).
   - There is no silent API billing and no silent change of provider or model.
   - A secret scan runs before every commit.
   - Release artifacts are signed (ADR-010). Dependencies and the agent CLIs are pinned, with automated update alerts: Dependabot for the Go and npm modules, and a warning when a pinned agent CLI has a newer release (SEC-2).
@@ -178,7 +179,7 @@ None. Pricing is not needed and is left out (*operator*). There is no automatic 
   - Accounts switch only on a quota error the provider reports (§5, §6.3, §6.5, §7, §8).
 - **Recovery:** no backup of run state. If run state is lost, a new run reuses the existing branch, PR and issues, and git and GitHub keep the record (*operator*; §6.5). Stop, resume, re-run and abandon are covered by J5.
 - **Support:** the operator maintains and supports ProdCaptain, best effort, with no response-time target. Users get help from the user guide and from the operator directly (*operator*). The guide is written for a first-time operator and kept up to date by running doc triage on ProdCaptain itself (§9).
-- **Implementation:** Go only. One binary with a small dependency set, and no daemon, database, container or external runtime. The VS Code extension contains no business logic (§2). One repository holds both: the Go module is `prodcaptain`, and the extension lives in `vscode/` (D6, [ADR-011](adr/ADR-011-repository-layout-and-module-path.md)).
+- **Implementation:** Go only. One binary with a small dependency set, and no daemon, database or required external runtime. Two runtimes are optional, for the projects that need them, and only a run starts and stops them: a project's Lima VM with its own Docker Engine (#258, [ADR-024](adr/ADR-024-project-runtime-for-checks.md)), and the iOS Simulator and Android emulator test devices, through Xcode's simulator tools and `adb` (#259, [ADR-025](adr/ADR-025-mobile-test-devices.md)). A project that configures neither works as before. The VS Code extension contains no business logic (§2). One repository holds both: the Go module is `prodcaptain`, and the extension lives in `vscode/` (D6, [ADR-011](adr/ADR-011-repository-layout-and-module-path.md)).
 - **Agent CLIs:** Claude Code and Codex only. By default Claude designs and implements, and Codex reviews (§3).
 - **Gates:** exactly one approval gate, for contract documents. An approval names each document's sha256, and a later edit reopens the gate (FR-09). Merging on GitHub stays manual, apart from the Milestone Runner's opt-in auto-merge (§4) and **Approve and merge**, the operator's own action at that gate (#205).
 - **Existing assets:** Old Factory, meaning its skills, handoff schemas, profile format, Factory CLI and scenario tests, and the Agent Runner fork `lbardelli/agent-runner-upstream` v0.6.1. Agent Runner's code is MIT-licensed (§5, §10). Its MIT notice stays in `internal/engine/NOTICE` and in each absorbed package's `doc.go` (D8, [ADR-001](adr/ADR-001-absorbed-engine.md)).
