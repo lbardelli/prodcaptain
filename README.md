@@ -1,6 +1,4 @@
-# ProdCaptain
-
-**Real software engineering with AI agents, not vibe coding.**
+<h1><img src="docs/brand/header.svg" alt="ProdCaptain: real software engineering with AI agents, not vibe coding"></h1>
 
 A fully orchestrated development life cycle, with the human in the loop. ProdCaptain takes your GitHub project from idea to reviewed pull request, with Claude Code and Codex doing the work.
 
@@ -8,7 +6,12 @@ You decide what the product should do, approve the contracts and merge. Agents d
 
 Use it from VS Code or the command line.
 
-[Install](docs/wiki/Install-and-Update.md) · [Your first run](docs/wiki/Your-First-Run.md) · [Documentation](https://github.com/lbardelli/prodcaptain/wiki) · [Known limitations](docs/wiki/Known-Limitations.md)
+<p>
+<a href="docs/wiki/Install-and-Update.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/button-install-dark.svg"><img src="docs/brand/button-install-light.svg" alt="Install"></picture></a>
+<a href="docs/wiki/Your-First-Run.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/button-first-run-dark.svg"><img src="docs/brand/button-first-run-light.svg" alt="Your first run"></picture></a>
+<a href="https://github.com/lbardelli/prodcaptain/wiki"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/button-docs-dark.svg"><img src="docs/brand/button-docs-light.svg" alt="Documentation"></picture></a>
+<a href="docs/wiki/Known-Limitations.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/button-limits-dark.svg"><img src="docs/brand/button-limits-light.svg" alt="Known limitations"></picture></a>
+</p>
 
 [![Journeys, contracts, issues, checks and review run in order, and you approve, merge and release](docs/videos/overview.gif)](docs/videos/overview.mp4)
 
@@ -16,12 +19,9 @@ _The clips are recreations: ProdCaptain's real program and screens on a demo pro
 
 ## How it works
 
-```mermaid
-flowchart LR
-  define["Write the<br/>user journeys"] --> approve{"You approve<br/>the contracts"}
-  approve --> plan["Plan, then<br/>review the plan"] --> issues["GitHub issues"]
-  issues --> build["Build<br/>and check"] --> review["Review, challenge,<br/>fix, verify"] --> merge{"You merge"}
-```
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/lifecycle-dark.svg"><img src="docs/brand/lifecycle-light.svg" alt="ProdCaptain and its agents map the journeys with you, plan, publish issues, build, check and review. You approve the contracts, merge and release."></picture>
+
+Blue is ProdCaptain working. Amber is your turn.
 
 By default, nothing is merged without you. If a rule can't be met, the run stops and tells you why. [The methodology](docs/wiki/The-Methodology.md)
 
