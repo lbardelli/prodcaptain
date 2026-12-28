@@ -47,7 +47,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a 
 
 ## Rules
 
-- Edit only `context.docs[]` files, and create new files only under the `adr_dir` role (and, in create mode, the missing `context.docs[]` files). The exceptions are the summary under `plans_dir` (step 5) and, in onboarding mode, the summary under the local onboarding directory. Any other edit is out of scope: stop and ask.
+- Edit only `context.docs[]` files, and create new files only under the `adr_dir` role (and, in create mode, the missing `context.docs[]` files). The exceptions are the summary under `plans_dir` (step 5) and, in onboarding mode, the summary under the local onboarding directory. Any other edit is out of scope: stop and ask. Never edit the `journeys.json` beside a journeys document, nor offer to: ProdCaptain writes it (step 3).
 - Update a `CLAUDE.md` or `AGENTS.md` claim only if that file is listed in both `context.rules[]` and `context.docs[]`.
 - Never edit the `brief` role's document.
 - Never invent a role, a document or a directory the profile lacks. Stop and ask. The one exception is create mode, which creates the missing files and directory of roles the profile already lists.
@@ -199,6 +199,15 @@ For each brief `journey_changes[]` entry, edit its `path`, inside the brief's `s
 | Success condition | What the user sees or can do when the step succeeds. It must be observable, so that a plan can test it. |
 | Trust and edge states | What happens on failure, empty or partial data, lost permission, retry and abandonment, and what the user is told. |
 | Priority | `must`, `should` or `could` for this feature. |
+
+**A document the journey builder wrote.** When the journeys document starts its body with `<!-- Written by ProdCaptain's journey builder from journeys.json beside it.`, ProdCaptain reads it back after this step and writes `journeys.json` from it, so the two stay in step. Never edit `journeys.json`, and never offer to: ProdCaptain refuses the edit. Keep the document in the builder's layout instead, changing only:
+
+- the `## Personas` items, `- **P<n> <name>**`, with ` — <description>` when there is one;
+- in a journey's section, its `- **Persona:**`, `- **Trigger:**` and `- **Success:**` lines, its `| ID | Step |` table, one row per step with its ID and text, and the items of its `**Decisions:**` and `**What can go wrong:**` lists (`- None recorded.` when empty);
+- a new journey, as a section `## J<n> — <title>` in that same layout, with no flowchart;
+- the `## Open questions` items.
+
+Write a step's success condition and edge states in its text or in the journey's lists: the layout has no other column, and no other text. A new ID takes the next number of its kind, past every one the document uses or its `Retired IDs` line lists; a removed step or journey keeps its ID retired. Leave the Mermaid flowcharts and the `Retired IDs` line as they are: ProdCaptain draws them again. When a change can't be written in this layout, say so to the operator before writing it, and ask which they want: the change written in the layout, or the document as they want it, with `journeys.json` removed (deleted, never edited), so that the next journey builder converts the document once. Those are the only two answers to offer.
 
 ### 4. Update the rest, when affected
 

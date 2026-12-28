@@ -443,3 +443,67 @@ func TestJourneyBuilderSetupModeNeedsTheClaim(t *testing.T) {
 		t.Errorf("the run without setup=true wrote no document: %v (status %s at %s)", err, again.Status, again.Step)
 	}
 }
+
+// #248, J2.5, J9.1, J9.6: the journey builder writes the journeys, a
+// standard design's contract-doc update changes a step of J1 in the
+// document, and the builder runs again. journeys.json follows the change
+// before the contracts gate, so the gate shows the document as journeys.json
+// renders it, the Journeys screen draws J1 with its trigger, and the second
+// builder run starts from the change, with no block.
+func TestJourneysStayInStepThroughADesign(t *testing.T) {
+	t.Parallel()
+	d := newIntake(t, "", "")
+	builder := `{"question": "Who uses the product?", "suggestions": ["Operator: runs the factory"], "draft": null, "uncovered": []}`
+	d.designer(t, builder)
+	r := d.result(t, "run", "journey-builder", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	for _, a := range []string{"Operator: runs the factory", "Ship a release", "A tag is due", "Build\nTag"} {
+		r = d.answer(t, r, "answer", a)
+	}
+	r = d.approve(t, d.finish(t, r))
+	want(t, r, runs.Completed, "", "", "")
+	// The operator merges the docs pull request.
+	d.git(t, "switch", "-q", "main")
+	d.git(t, "merge", "-q", "--ff-only", "docs/journeys-"+r.ID)
+
+	// The design: the update changes J1.2 in the document only.
+	d.designer(t, intakeBrief("standard_design"))
+	d.phase(t, "contract-doc-update", `out=$(printf '%s\n' "$args" | sed -n 's/.*write the summary of what changed and why to \([^ ]*\)\.$/\1/p' | head -1)
+sed 's/^| J1.2 | Tag |$/| J1.2 | Tag the release |/' docs/journeys.md > docs/journeys.md.new && mv docs/journeys.md.new docs/journeys.md
+echo '# Contract changes: J1.2 tags the release' > "$out"
+`+handoffDone("Updated the journeys.", "[]"))
+	design := d.result(t, "run", "feature-intake", "goal=Let operators export the summary of a run", "path=standard_design", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", design.ID) })
+	want(t, design, string(model.ParkTerminal), "standard/contracts", "is interactive", "--attach")
+	design = d.attach(t, design)
+	want(t, design, string(model.ParkApproval), "standard/gate", "", "prodcaptain approve")
+	doc := string(mustRead(t, filepath.Join(d.worktree, "docs", "journeys.md")))
+	draft, err := journeys.Read(mustRead(t, filepath.Join(d.worktree, "docs", "journeys.json")))
+	if err != nil || doc != draft.Markdown() || !strings.Contains(doc, `J1_2["J1.2 Tag the release"]`) {
+		t.Fatalf("at the gate, journeys.json (%v) doesn't render to the changed document:\n%s", err, doc)
+	}
+	if read := journeys.ReadDocument([]byte(doc), &draft); !read.Structured || read.Journeys[0].Graph.Nodes[0].Kind != journeys.NodeTrigger {
+		t.Errorf("the Journeys screen reads the document as structured %v; want J1 drawn from its trigger", read.Structured)
+	}
+	data, _ := json.Marshal(design.Park.Data)
+	var park struct {
+		ManifestSHA256 string `json:"manifest_sha256"`
+	}
+	if err := json.Unmarshal(data, &park); err != nil {
+		t.Fatal(err)
+	}
+	d.result(t, "approve", design.ID, "--sha256", park.ManifestSHA256, "--wait")
+	d.result(t, "abandon", design.ID)
+	// The operator commits what the design left in the worktree.
+	d.git(t, "add", "docs")
+	d.git(t, "commit", "-q", "-m", "design")
+
+	d.designer(t, builder)
+	again := d.result(t, "run", "journey-builder", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", again.ID) })
+	question(t, again)
+	state, _, err := journeys.ReadState(again.Dir)
+	if err != nil || len(state.Draft.Journeys) != 1 || len(state.Draft.Journeys[0].Steps) != 2 || state.Draft.Journeys[0].Steps[1].Text != "Tag the release" {
+		t.Errorf("the second builder run's draft is %+v (%v); want J1 with the design's change", state.Draft, err)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/engine/stateio"
+	journeydraft "prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
 
@@ -69,7 +70,9 @@ func (r *run) changedSince(ctx context.Context, base string) ([]string, error) {
 // Every path changed since base_git_sha must be a contract document, a file
 // under the adr_dir folder, one of the feature's own plan files
 // (<plans_dir>/<slug>.{brief.json,brief.md,contracts.md,contracts.json}) or a
-// prior output; any other fails the step. The manifest lists every contract
+// prior output; any other fails the step. The one exception is the
+// journeys.json beside the user_journey document, which ProdCaptain writes
+// from a changed document (syncJourneys, #248). The manifest lists every contract
 // document (changed or not) and each changed file under adr_dir, and goes to
 // <plans_dir>/<slug>.contracts.json, with a copy at
 // <run>/contract-manifest.json. In inception, the slug is the profile's ID,
@@ -170,8 +173,19 @@ func (r *run) manifest(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	companion, err := r.syncJourneys(ctx, strings.TrimSpace(baseSHA), changed, allowed)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if companion != "" {
+		allowed = append(allowed, companion)
+	}
 	for _, p := range changed {
 		if !slices.Contains(allowed, p) && (adr == "" || !strings.HasPrefix(p, adr)) {
+			if d, ok := r.project.Doc("user_journey"); ok && p == journeydraft.JSONBeside(d.Path) {
+				return steps.Result{}, r.refuse("revert "+p+": ProdCaptain writes it from "+d.Path+" once the document changes",
+					"contract-doc-update edited %s, which only the journey builder and ProdCaptain write", p)
+			}
 			return steps.Result{}, r.refuse("revert "+p+", or move the change to its own issue", "contract-doc-update edited %s outside context.docs", p)
 		}
 	}
