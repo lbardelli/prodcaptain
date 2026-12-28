@@ -19,7 +19,7 @@ _The clips are recreations: ProdCaptain's real program and screens on a demo pro
 
 ## How it works
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/lifecycle-dark.svg"><img src="docs/brand/lifecycle-light.svg" alt="ProdCaptain and its agents map the journeys with you, plan, publish issues, build, check and review. You approve the contracts, merge and release."></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/lifecycle-dark.svg"><img src="docs/brand/lifecycle-light.svg" alt="ProdCaptain and its agents map the journeys and design the system with you, plan, publish issues, build, check and review. You approve the contracts, merge and release."></picture>
 
 Blue is ProdCaptain working. Amber is your turn.
 
@@ -40,13 +40,19 @@ By default, nothing is merged without you. If a rule can't be met, the run stops
 
 **For designers as much as developers.** You describe what people want to do and what can go wrong. The journey builder asks one question at a time and draws the journey as you answer. No code needed. The approved journey then decides how the product behaves, and every planned issue cites it. [Why you write the journeys](docs/wiki/Why-You-Write-the-Journeys.md)
 
-### Built to scale or kept small: you choose
+### System design and architecture: built to scale or kept small
 
 [![Two designs are compared, one is chosen and recorded, and runs that go outside it stop](docs/videos/complexity.gif)](docs/videos/complexity.mp4)
 
-For a change that needs new architecture, the design workflow researches your code, compares options for your expected load, cost and effort, and leans towards the simplest one that works. You choose, and each decision you agree to is recorded.
+**The architecture workflow guides you, and you choose.**
 
-After that, complexity has to earn its place. Small changes skip the design phase, an agent must stop if it needs a technology you haven't approved, and review looks for overengineering. [Choose a design path](docs/wiki/Choose-a-Design-Path.md)
+1. It researches your code and what the change needs.
+2. It compares options for your expected load, cost and effort, and leans towards the simplest one that works.
+3. You pick one. Each decision you agree to is recorded, and you approve it before anything is planned.
+
+When the product outgrows a decision, run the workflow again and replace it.
+
+Between designs, complexity has to earn its place. Small changes skip the design phase, an agent must stop if it needs a technology you haven't approved, and review looks for overengineering. [The architecture workflow and the shorter paths](docs/wiki/Choose-a-Design-Path.md)
 
 ### Contracts keep the product in shape
 
