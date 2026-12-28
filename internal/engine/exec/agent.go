@@ -985,6 +985,7 @@ func buildAdapterInput(
 		Context:        invocationContext,
 		PermissionMode: model.AutonomousPermissionMode(ctx.AutonomousPermissionMode),
 		Workdir:        step.Workdir,
+		CredentialDeny: ctx.ReadOnlyDeny,
 	}
 	if ctx.SessionDir != "" {
 		input.RunID = filepath.Base(filepath.Clean(ctx.SessionDir))

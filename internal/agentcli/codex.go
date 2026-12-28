@@ -59,12 +59,13 @@ func (a *CodexAdapter) BuildArgsWithError(input *BuildArgsInput) ([]string, erro
 		switch {
 		case yolo:
 			args = append(args, "--sandbox", "danger-full-access")
-		case input.CheckSocket != "":
+		case input.CheckSocket != "" || len(input.CredentialDeny) > 0:
 			// The run's check service: the workspace's writes, and of the
-			// network only that socket (architecture, Agents, roles and
-			// accounts). No --sandbox flag, with which Codex ignores
+			// network only that socket, or nothing with no service, and no
+			// reads of the credential paths (architecture, Agents, roles
+			// and accounts). No --sandbox flag, with which Codex ignores
 			// permission profiles.
-			args = append(args, CodexCheckServiceArgs(input.CheckSocket)...)
+			args = append(args, CodexEditArgs(input.CheckSocket, input.CredentialDeny)...)
 		default:
 			args = append(args, "--sandbox", "workspace-write")
 		}
@@ -105,21 +106,48 @@ func (a *CodexAdapter) BuildArgsWithError(input *BuildArgsInput) ([]string, erro
 }
 
 // CodexEditProfile is the name of the Codex permission profile an edit step
-// with the run's check service runs under. ProdCaptain passes it with -c and
+// runs under. ProdCaptain passes it with -c and
 // never writes it to a Codex config file.
 const CodexEditProfile = "prodcaptain-edit"
 
-// CodexCheckServiceArgs are the arguments that give a Codex session the
-// workspace's writes and, of the network, the Unix socket socket alone: the
-// permission profile allows it, and the experimental network_proxy refuses
-// every other socket, the internet and the Mac's own ports, which the same
-// profile without it opens (research note, Codex and the socket). socket
-// is the resolved path, as /private/tmp/…, not /tmp/….
-func CodexCheckServiceArgs(socket string) []string {
-	return []string{"--enable", "network_proxy",
-		"-c", "permissions." + CodexEditProfile + `={extends=":workspace",network={enabled=true,mode="limited",unix_sockets={` + tomlString(socket) + `="allow"},domains={}}}`,
-		"-c", "default_permissions=" + tomlString(CodexEditProfile),
-		"-c", `approval_policy="never"`}
+// CodexEditArgs are the arguments that give a Codex session the workspace's
+// writes, no reads of the paths deny, and, of the network, the Unix socket
+// socket alone: the permission profile allows it, and the experimental
+// network_proxy refuses every other socket, the internet and the Mac's own
+// ports, which the same profile without it opens (research note, Codex and
+// the socket). socket is the resolved path, as /private/tmp/…, not /tmp/…;
+// with "", the session has no network at all.
+//
+// deny holds ~/.gitconfig, and git stops when it can't read its global
+// settings, so the agent's commands are told to have none.
+func CodexEditArgs(socket string, deny []string) []string {
+	var p strings.Builder
+	p.WriteString(`={extends=":workspace"`)
+	if len(deny) > 0 {
+		p.WriteString(",filesystem={")
+		for i, path := range deny {
+			if i > 0 {
+				p.WriteString(",")
+			}
+			p.WriteString(tomlString(path) + `="deny"`)
+		}
+		p.WriteString("}")
+	}
+	var args []string
+	if socket == "" {
+		p.WriteString(",network={enabled=false}}")
+	} else {
+		args = append(args, "--enable", "network_proxy")
+		p.WriteString(`,network={enabled=true,mode="limited",unix_sockets={` + tomlString(socket) + `="allow"},domains={}}}`)
+	}
+	args = append(args,
+		"-c", "permissions."+CodexEditProfile+p.String(),
+		"-c", "default_permissions="+tomlString(CodexEditProfile),
+		"-c", `approval_policy="never"`)
+	if len(deny) > 0 {
+		args = append(args, "-c", `shell_environment_policy.set.GIT_CONFIG_GLOBAL="/dev/null"`)
+	}
+	return args
 }
 
 // codexReadOnlyArgs builds a read-only role's arguments (architecture,
