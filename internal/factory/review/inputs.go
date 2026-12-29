@@ -531,6 +531,10 @@ func (r *reviewRun) verifierFiles(n int) ([]inputFile, string, error) {
 	if data, err := os.ReadFile(r.path(fetch.PRBodyFile)); err == nil { // #nosec G304 -- the run's own folder
 		files = append(files, inputFile{fetch.PRBodyFile, data})
 	}
+	if data, err := os.ReadFile(r.path(deliver.SkippedFile)); err == nil { // #nosec G304 -- the run's own folder
+		files = append(files, inputFile{deliver.SkippedFile, data})
+		note += " A correction listed in " + deliver.SkippedFile + " was left alone by ProdCaptain: its finding stays unresolved unless pr-body.md shows its remedy."
+	}
 	if criterion, err := r.declaresCriterion(); err != nil {
 		return nil, "", err
 	} else if criterion {

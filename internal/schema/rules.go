@@ -300,6 +300,13 @@ func (c *checker) evidence(n node, done bool) {
 			}
 			c.distinct(items, "finding_id")
 		}
+		// An exact line of ProdCaptain's block to replace or remove (#344).
+		for _, e := range review.at("corrections").items() {
+			c.nonblank(e.at("finding_id"), e.at("section"), e.at("line"))
+			if r := e.at("replacement"); r.value != nil {
+				c.nonblank(r)
+			}
+		}
 	}
 }
 

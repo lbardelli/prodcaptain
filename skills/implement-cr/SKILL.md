@@ -1,7 +1,7 @@
 ---
 name: implement-cr
 description: Implement accepted code review suggestions on the current PR or issue branch, update tests as needed, and post a compact PR update with the reason for the changes and a short overview. Use this when review feedback has already been triaged and the accepted items should now be applied without rewriting history.
-version: 1.9.0
+version: 1.10.0
 capabilities: [read-repo, edit-repo, git-write, github-read, github-write]
 requires:
   - { path: .claude/templates.md, optional: true }
@@ -36,6 +36,7 @@ When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
   Each is `[]` when there are none. The readiness comment shows all three.
 - A finding no file edit fixes is still fixed in this round, through the handoff's `review` (null when every remedy is a file edit); never with `gh` or a `git` write, and never `blocked` for it:
   - A finding about the pull request's description: write the Summary of ProdCaptain's block of the description as it must read, in full, as `review.description`. The block holds the issue's closing keyword or `Part of #<n>`, the criteria not confirmed and the evidence; ProdCaptain writes them. The description as it is is `pr-body.md` in the agents' run folder: the latest `verify-<n>/` one, else `review/`. ProdCaptain writes it, and the verifier checks it there.
+  - A finding about one line of another section of ProdCaptain's block, such as a false line under **Production evidence**: give `review.corrections`, `{"finding_id", "section", "line", "replacement"}` per edit: the accepted finding's ID, the section's title, the exact existing line as `pr-body.md` shows it, and its replacement line, or `null` to remove it. ProdCaptain applies it only when the finding is accepted, the section isn't **Criteria not confirmed** and the line matches exactly once; otherwise it leaves the line alone and says why in `description-skipped.txt` beside `pr-body.md`. Write no other change to the block's sections.
   - A finding whose remedy is evidence, such as the result of a command the issue names: run the command, and give its result as `review.proof`, `{"finding_id", "evidence"}`. Change no file for it: a round with proof and no file change commits nothing.
   - A finding all that is left of which is evidence for an acceptance criterion that no step of the run can produce, such as a device screenshot where the project registers no check that takes one: give it as `review.missing_evidence`, `{"finding_id", "criterion", "missing", "why"}`. Never for evidence a registered check can produce, a mobile check included, and never for a finding a file edit can still fix. The verifier decides whether it becomes a criterion not confirmed.
   - A finding no step can fix, which needs the operator: give it as `review.operator_needed`, `{"finding_id", "action"}`, the exact work to do. Fix the other findings all the same, and hand off `done`.

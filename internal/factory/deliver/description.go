@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -132,7 +133,16 @@ func (d *delivery) syncDescription(ctx context.Context, number, issue, round int
 		return "", err
 	}
 	result := "unchanged"
-	if next, changed := described(current, e); !e.empty() && changed {
+	next, changed := described(current, e)
+	// Why a correction was left alone is kept, for the verifier and the
+	// operator (#344).
+	if len(*e.skipped) > 0 {
+		note := "ProdCaptain left these corrections of the pull request's description alone:\n- " + strings.Join(*e.skipped, "\n- ") + "\n"
+		if err := stateio.WriteFileDurable(filepath.Join(d.in.RunDir, SkippedFile), []byte(note)); err != nil {
+			return "", err
+		}
+	}
+	if !e.empty() && changed {
 		if _, err := d.gh.Do(ctx, ghx.Request{
 			Args:  []string{"pr", "edit", strconv.Itoa(number), "--repo", d.repo, "--body-file", "-"},
 			Stdin: []byte(next), Write: true,
@@ -195,17 +205,44 @@ type blockEdit struct {
 	proof     []string
 	dbChanges []string
 	actions   []string
+	// corrections are the fix rounds' edits of one exact line, each for an
+	// accepted finding (#344); skipped collects why one was left alone.
+	corrections []handoff.Correction
+	skipped     *[]string
 }
 
 func (e blockEdit) empty() bool {
-	return e.summary == nil && len(e.criteria)+len(e.guide)+len(e.evidence)+len(e.proof)+len(e.dbChanges)+len(e.actions) == 0
+	return e.summary == nil && len(e.corrections)+len(e.criteria)+len(e.guide)+len(e.evidence)+len(e.proof)+len(e.dbChanges)+len(e.actions) == 0
 }
+
+// readAccepted is the IDs of the findings the review cycle accepted, from its
+// state in the run folder; none when it has no state.
+func readAccepted(runDir string) ([]string, error) {
+	data, err := os.ReadFile(filepath.Join(runDir, ReviewCycleFile)) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var c struct {
+		Accepted []string `json:"accepted"`
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Join(runDir, ReviewCycleFile), err)
+	}
+	return c.Accepted, nil
+}
+
+// SkippedFile is where deliver.description records why it left a correction
+// alone (#344), in the run folder.
+const SkippedFile = "description-skipped.txt"
 
 // edits gathers the block's edits from the fix rounds' handoffs up to round
 // (every one recorded when round is 0) and the findings left as criteria not
 // confirmed.
 func (d *delivery) edits(round, issue int) (blockEdit, error) {
-	e := blockEdit{issue: issue}
+	e := blockEdit{issue: issue, skipped: new([]string)}
 	last := round
 	if last == 0 {
 		last = schema.Budgets["remediation"].Ceiling
@@ -231,6 +268,7 @@ func (d *delivery) edits(round, issue int) (blockEdit, error) {
 			e.evidence = append(e.evidence, x.Line())
 		}
 		if h.Review != nil {
+			e.corrections = append(e.corrections, h.Review.Corrections...)
 			for _, p := range h.Review.Proof {
 				e.proof = append(e.proof, fmt.Sprintf("%s (fix round %d): %s", oneLine(p.FindingID), n, oneLine(p.Evidence)))
 			}
@@ -241,6 +279,21 @@ func (d *delivery) edits(round, issue int) (blockEdit, error) {
 		for _, x := range h.OperatorActions {
 			e.actions = append(e.actions, oneLine(x))
 		}
+	}
+	if len(e.corrections) > 0 {
+		accepted, err := readAccepted(d.in.RunDir)
+		if err != nil {
+			return e, err
+		}
+		var kept []handoff.Correction
+		for _, c := range e.corrections {
+			if slices.Contains(accepted, c.FindingID) {
+				kept = append(kept, c)
+			} else {
+				*e.skipped = append(*e.skipped, fmt.Sprintf("%q: finding %s is not an accepted finding of the review cycle", oneLine(c.Line), oneLine(c.FindingID)))
+			}
+		}
+		e.corrections = kept
 	}
 	moved, err := ReadUnconfirmed(d.in.RunDir)
 	if err != nil {
@@ -264,6 +317,9 @@ type mdSection struct {
 type mdBlock struct {
 	lead     []string
 	sections []mdSection
+	// superseded holds the lines a correction replaces or removes: add never
+	// writes one again from an earlier round's handoff (#344).
+	superseded map[string]bool
 }
 
 func parseBlock(text string) mdBlock {
@@ -341,6 +397,9 @@ func (b *mdBlock) add(title, after string, items []string) bool {
 	changed := len(kept) != len(s.body)
 	for _, item := range items {
 		line := "- " + quoteMarkers.Replace(item)
+		if b.superseded[line] {
+			continue
+		}
 		if have[line] {
 			continue
 		}
@@ -355,9 +414,79 @@ func (b *mdBlock) add(title, after string, items []string) bool {
 	return changed
 }
 
+// correctable tells whether a correction may name the section: the criteria
+// not confirmed are protected, and the Summary changes only through the
+// round's description (#344).
+func correctable(title string) bool {
+	return !strings.EqualFold(title, "Criteria not confirmed") && !strings.EqualFold(title, "Summary")
+}
+
+// correct applies each correction of e: the exact line of its section, found
+// once, is replaced or removed. A line that has changed by hand, is missing
+// or matches more than once is left alone, with the reason in e.skipped. A
+// correction already applied (its replacement is there) is no change, so a
+// resume never applies one twice.
+func (b *mdBlock) correct(e blockEdit) {
+	skip := func(c handoff.Correction, why string) {
+		if e.skipped != nil {
+			*e.skipped = append(*e.skipped, fmt.Sprintf("%q in %s (finding %s): %s", oneLine(c.Line), oneLine(c.Section), oneLine(c.FindingID), why))
+		}
+	}
+	for _, c := range e.corrections {
+		old := strings.TrimSpace(c.Line)
+		switch {
+		case old == "" || strings.ContainsAny(c.Line, "\r\n") || (c.Replacement != nil && (strings.TrimSpace(*c.Replacement) == "" || strings.ContainsAny(*c.Replacement, "\r\n"))):
+			skip(c, "the line and its replacement must each be one non-blank line")
+			continue
+		case !correctable(c.Section):
+			skip(c, "that section is protected from corrections")
+			continue
+		}
+		i := b.find(c.Section)
+		if i < 0 {
+			skip(c, "the block has no such section")
+			continue
+		}
+		body := b.sections[i].body
+		var at []int
+		replaced := 0
+		for j, line := range body {
+			if strings.TrimSpace(line) == old {
+				at = append(at, j)
+			}
+			if c.Replacement != nil && strings.TrimSpace(line) == strings.TrimSpace(quoteMarkers.Replace(*c.Replacement)) {
+				replaced++
+			}
+		}
+		switch {
+		case len(at) > 1:
+			skip(c, fmt.Sprintf("the line matches %d times in the section", len(at)))
+		case len(at) == 0 && replaced > 0:
+			// Already applied.
+		case len(at) == 0:
+			skip(c, "the line is missing from the section: it was changed or removed")
+		case c.Replacement == nil:
+			b.sections[i].body = slices.Delete(slices.Clone(body), at[0], at[0]+1)
+			if strings.TrimSpace(strings.Join(b.sections[i].body, "")) == "" {
+				b.sections[i].body = []string{"None."}
+			}
+		default:
+			next := slices.Clone(body)
+			next[at[0]] = quoteMarkers.Replace(*c.Replacement)
+			b.sections[i].body = next
+		}
+	}
+}
+
 // edit applies e to the block, and reports whether it changed.
 func (b *mdBlock) edit(e blockEdit) bool {
 	before := b.render()
+	b.superseded = map[string]bool{}
+	for _, c := range e.corrections {
+		if correctable(c.Section) {
+			b.superseded[strings.TrimSpace(c.Line)] = true
+		}
+	}
 	if e.summary != nil {
 		i := b.find("Summary")
 		if i < 0 {
@@ -373,6 +502,7 @@ func (b *mdBlock) edit(e blockEdit) bool {
 	b.add("Review evidence", "Production evidence", e.proof)
 	b.add("DB changes", "", e.dbChanges)
 	b.add("Operator actions", "", e.actions)
+	b.correct(e)
 	if i := b.find("Criteria not confirmed"); e.issue != 0 && i >= 0 && hasItem(b.sections[i].body) {
 		b.partOf(e.issue)
 	}
