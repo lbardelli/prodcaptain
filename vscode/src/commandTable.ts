@@ -67,6 +67,10 @@ export const COMMANDS: readonly CommandSpec[] = [
   // An invalid handoff the run is blocked at goes back to the agent step that wrote it (#175).
   { id: 'resume-fix-handoff', parts: [lit('resume'), word('run'), lit('--fix-handoff')] },
   { id: 'rerun', parts: [lit('rerun'), word('run')] },
+  // Recover the worktree of a run its checkout blocks: save its changes, clean it, resume (J5.10, issue 319).
+  { id: 'recover', parts: [lit('recover'), word('run')] },
+  // The same, removing the stale registration that holds the run's branch, once the operator confirms it.
+  { id: 'recover-remove-stale', parts: [lit('recover'), word('run'), lit('--remove-stale')] },
   { id: 'abandon', parts: [lit('abandon'), word('run')] },
   { id: 'delete', parts: [lit('delete'), word('run')] },
   // The outcome of a criterion a completed run couldn't confirm, with the operator's note (J3.10, issue 289).

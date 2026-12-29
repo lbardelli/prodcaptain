@@ -251,6 +251,21 @@ func ResumeWith(dir string, c Changes, o LaunchOptions) (Info, error) {
 // goes back to the gate first (Reopens, J8.9), however it is resumed, so it
 // never continues on documents nobody approved.
 func ResumeAt(info Info, c Changes, o LaunchOptions) (Info, error) {
+	// Its changes saved away by another run's recovery, its incomplete step
+	// can't go on safely (J5.3, J5.10): a re-run reuses its branch, commits
+	// and PR.
+	if slices.Contains(info.Actions, ActionResume) {
+		why, err := TakenFrom(info.Dir, info.ID)
+		if err != nil {
+			return info, err
+		}
+		if why != "" {
+			if !slices.Contains(info.Actions, ActionRerun) {
+				why += "; stop it with `prodcaptain stop " + info.ID + "` before its re-run"
+			}
+			return info, fmt.Errorf("%w: %s", ErrRecovered, why)
+		}
+	}
 	// Where the run asks is recorded only by the launch: a resume that is
 	// refused leaves it as it was.
 	info, seen, err := prepareResume(info, c, o.Asking)

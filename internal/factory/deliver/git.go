@@ -21,6 +21,7 @@ import (
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
 
@@ -291,12 +292,12 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	// Git neither switches to, nor moves, a branch another checkout is on.
+	// Git neither switches to, nor moves, a branch another checkout is on:
+	// the run parks, naming it, live or stale, with Recover the worktree
+	// (J3.3, J5.10).
 	if hasLocal && !current {
-		if other, err := d.checkout(ctx, branch); err != nil {
-			return steps.Result{}, err
-		} else if other != "" {
-			return steps.Result{}, d.refuse(freeStep(branch, other), "another checkout, %s, is on the branch %s", other, branch)
+		if res, held, err := d.branchHeld(ctx, branch); err != nil || held {
+			return res, err
 		}
 	}
 	if current && result != "moved" {
@@ -361,12 +362,37 @@ func (d *delivery) empty(ctx context.Context, branch string, hasLocal, onOrigin 
 }
 
 // freeStep is the step that frees the branch from the checkout other, which
-// is on it, or was before it was removed.
+// is on it, or was before it was removed: only that registration goes.
 func freeStep(branch, other string) string {
 	if _, err := os.Stat(other); errors.Is(err, fs.ErrNotExist) {
-		return fmt.Sprintf("free the branch %s, which the checkout %s was on before it was removed, with `git worktree prune`", branch, other)
+		return fmt.Sprintf("free the branch %s, which the checkout %s was on before it was removed, with `git worktree remove %s`", branch, other, shellQuote(other))
 	}
 	return fmt.Sprintf("free the branch %s, which the checkout %s is on, with `git -C %s switch --detach`", branch, other, shellQuote(other))
+}
+
+// branchHeld parks the run as blocked when another checkout is on branch,
+// naming that checkout and whether it is live or a stale registration whose
+// folder is gone, with Recover the worktree as its next action (J3.3, J5.10).
+// The park's data is a runs.Blocker. held is false when no other checkout is
+// on it.
+func (d *delivery) branchHeld(ctx context.Context, branch string) (res steps.Result, held bool, err error) {
+	regs, err := runs.Registrations(ctx, d.git)
+	if err != nil {
+		return steps.Result{}, false, err
+	}
+	self, err := d.run(ctx, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return steps.Result{}, false, err
+	}
+	r := runs.HolderOf(regs, branch, self)
+	if r == nil {
+		return steps.Result{}, false, nil
+	}
+	reason, next := runs.BranchHeld(d.in.RunID(), branch, *r)
+	return steps.Result{
+		Outcome: steps.Blocked(reason, next),
+		Output:  runs.Blocker{Recover: true, Branch: branch, Checkout: r.Path, Stale: r.Stale, Locked: r.Locked},
+	}, true, nil
 }
 
 // behindOrigin is the refusal of the local branch when origin's, which onOrigin

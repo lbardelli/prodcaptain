@@ -408,6 +408,9 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 				Line: orText(reason, "The agent wrote an invalid handoff.") + " The agent writes it again in a new session; the step's other files stay.",
 				Tone: toneAttention, Main: main(runs.ActionFixHandoff, "Ask the agent to fix its handoff", "Fix handoff")}
 		}
+		if b, ok := runs.BlockerOf(info); ok {
+			return recoverStep(info, b, reason, main)
+		}
 		return nextStep{Headline: "This run is blocked at " + f.step(), Line: orText(reason, "Resume it once the cause is fixed."),
 			Tone: toneAttention, Main: main(runs.ActionResume, "Resume", "Resume")}
 	case string(model.ParkQuota):
@@ -432,6 +435,11 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		return nextStep{Headline: "You stopped this run", Line: "It can go on from " + f.step() + ".", Tone: toneStopped,
 			Main: main(runs.ActionResume, "Resume", "Resume")}
 	case runs.Failed:
+		if b, ok := runs.BlockerOf(info); ok {
+			n := recoverStep(info, b, sentence(info.Reason), main)
+			n.Headline, n.Tone = "This run failed at "+f.step()+": its worktree blocks it", toneProblem
+			return n
+		}
 		return nextStep{Headline: "This run failed at " + f.step(), Line: orText(sentence(info.Reason), "Re-run it, or resume it once the cause is fixed."),
 			Tone: toneProblem, Main: main(runs.ActionRerun, "Re-run", "Re-run")}
 	case runs.Completed:
@@ -526,6 +534,33 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 			Main: main(runs.ActionRerun, "Re-run", "Re-run")}
 	}
 	return nextStep{Headline: info.Status, Tone: toneStopped}
+}
+
+// recoverStep is the next step of a run its worktree blocks (J5.10): Recover
+// the worktree, which saves the changes, cleans the checkout and resumes the
+// run; or, for a stale registration that holds the run's branch, removing it,
+// which the operator confirms. A live checkout on the branch is the
+// operator's to move first. main makes the button, when the run allows it.
+func recoverStep(info runs.Info, b runs.Blocker, reason string, main func(id, label, short string) *mainAction) nextStep {
+	n := nextStep{Tone: toneAttention}
+	switch {
+	case b.Branch != "" && b.Stale && !b.Locked:
+		n.Headline = "This run is blocked: a stale registration holds its branch"
+		n.Line = orText(reason, "A checkout whose folder is gone still holds the branch "+b.Branch+".") +
+			" Removing it removes that registration only, never another, then the run resumes with the same ID."
+		n.Main = main(runs.ActionRemoveStale, "Remove the stale registration", "Remove")
+	case b.Branch != "":
+		n.Headline = "This run is blocked: another checkout is on its branch"
+		n.Line = orText(reason, "Another checkout is on the branch "+b.Branch+".") +
+			" ProdCaptain never moves another checkout: move it off the branch yourself, then Recover the worktree checks again and resumes the run."
+		n.Main = main(runs.ActionRecover, "Recover the worktree", "Recover")
+	default:
+		n.Headline = "This run is blocked: its worktree isn't clean"
+		n.Line = orText(reason, "The checkout has changes.") +
+			" Recover the worktree saves every staged, unstaged and untracked change in a run folder, where you can restore them, cleans the checkout, ignored files left alone, and resumes the run with the same ID."
+		n.Main = main(runs.ActionRecover, "Recover the worktree", "Recover")
+	}
+	return n
 }
 
 // otherActions are the actions of a blocked run's other blockers, the ones

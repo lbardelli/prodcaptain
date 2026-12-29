@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
 
@@ -29,17 +30,30 @@ func (m *milestoneRun) leave(ctx context.Context, it *Item, dir string) (steps.R
 			"make the worktree "+m.in.ProjectRoot+" clean by hand, keeping what you need of its changes, then `"+m.resume()+"`, which goes on with the next issue"),
 			Output: it}, nil
 	}
+	// A worktree that can't be cleaned is recovered (J3b.2, J5.10): its
+	// changes are saved in the child's run folder, and the run resumes.
+	recoverable := func(what string, err error) (steps.Result, error) {
+		owner := "this run's"
+		if dir != "" {
+			owner = "run " + it.Child + "'s"
+		}
+		return steps.Result{Outcome: steps.Failed(
+			fmt.Sprintf("after #%d, %s: %v", it.Issue, what, err),
+			fmt.Sprintf("Recover the worktree (`%s`), which saves its changes in %s folder, cleans the worktree %s and resumes this run, which goes on with the next issue, the completed ones kept; or make it clean by hand, keeping what you need of its changes, then `%s`",
+				runs.RecoverCommand(m.in.RunID()), owner, m.in.ProjectRoot, m.resume())),
+			Output: it}, nil
+	}
 	status, err := m.git.Run(ctx, "status", "--porcelain", "--untracked-files=all")
 	if err != nil {
 		return fail("the worktree's changes can't be read", err)
 	}
 	if strings.TrimSpace(status) != "" {
 		if dir == "" {
-			return fail("its changes can't be saved", fmt.Errorf("the run %q that made them has no run folder", it.Child))
+			return recoverable("its changes can't be saved", fmt.Errorf("the run %q that made them has no run folder", it.Child))
 		}
 		patch, err := m.savePatch(ctx, dir)
 		if err != nil {
-			return fail("its changes can't be saved", err)
+			return recoverable("its changes can't be saved", err)
 		}
 		it.Patch = patch
 		if err := m.save(); err != nil {
@@ -47,7 +61,7 @@ func (m *milestoneRun) leave(ctx context.Context, it *Item, dir string) (steps.R
 		}
 		for _, args := range [][]string{{"reset", "--hard", "--quiet"}, {"clean", "-fd", "--quiet"}} {
 			if _, err := m.git.Run(ctx, args...); err != nil {
-				return fail("the worktree can't be cleaned", err)
+				return recoverable("the worktree can't be cleaned", err)
 			}
 		}
 	}
@@ -62,6 +76,7 @@ func (m *milestoneRun) leave(ctx context.Context, it *Item, dir string) (steps.R
 	if status, err := m.git.Run(ctx, "status", "--porcelain", "--untracked-files=all"); err != nil || strings.TrimSpace(status) != "" {
 		if err == nil {
 			err = fmt.Errorf("it still has changes:\n%s", status)
+			return recoverable("the worktree can't be cleaned", err)
 		}
 		return fail("the worktree can't be cleaned", err)
 	}
@@ -70,6 +85,25 @@ func (m *milestoneRun) leave(ctx context.Context, it *Item, dir string) (steps.R
 		return steps.Result{}, err
 	}
 	return steps.Result{Outcome: steps.OK()}, nil
+}
+
+// LeftBy is the child run whose changes the worktree holds, as the milestone
+// run in runDir records it: the last issue whose delivery ended and that the
+// run didn't leave the worktree after (leave), so Recover the worktree saves
+// them in that child's folder (J5.10). A child still delivering, as one its
+// preflight refused, made none of them. "" when there is none.
+func LeftBy(runDir string) string {
+	led, err := ReadLedger(runDir)
+	if err != nil {
+		return ""
+	}
+	child := ""
+	for _, it := range led.Items {
+		if it.Child != "" && !it.Left && it.State != StateDelivering {
+			child = it.Child
+		}
+	}
+	return child
 }
 
 // savePatch writes the worktree's changes against HEAD, untracked files

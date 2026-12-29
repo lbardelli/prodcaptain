@@ -38,6 +38,7 @@ var commands = map[string][]string{
 	"stop":        nil,
 	"resume":      nil,
 	"rerun":       nil,
+	"recover":     nil,
 	"abandon":     nil,
 	"delete":      nil,
 	"criteria":    nil,
@@ -143,6 +144,9 @@ func runActions(info runs.Info) []action {
 			act.Params = []actionParam{{Name: "answer", Required: true}}
 		case runs.ActionFixHandoff:
 			act.Argv = []string{runs.ActionResume, info.ID, "--fix-handoff"}
+		case runs.ActionRemoveStale:
+			// The operator confirms it first (J5.10).
+			act.Argv = []string{runs.ActionRecover, info.ID, "--remove-stale"}
 		}
 		out = append(out, act)
 	}

@@ -40,6 +40,7 @@ const runUsage = `usage:
   prodcaptain resume <run> --fix-handoff [--wait] [--foreground] [--json]   (sends the invalid handoff the run is blocked at back to its agent step)
   prodcaptain resume <run> --attach [--json]   (in a terminal: runs the interactive step the run waits at)
   prodcaptain rerun <run> [--wait] [--foreground] [--json]
+  prodcaptain recover <run> [--remove-stale] [--wait] [--foreground] [--json]   (saves the changes that block the run, cleans its checkout, then resumes it)
   prodcaptain abandon <run> [--json]
   prodcaptain delete <run> [--json]   (removes the folder of an abandoned or completed run)`
 
@@ -48,6 +49,9 @@ type runFlags struct {
 	words                                   []string
 	wait, foreground, follow, graph, attach bool
 	fixHandoff                              bool
+	// removeStale is recover's confirmation that the stale registration
+	// holding the run's branch is removed (J5.10).
+	removeStale bool
 	// values are the options that take a value, by name: --from, --role,
 	// --provider, --model and --account.
 	values map[string]string
@@ -94,6 +98,8 @@ func parseRunFlags(cmd string, args []string, allowed ...string) (runFlags, erro
 			f.attach = true
 		case s == "--fix-handoff":
 			f.fixHandoff = true
+		case s == "--remove-stale":
+			f.removeStale = true
 		default:
 			f.words = append(f.words, s)
 		}
@@ -149,6 +155,7 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 	allowed := map[string][]string{
 		"status": {"--follow", "--graph"}, "stop": nil, "abandon": nil,
 		"resume": {"--wait", "--foreground", "--attach", "--fix-handoff", "--from", "--role", "--provider", "--model", "--account"}, "rerun": {"--wait", "--foreground"},
+		"recover": {"--wait", "--foreground", "--remove-stale"},
 	}[cmd]
 	f, err := parseRunFlags(cmd, args, allowed...)
 	if err != nil {
@@ -243,6 +250,8 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 		}, launch)
 	case "rerun":
 		info, err = a.rerun(home, dir, launch)
+	case "recover":
+		return a.recoverRun(home, dir, f.removeStale, launch)
 	case "abandon":
 		var r runs.AbandonResult
 		r, err = runs.Abandon(dir)
@@ -866,6 +875,9 @@ func runError(err error, id string) error {
 		return &Error{Kind: KindRunClosed, Message: err.Error(), Next: "prodcaptain rerun " + id}
 	case errors.Is(err, runs.ErrCompleted):
 		return &Error{Kind: KindRunCompleted, Message: err.Error(), Next: "prodcaptain rerun " + id}
+	case errors.Is(err, runs.ErrRecovered):
+		// Its incomplete step can't go on safely (J5.3, J5.10).
+		return &Error{Kind: KindInvalidInput, Message: err.Error() + "; a re-run reuses the issue's branch, its commits and its pull request", Next: "prodcaptain rerun " + id}
 	case errors.Is(err, runs.ErrInvalidChange):
 		return &Error{Kind: KindInvalidInput, Message: err.Error(), Next: "prodcaptain status " + id}
 	case errors.Is(err, runs.ErrSnapshotUnsupported):

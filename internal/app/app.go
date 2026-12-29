@@ -141,6 +141,7 @@ const usage = `usage:
   prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground; resume also --from <node>, --role <role>, --provider <provider>, --model <model> and --account <n>)
   prodcaptain resume <run> --attach [--json]   (in a terminal: runs the interactive step the run waits at, then its driver continues the run)
   prodcaptain resume <run> --fix-handoff [--wait] [--foreground] [--json]   (sends the invalid handoff the run is blocked at back to the agent step that wrote it)
+  prodcaptain recover <run> [--remove-stale] [--wait] [--foreground] [--json]   (Recover the worktree of a run its checkout blocks: saves every staged, unstaged and untracked change in the folder of the run that left them, cleans the checkout, then resumes the run; --remove-stale removes the stale registration of a checkout whose folder is gone that holds the run's branch, and no other)
   prodcaptain approve <run> --sha256 <manifest-sha256> [--wait] [--foreground] [--json]   (approves the contracts gate the run waits at, then its driver continues the run)
   prodcaptain answer <run> [--wait] [--foreground] [--json] [--] <answer>   (answers the question the run waits at: {"action": "answer"|"back"|"skip", "text": …}; then its driver continues the run)
   prodcaptain step complete [--json]   (run by the agent of an interactive step)
@@ -356,7 +357,7 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.dismiss(args[1:])
 		case "watch":
 			return a.watch(args[1:])
-		case "run", "runs", "status", "stop", "resume", "rerun", "abandon", "delete", "criteria":
+		case "run", "runs", "status", "stop", "resume", "rerun", "recover", "abandon", "delete", "criteria":
 			return a.runCommand(args[0], args[1:])
 		case "approve":
 			return a.approve(args[1:])

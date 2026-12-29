@@ -1299,6 +1299,49 @@ func TestSetAside(t *testing.T) {
 			t.Errorf("abandoned = %q, want child-12", f.children.abandoned)
 		}
 	})
+
+	// A worktree that can't be cleaned fails the run with Recover the
+	// worktree as its next action, and its record names the child whose
+	// changes it holds; once the cause is gone, the resume goes on with the
+	// issue it stopped at (J3b.2, J5.10).
+	t.Run("a worktree that can't be cleaned offers Recover the worktree", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.delivering(t, runs.Info{Status: runs.Failed, Reason: "boom"})
+		// The child is delivering: its changes aren't known to be its own.
+		if got := LeftBy(f.dir); got != "" {
+			t.Errorf("LeftBy = %q while the child delivers; want none", got)
+		}
+		led := f.ledger(t)
+		led.Items[0].State, led.Items[0].Reason = StateSetAside, "the run child-12, which delivers #12, is failed: boom"
+		f.setLedger(t, led)
+		dirty(t, f.worktree)
+		lock := filepath.Join(f.worktree, ".git", "index.lock")
+		write(t, lock, "")
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "the worktree can't be cleaned") {
+			t.Fatalf("deliver = %+v, %v; want failed: the worktree can't be cleaned", res.Outcome, err)
+		}
+		if want := "`" + runs.RecoverCommand(filepath.Base(f.dir)) + "`"; !strings.Contains(res.Outcome.Next, want) || !strings.Contains(res.Outcome.Next, "run child-12's folder") {
+			t.Errorf("next %q; want %s, saving in run child-12's folder", res.Outcome.Next, want)
+		}
+		if got := LeftBy(f.dir); got != "child-12" {
+			t.Errorf("LeftBy = %q; want child-12, whose changes the worktree holds", got)
+		}
+		if err := os.Remove(lock); err != nil {
+			t.Fatal(err)
+		}
+		res, err = f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("deliver after the cause is gone = %+v, %v; want ok", res.Outcome, err)
+		}
+		if it := f.ledger(t).Items[0]; !it.Left || it.State != StateSetAside {
+			t.Errorf("ledger item = %+v, want the issue kept set aside and the worktree left", it)
+		}
+		left(t, f.worktree)
+		if got := LeftBy(f.dir); got != "" {
+			t.Errorf("LeftBy = %q once left; want none", got)
+		}
+	})
 }
 
 // TestThreeInARow: the third issue set aside in a row fails the step, naming

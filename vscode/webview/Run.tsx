@@ -49,6 +49,8 @@ export function Run({
   // Add a check's form, once its button is pressed, or from the start when
   // the route asks for it, as the sidebar's Add a check does (J1.4, issue 198).
   const [adding, setAdding] = useState<MainAction | undefined>(() => (form === 'add_check' ? addCheckOf(view) : undefined));
+  // The main action that asks once more before it runs, once its button is pressed.
+  const [confirming, setConfirming] = useState<Action>();
   // Only when the screen is built: form is read then, as adding is.
   useEffect(() => {
     if (form !== undefined) {
@@ -87,7 +89,10 @@ export function Run({
       return;
     }
     const action = view.allowed.find((a) => a.id === main.id);
-    if (action) {
+    if (action && CONFIRMS[action.id]) {
+      // Asks once more, as from More actions: removing a stale registration (J5.10).
+      setConfirming(action);
+    } else if (action) {
       send(action.argv);
     } else if (PLACES[main.id]) {
       goTo(PLACES[main.id]);
@@ -143,6 +148,18 @@ export function Run({
         ) : null}
       </NextStepBar>
       {adding ? <AddCheckForm main={adding} pending={pending} send={send} onDone={() => setAdding(undefined)} /> : null}
+      {confirming ? (
+        <ConfirmDialog
+          {...CONFIRMS[confirming.id]}
+          action={confirming.id}
+          disabled={pending}
+          onKeep={() => setConfirming(undefined)}
+          onYes={() => {
+            setConfirming(undefined);
+            send(confirming.argv);
+          }}
+        />
+      ) : null}
       <div className="run-body">
         {narrow ? null : (
           <section className="steps-side" aria-label="Steps">
@@ -203,11 +220,21 @@ const CONFIRMS: Record<string, { title: string; body: string; yes: string }> = {
     yes: 'Yes, abandon it',
   },
   delete: { title: "Delete this run's folder?", body: "This can't be undone. Git and GitHub keep what it delivered.", yes: 'Yes, delete it' },
+  // J5.10 (issue 319): only the registration that holds the run's branch, whose folder is gone, is removed.
+  remove_stale: {
+    title: 'Remove the stale registration?',
+    body: "Git still registers a checkout whose folder is gone, and it holds this run's branch. Only that registration is removed, never another, and no files are. Then the run resumes.",
+    yes: 'Yes, remove it',
+  },
 };
 /** Actions only the step's own part offers: the gate's approval, the answer. */
 const PARK_ACTIONS = ['approve', 'answer'];
 /** The labels of the actions More actions holds only while Go lists them. */
-const OTHER_LABELS: Record<string, string> = { fix_handoff: 'Ask the agent to fix its handoff' };
+const OTHER_LABELS: Record<string, string> = {
+  fix_handoff: 'Ask the agent to fix its handoff',
+  recover: 'Recover the worktree',
+  remove_stale: 'Remove the stale registration…',
+};
 
 /**
  * The run's controls. A button is enabled only while Go lists its action and

@@ -278,8 +278,10 @@ export function MainButton({ row, pending, send, open, navigate, onAddCheck }: {
       </a>
     );
   }
+  // Removing a stale registration asks once more, on the run's screen (J5.10, issue 319).
+  const runs = main.id === 'remove_stale' ? undefined : action;
   return (
-    <button className="primary main-action" data-main={main.id} disabled={!!action && pending} onClick={() => (action ? send(action.argv) : open())}>
+    <button className="primary main-action" data-main={main.id} disabled={!!runs && pending} onClick={() => (runs ? send(runs.argv) : open())}>
       {main.label}
     </button>
   );
