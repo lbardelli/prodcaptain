@@ -13,11 +13,11 @@ ProdCaptain is built: Stages 1 to 6 are done, and v1.0.1 is published. What is l
 
 Commit, push and merge are always yours: no skill does them, except `develop-gh` and `implement-cr`, which push their own branch.
 
-For the skills themselves, see the [skill catalog](../../oldfactory/skills/README.md).
+The skills themselves are in [`skills/`](../skills), one folder each.
 
 ## 1. Before you start
 
-The skills need no install: they are already linked into `~/.claude/skills/` and `~/.codex/skills/`, pointing at `~/projects/oldfactory/skills/`. To get newer skills, run `git pull` in that folder.
+The skills are ProdCaptain's own. `prodcaptain skills link` puts the ones the installed release carries under `~/.prodcaptain/skills/current/`, and links them into `~/.claude/skills/` and `~/.codex/skills/`. To get newer skills, run `prodcaptain update`, then `prodcaptain skills link`. Until the switchover's step 3 ([Handing off the release](user-guide.md#handing-off-the-release)), the links pointed at Old Factory's checkout.
 
 These must be signed in:
 
