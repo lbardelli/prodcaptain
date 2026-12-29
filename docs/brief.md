@@ -30,12 +30,12 @@ In priority order (§2):
 4. **Go only.** All logic is Go, and the VS Code extension contains no business logic.
 5. **Maximum reuse.** Old Factory's skills, schemas, profile format, delivery logic and Go code, and Agent Runner's engine, adapters, state and locking.
 6. **A VS Code GUI that follows the ProdCaptain design system** (`docs/design/`; *operator*, 2026-12-22). It has six screens, a sidebar and a status bar item:
-   - **Home:** what waits for the operator, the runs in progress, the workflows to start with their prerequisites, and the project's journeys.
+   - **Home:** what waits for the operator, the runs in progress, the workflows to start with their prerequisites, and the project's journeys. A delivery pending on a setup requirement is listed in its Waiting for you section, and **Review setup** opens the project's setup.
    - **Start a run:** pick a workflow, see whether it is ready to start, fill in its inputs.
    - **Run:** a canvas of the workflow graph with live status, a next-step bar with the one action to take now, and a side panel per node.
    - **Journeys:** the project's user journeys, each drawn with its steps' details and the issues and pull requests that cite them, and the journeys document's approval (*operator*, 2026-12-23, #169). The journey builder opens from here: guided questions beside a live graph of the journeys.
    - **Contracts:** every contract document, decision records included, with its approval state and what changed, and the review and approval of one, several or all of them (*operator*, 2026-12-23, #177).
-   - **Settings:** accounts, models, loop budgets, and where CI runs: GitHub-hosted, or on the operator's Mac (*operator*, 2026-12-29, #325).
+   - **Settings:** accounts, models, loop budgets, and where CI runs: GitHub-hosted, or on the operator's Mac (*operator*, 2026-12-29, #325), and, for the open project, its setup: what the operator allowed, what ProdCaptain repaired and what it waits for (*operator*, 2026-12-29, #332).
    - **The sidebar:** Start a run, the navigation, and the runs grouped by status.
    - **The status bar item:** how many runs wait for the operator.
 
@@ -61,19 +61,19 @@ Journey IDs are kept from Old Factory. The journey builder is J9, on-demand skil
 ### J1 — Configure a project
 - Persona: both personas. The first-time operator starts here.
 - Trigger: the open folder has no ProdCaptain profile, so setup runs this as the first step of New project or Onboard existing project. Or the operator checks setup with `doctor`.
-- Steps: create the local project profile, then check it against the installed CLIs, the sign-ins and GitHub access. Add a check to the profile when it has none that is required (*operator*, 2026-12-24, #198).
+- Steps: create the local project profile, then check it against the installed CLIs, the sign-ins and GitHub access. Add a check to the profile when it has none that is required (*operator*, 2026-12-24, #198). Give the project's permissions on its first run (*operator*, 2026-12-29, #332), and diagnose, review and fix its setup at any time with `prodcaptain setup`.
 - Outcome: a local project profile, checked against the installed CLIs, the sign-ins and GitHub access (§3, §6.2).
 
 ### J8 — Start a project from scratch
 - Persona: both personas.
 - Trigger: the operator picks New project in a git repository that has at least one commit and no ProdCaptain profile, and confirms that no product is built yet and there is no delivery history. Missing documents alone never send a project here (§6.2).
-- Steps: configure the project (J1), then produce the product brief, research, project shape, architecture and security baseline. Write the contract documents, with the journeys from the journey builder (J9), and approve them at the contracts gate. Then write the plan and pass its independent review, confirm the project's checks, set up the repository, and create the first backlog.
+- Steps: configure the project (J1), with its permissions (J1.8), then produce the product brief, research, project shape, architecture and security baseline. Write the contract documents, with the journeys from the journey builder (J9), and approve them at the contracts gate. Then write the plan and pass its independent review, confirm the project's checks, set up the repository, and create the first backlog.
 - Outcome: approved contract documents, a reviewed plan, a set-up repository and the first backlog. The profile becomes active (§3, §6.2).
 
 ### J1b — Onboard an existing project
 - Persona: both personas.
 - Trigger: the operator picks Onboard existing project for a repository on GitHub that has existing software, history or a backlog, or to reassess an active project.
-- Steps: configure the project (J1), then make an assessment pinned to a base revision, confirm the checks it found (*operator*, 2026-12-24, #198), and set the security baseline. Draft the contract documents, with the journeys from the journey builder (J9), and approve them at the same contracts gate as every other contract document (D4). Verify the profile, then hand off to one goal or issue. An issue is offered only once the contract documents it cites are approved (*operator*, 2026-12-23, #177).
+- Steps: configure the project (J1), with its permissions on a first run (J1.8), then make an assessment pinned to a base revision, confirm the checks it found (*operator*, 2026-12-24, #198), and set the security baseline. Draft the contract documents, with the journeys from the journey builder (J9), and approve them at the same contracts gate as every other contract document (D4). Verify the profile, then hand off to one goal or issue. An issue is offered only once the contract documents it cites are approved (*operator*, 2026-12-23, #177).
 - Outcome: a verified profile with approved contract documents, handed off to one goal or issue. Old Factory did this by hand; in ProdCaptain it is a workflow (§3).
 
 ### J2 — Design a capability
