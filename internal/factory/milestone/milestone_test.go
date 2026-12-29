@@ -20,6 +20,7 @@ import (
 	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/profile"
@@ -1247,6 +1248,47 @@ func TestSetAside(t *testing.T) {
 			gittest.Git(t, f.worktree, "apply", "--check", filepath.Join(child, PatchFile))
 		})
 	}
+
+	// A child parked on secret-scan findings (J3.11, #322): the parent's
+	// result lists each by its place and decision, never a value, and its next
+	// action is that child's review, then its rerun once the run released the
+	// worktree.
+	t.Run("a child parked on secret-scan findings", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.picked(t)
+		planted := "hunter2" + "hunter2"
+		park := secretscan.Park{Kind: secretscan.ParkKind, Tree: "abc", Findings: []secretscan.ParkFinding{
+			{Path: "a.yaml", Line: 1, State: secretscan.StateUndecided},
+			{Path: "b.yaml", Line: 2, Decision: secretscan.Threat, State: secretscan.StateRemediate},
+		}}
+		// As the child's status reads its park back from state.json.
+		var data any
+		raw, _ := json.Marshal(park)
+		if err := json.Unmarshal(raw, &data); err != nil {
+			t.Fatal(err)
+		}
+		f.children.drive = func(context.Context, string, int) runs.Info {
+			dirty(t, f.worktree)
+			return runs.Info{Status: string(model.ParkBlocked), Step: "checks/run-checks", Park: &model.Park{Kind: model.ParkBlocked, Step: "checks/run-checks",
+				Reason: secretscan.Findings + ": the secret scan found 2 on the tree abc: a.yaml:1, b.yaml:2", Next: "review each finding", Data: data}}
+		}
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["state"] != StateSetAside {
+			t.Fatalf("deliver = %+v %v, %v; want ok, the issue set aside", res.Outcome, res.Captures, err)
+		}
+		it := f.ledger(t).Items[0]
+		if len(it.Secrets) != 2 || it.Secrets[0].Place() != "a.yaml:1" || it.Secrets[1].State != secretscan.StateRemediate {
+			t.Errorf("secrets = %+v, want a.yaml:1 undecided and b.yaml:2 to remediate", it.Secrets)
+		}
+		if !strings.Contains(it.Next, "`prodcaptain secret-scan review child-12 <path>:<line> threat|false-positive`") ||
+			!strings.Contains(it.Next, "`prodcaptain rerun child-12` delivers #12 again") {
+			t.Errorf("next = %q, want the child's review, then its rerun", it.Next)
+		}
+		if all, _ := json.Marshal(f.ledger(t)); strings.Contains(string(all), planted) {
+			t.Errorf("the ledger holds a value: %s", all)
+		}
+		left(t, f.worktree)
+	})
 
 	t.Run("an issue closed with its pull request open", func(t *testing.T) {
 		f := newFixture(t, "", nil)

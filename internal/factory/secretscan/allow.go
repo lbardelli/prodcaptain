@@ -112,17 +112,35 @@ func Allow(ctx context.Context, dir, place string) (Hit, bool, error) {
 	if line < 1 {
 		return Hit{}, false, &Refusal{"name the line to accept as <path>:<line>, as the scan prints it; an env file, which is a hit by its name, can't be accepted"}
 	}
+	path := place[:i]
+	return allow(ctx, dir, func(h Hit) bool { return h.Path == path && h.Line == line })
+}
+
+// AllowFinding is Allow for a finding of a run's review: the line of its file
+// whose SHA-256 is the finding's, wherever it is in the file now. A finding
+// the worktree doesn't hold unchanged, and an env file, are a *Refusal.
+func AllowFinding(ctx context.Context, dir string, f Finding) (bool, error) {
+	if f.Entry() == "" {
+		return false, &Refusal{"an env file, which is a hit by its name, can't be accepted"}
+	}
+	_, added, err := allow(ctx, dir, func(h Hit) bool { return h.Path == f.Path && h.sum == f.SHA256 })
+	return added, err
+}
+
+// allow adds an entry for the first hit of the worktree that holds dir that
+// is accepts, to its allow list on disk.
+func allow(ctx context.Context, dir string, is func(Hit) bool) (Hit, bool, error) {
 	res, err := Worktree(ctx, dir)
 	if err != nil {
 		return Hit{}, false, err
 	}
 	for _, h := range res.Accepted {
-		if h.Path == place[:i] && h.Line == line {
+		if is(h) {
 			return h, false, nil
 		}
 	}
 	for _, h := range res.Hits {
-		if h.Path != place[:i] || h.Line != line {
+		if !is(h) {
 			continue
 		}
 		if strings.ContainsAny(h.Path, "\n\r") {
@@ -154,20 +172,4 @@ func Allow(ctx context.Context, dir, place string) (Hit, bool, error) {
 		return h, true, nil
 	}
 	return Hit{}, false, &Refusal{"the scan finds nothing at that line now: run `" + Command + "` and name a line it prints"}
-}
-
-// Inherited reports whether hits is not empty and each one is also in base:
-// the same line, wherever it is in the same file, or the same env file. No
-// change made since base put it there.
-func Inherited(hits, base []Hit) bool {
-	was := map[entry]bool{}
-	for _, h := range base {
-		was[entry{h.sum, h.Path}] = true
-	}
-	for _, h := range hits {
-		if !was[entry{h.sum, h.Path}] {
-			return false
-		}
-	}
-	return len(hits) > 0
 }

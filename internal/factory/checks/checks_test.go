@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"prodcaptain"
 	"prodcaptain/internal/engine/stateio"
@@ -362,8 +364,9 @@ func TestSkippedTestsKnownOrUnknown(t *testing.T) {
 }
 
 // The secret scan always runs, with no entry in the profile: a planted secret,
-// even in a file git doesn't track yet, fails it and then checks.require, and
-// its record and output name the place, never the value.
+// even in a file git doesn't track yet, parks the run before any other check
+// runs (J3.11) and fails checks.require, and its park, record and output name
+// the place, never the value.
 func TestSecretScanAlwaysRuns(t *testing.T) {
 	t.Parallel()
 	// Put together so that this file is no hit.
@@ -389,8 +392,14 @@ func TestSecretScanAlwaysRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Captures["failed"] != "1" || res.Captures["failed_ids"] != "secret-scan" || string(printed) != "conf.yaml:2\n" {
-		t.Errorf("checks.run: %+v, output %q; want only secret-scan failed, at conf.yaml:2", res, printed)
+	park, ok := res.Output.(secretscan.Park)
+	if res.Outcome.Status != steps.StatusBlocked || !strings.HasPrefix(res.Outcome.Reason, secretscan.Findings+":") || !strings.Contains(res.Outcome.Reason, "conf.yaml:2") ||
+		!strings.Contains(res.Outcome.Next, "prodcaptain secret-scan review run-1 <path>:<line> threat|false-positive") ||
+		!ok || park.Places() != "conf.yaml:2" || park.Findings[0].State != secretscan.StateUndecided || string(printed) != "conf.yaml:2\n" {
+		t.Errorf("checks.run: %+v, output %q; want parked on conf.yaml:2, undecided", res, printed)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "go-test.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("go-test ran on a tree the scan parked on: %v", err)
 	}
 	if all, _ := json.Marshal(res); strings.Contains(string(all)+string(rec), planted) {
 		t.Errorf("the result %s or the record %s holds the planted value", all, rec)
@@ -431,7 +440,7 @@ func TestSecretScanTakesTheBasesAllowList(t *testing.T) {
 			t.Fatalf("allow %s: %v, %v", place, added, err)
 		}
 	}
-	scan := func(name, failed, want string, inherited bool) {
+	scan := func(name, failed, want string) {
 		t.Helper()
 		res, err := f.r.Run(ctx, f.in)
 		if err != nil {
@@ -442,8 +451,8 @@ func TestSecretScanTakesTheBasesAllowList(t *testing.T) {
 		if err != nil || res.Captures["failed"] != failed || string(out) != want {
 			t.Errorf("%s: failed %s, output %q, %v; want failed %s and %q", name, res.Captures["failed"], out, err, failed, want)
 		}
-		if got, err := SecretsInherited(ctx, f.in, tree); err != nil || got != inherited {
-			t.Errorf("%s: inherited %v, %v; want %v", name, got, err, inherited)
+		if parked := res.Outcome.Status == steps.StatusBlocked; parked != (failed != "0") {
+			t.Errorf("%s: %+v; want parked only on a hit", name, res.Outcome)
 		}
 	}
 
@@ -451,18 +460,125 @@ func TestSecretScanTakesTheBasesAllowList(t *testing.T) {
 	commit("a hit on the base")
 	gittest.Git(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
 	gittest.Git(t, root, "switch", "-q", "-c", "feat/x")
-	scan("a hit of the base", "1", "dev.yaml:1\n", true)
+	scan("a hit of the base", "1", "dev.yaml:1\n")
 
 	accept("dev.yaml:1")
-	scan("accepted on disk by the run", "1", "dev.yaml:1\n", true)
+	scan("accepted on disk by the run", "1", "dev.yaml:1\n")
 	commit("accepted by the run")
-	scan("accepted in a commit of the run", "1", "dev.yaml:1\n", true)
+	scan("accepted in a commit of the run", "1", "dev.yaml:1\n")
 
 	gittest.Git(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
-	scan("accepted on the base", "0", "accepted in .secret-scan-allow: dev.yaml:1\n", false)
+	scan("accepted on the base", "0", "accepted in .secret-scan-allow: dev.yaml:1\n")
 
 	writeFile(t, filepath.Join(root, "new.yaml"), hit)
-	scan("a new hit", "1", "new.yaml:1\naccepted in .secret-scan-allow: dev.yaml:1\n", false)
+	scan("a new hit", "1", "new.yaml:1\naccepted in .secret-scan-allow: dev.yaml:1\n")
+}
+
+// The operator's review of a run's findings (J3.11, #322): each finding is
+// decided on its own, a rescan keeps each decision on its unchanged line and
+// shows a changed one undecided, and only an entry origin's base branch holds
+// clears a false positive, never one in the worktree or on the run's branch.
+// Once the threat is removed and the entry merged, the rescan passes and the
+// other checks run: the run recovers without being abandoned. No file of the
+// run folder holds a matched value.
+func TestSecretScanReview(t *testing.T) {
+	t.Parallel()
+	planted, other := "hunter2"+"hunter2", "swordfish"+"swordfish"
+	f := setup(t, check("go-test", "true", true, ""))
+	f.r.Exe = stub(t, passthrough)
+	ctx := context.Background()
+	root := f.in.ProjectRoot
+	remote := gittest.Bare(t)
+	gittest.Git(t, root, "remote", "add", "origin", remote)
+	gittest.Git(t, root, "push", "-q", "-u", "origin", "main")
+	gittest.Git(t, root, "switch", "-q", "-c", "feat/x")
+	writeFile(t, filepath.Join(f.in.RunDir, "delivery.json"), `{"branch": "feat/x", "base": "main"}`)
+	// Put together with spaces, so that this file is no hit.
+	hit := "password: " + planted + "\n"
+	changed := "password: " + other + "\n"
+	writeFile(t, filepath.Join(root, "a.yaml"), hit)
+	writeFile(t, filepath.Join(root, "b.yaml"), "x: 1\n"+hit)
+
+	run := func(name string) (steps.Result, map[string]string) {
+		t.Helper()
+		res, err := f.r.Run(ctx, f.in)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		states := map[string]string{}
+		if p, ok := res.Output.(secretscan.Park); ok {
+			for _, x := range p.Findings {
+				states[x.Place()] = x.State
+			}
+		}
+		return res, states
+	}
+	parked := func(name string, want map[string]string) {
+		t.Helper()
+		res, states := run(name)
+		if res.Outcome.Status != steps.StatusBlocked || !maps.Equal(states, want) {
+			t.Errorf("%s: %+v, findings %v; want parked with %v", name, res.Outcome, states, want)
+		}
+		if _, err := os.Stat(filepath.Join(f.in.RunDir, CertDir, res.Captures["tree_sha"], "go-test.json")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: go-test ran while the scan parked the run", name)
+		}
+	}
+
+	parked("both found", map[string]string{"a.yaml:1": "undecided", "b.yaml:2": "undecided"})
+	if _, _, err := secretscan.Decide(f.in.RunDir, "a.yaml:1", secretscan.Threat, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	review, _, err := secretscan.Decide(f.in.RunDir, "b.yaml:2", secretscan.FalsePositive, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, _ := review.Find("b.yaml:2")
+	// Mixed decisions, kept by the rescan, which fetches origin/main for the
+	// false positive's entry; the entry on disk, as `secret-scan allow`
+	// writes it, accepts nothing.
+	if added, err := secretscan.AllowFinding(ctx, root, fp); err != nil || !added {
+		t.Fatalf("AllowFinding: %v, %v", added, err)
+	}
+	parked("decided, entry uncommitted", map[string]string{"a.yaml:1": "remediate", "b.yaml:2": "pending"})
+	gittest.Git(t, root, "add", "-A")
+	gittest.Git(t, root, "commit", "-q", "-m", "the run's own entry")
+	parked("entry on the run's branch", map[string]string{"a.yaml:1": "remediate", "b.yaml:2": "pending"})
+
+	// A changed line is a new finding, reviewed again.
+	writeFile(t, filepath.Join(root, "a.yaml"), changed)
+	parked("a.yaml changed", map[string]string{"a.yaml:1": "undecided", "b.yaml:2": "pending"})
+
+	// The operator merges the entry into origin/main, and removes the threat.
+	clone := filepath.Join(t.TempDir(), "clone")
+	gittest.Git(t, "", "clone", "-q", remote, clone)
+	writeFile(t, filepath.Join(clone, secretscan.AllowFile), fp.Entry()+"\n")
+	gittest.Git(t, clone, "add", "-A")
+	gittest.Git(t, clone, "commit", "-q", "-m", "accept a false positive")
+	gittest.Git(t, clone, "push", "-q", "origin", "main")
+	parked("entry merged, threat still there", map[string]string{"a.yaml:1": "undecided"})
+	writeFile(t, filepath.Join(root, "a.yaml"), "password: $FROM_ENV\n")
+	res, states := run("recovered")
+	if res.Outcome.Status != steps.StatusOK || res.Captures["failed"] != "0" || len(states) != 0 {
+		t.Fatalf("recovered: %+v, captures %v; want every check passed", res.Outcome, res.Captures)
+	}
+	f.in.With = map[string]string{"checks": secretscan.CheckID}
+	if res, err := f.r.Require(ctx, f.in); err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Errorf("checks.require after the recovery: %+v, %v; want ok", res.Outcome, err)
+	}
+
+	err = filepath.WalkDir(f.in.RunDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err == nil && (strings.Contains(string(data), planted) || strings.Contains(string(data), other)) {
+			t.Errorf("%s holds a matched value", path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A profile can't replace the secret scan with a check of its own.

@@ -3,11 +3,13 @@ package secretscan
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/gitx/gittest"
@@ -159,22 +161,116 @@ func TestAllowListMalformed(t *testing.T) {
 	}
 }
 
-func TestInherited(t *testing.T) {
+// A run's review keeps each decision on its line, wherever the line moves in
+// its file; a line that changed is a new finding, undecided, and a decision
+// whose line is gone is dropped. Nothing it records holds a value.
+func TestReviewKeepsDecisionsByLine(t *testing.T) {
 	t.Parallel()
-	old, moved := Hit{"a", 1, "s1"}, Hit{"a", 7, "s1"}
-	for _, c := range []struct {
-		name       string
-		hits, base []Hit
-		want       bool
-	}{
-		{"no hit", nil, []Hit{old}, false},
-		{"moved", []Hit{moved}, []Hit{old}, true},
-		{"one is new", []Hit{old, {"b", 1, "s1"}}, []Hit{old}, false},
-		{"changed", []Hit{{"a", 1, "s2"}}, []Hit{old}, false},
-		{"env file", []Hit{{Path: ".env"}}, []Hit{{Path: ".env"}}, true},
-	} {
-		if got := Inherited(c.hits, c.base); got != c.want {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+	ctx := context.Background()
+	runDir := t.TempDir()
+	root, _ := gittest.Clone(t)
+	line := "password = '" + value + "'"
+	write(t, root, "a.txt", line+"\n")
+	write(t, root, "b.txt", "x\n"+line+"\n")
+	write(t, root, ".env", "A=1\n")
+	commitAll(t, root, "the hits") // an env file is a hit once git tracks it
+	scan := func(name string) Review {
+		t.Helper()
+		res, err := Worktree(ctx, root)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
+		r, err := Record(runDir, "tree-"+name, res.Hits)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return r
+	}
+	states := func(r Review) []string {
+		var out []string
+		for _, f := range r.Findings {
+			out = append(out, f.Place()+" "+f.State())
+		}
+		return out
+	}
+
+	r := scan("first")
+	// An env file, a finding by its name, comes after the lines.
+	if want := []string{"a.txt:1 undecided", "b.txt:2 undecided", ".env undecided"}; !slices.Equal(states(r), want) {
+		t.Fatalf("first: %q; want %q", states(r), want)
+	}
+	if _, _, err := Decide(runDir, "a.txt:1", Threat, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Decide(runDir, "b.txt:2", FalsePositive, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ place, decision string }{{"c.txt:1", Threat}, {".env", FalsePositive}, {"a.txt:1", "maybe"}} {
+		var refused *Refusal
+		if _, _, err := Decide(runDir, c.place, c.decision, time.Now()); !errors.As(err, &refused) {
+			t.Errorf("Decide %s %s: %v; want a refusal", c.place, c.decision, err)
+		}
+	}
+
+	// b.txt's line moves and keeps its decision; a.txt's changes, and is
+	// undecided again.
+	write(t, root, "b.txt", "x\ny\n"+line+"\n")
+	write(t, root, "a.txt", line+" # changed\n")
+	r = scan("second")
+	if want := []string{"a.txt:1 undecided", "b.txt:3 pending", ".env undecided"}; !slices.Equal(states(r), want) {
+		t.Errorf("second: %q; want %q", states(r), want)
+	}
+	if p := r.Park(); p.Kind != ParkKind || p.Tree != "tree-second" || p.Places() != "a.txt:1, b.txt:3, .env" {
+		t.Errorf("park: %+v", p)
+	}
+	if _, _, err := Decide(runDir, "a.txt:1", Threat, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// Removed, a.txt's decision goes with it.
+	if err := os.Remove(filepath.Join(root, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	r = scan("third")
+	if want := []string{"b.txt:3 pending", ".env undecided"}; !slices.Equal(states(r), want) || r.Decided(Threat) || !r.Decided(FalsePositive) || !r.BaseNow {
+		t.Errorf("third: %q; want %q, with no threat left", states(r), want)
+	}
+	data, err := os.ReadFile(filepath.Join(runDir, ReviewFile))
+	if err != nil || strings.Contains(string(data), value) {
+		t.Errorf("the review is %s, %v; want no value in it", data, err)
+	}
+}
+
+// A finding is accepted only as the line its review recorded: once the line
+// changes in the worktree, AllowFinding refuses it and writes nothing.
+func TestAllowFinding(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root, _ := gittest.Clone(t)
+	line := "password = '" + value + "'"
+	write(t, root, "a.txt", line+"\n")
+	res, err := Worktree(ctx, root)
+	if err != nil || len(res.Hits) != 1 {
+		t.Fatalf("Worktree: %+v, %v", res, err)
+	}
+	f := Finding{Path: "a.txt", Line: 1, SHA256: res.Hits[0].sum}
+	if !InWorktree(root, f) || InWorktree(root, Finding{Path: "a.txt", Line: 2, SHA256: f.SHA256}) || InWorktree(root, Finding{Path: "../a.txt", Line: 1, SHA256: f.SHA256}) {
+		t.Errorf("InWorktree: want only the line as recorded")
+	}
+
+	write(t, root, "a.txt", "y\n"+line+" # changed\n")
+	var refused *Refusal
+	if _, err := AllowFinding(ctx, root, f); !errors.As(err, &refused) || InWorktree(root, f) {
+		t.Errorf("a changed line: %v; want a refusal", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, AllowFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the refusal wrote %s: %v", AllowFile, err)
+	}
+
+	write(t, root, "a.txt", "y\n"+line+"\n")
+	if added, err := AllowFinding(ctx, root, f); err != nil || !added {
+		t.Errorf("the line, moved: %v, %v; want it added", added, err)
+	}
+	if _, err := AllowFinding(ctx, root, Finding{Path: ".env"}); !errors.As(err, &refused) {
+		t.Errorf("an env file: %v; want a refusal", err)
 	}
 }

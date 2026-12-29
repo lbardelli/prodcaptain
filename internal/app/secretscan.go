@@ -21,12 +21,20 @@ const commitAllowList = "git add -f " + secretscan.AllowFile + " && git commit -
 // are secret-scan.sh's, so a caller can tell a scan that found secrets from
 // one that didn't run.
 func (a *app) secretScan(args []string) (any, error) {
-	args = slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s == "--json" })
+	if i := slices.Index(args, "--"); i >= 0 {
+		// After --, every argument is a value, --json included.
+		args = append(slices.DeleteFunc(slices.Clone(args[:i]), func(s string) bool { return s == "--json" }), args[i:]...)
+	} else {
+		args = slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s == "--json" })
+	}
+	if len(args) > 0 && args[0] == "review" {
+		return a.secretScanReview(args[1:])
+	}
 	if len(args) == 2 && args[0] == "allow" && !strings.HasPrefix(args[1], "-") {
 		return a.secretScanAllow(args[1])
 	}
 	if len(args) > 0 {
-		return nil, &Error{Kind: KindInvalidInput, Message: "usage: prodcaptain secret-scan [--json], or prodcaptain secret-scan allow <path>:<line> [--json]", exit: secretscan.ExitFailed}
+		return nil, &Error{Kind: KindInvalidInput, Message: "usage: prodcaptain secret-scan [--json], prodcaptain secret-scan allow <path>:<line> [--json], or " + strings.TrimPrefix(secretReviewUsage, "usage: "), exit: secretscan.ExitFailed}
 	}
 	res, err := secretscan.Worktree(context.Background(), a.env.dir)
 	if err != nil {

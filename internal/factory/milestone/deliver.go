@@ -13,8 +13,10 @@ import (
 
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
@@ -243,6 +245,15 @@ func (m *milestoneRun) childStopped(ctx context.Context, it *Item, dir string, i
 		}
 		return steps.Result{Outcome: steps.Failed(stopped+"; "+cause,
 			fmt.Sprintf("for %s: %s. Then `%s`, which goes on with #%d", it.Child, fix, m.resume(), it.Issue)), Output: it}, nil
+	}
+	if info.Status == string(model.ParkBlocked) && info.Park != nil {
+		if p, ok := checks.SecretsPark(dir, info.Park.Data); ok {
+			// The child's findings stay in its folder, for its review (J3.11),
+			// and the result lists them by place, never by value.
+			it.Secrets = p.Findings
+			next = "review each finding of " + it.Child + " with `" + secretscan.ReviewCommand(it.Child) + "`: remove a real secret, " +
+				"or merge a false positive's entry of " + secretscan.AllowFile + " into the base branch"
+		}
 	}
 	return m.setAside(ctx, it, dir, true, stopped, next)
 }
