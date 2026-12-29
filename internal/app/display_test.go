@@ -511,30 +511,40 @@ func TestGateOfAPullRequest(t *testing.T) {
 	// #321: the milestone run that delivered #7, for issue 42, has its round's
 	// explanation, of two issues on one journey: the gate shows issue 42's
 	// part above the documents, which stay as they were.
-	mdir := t.TempDir()
-	writeJSON := func(name string, v any) {
+	mdir, odir := t.TempDir(), t.TempDir()
+	writeJSON := func(dir, name string, v any) {
 		t.Helper()
 		data, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(mdir, name), data, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	writeJSON(milestone.LedgerFile, milestone.Ledger{V: 1, Items: []milestone.Item{
+	writeJSON(mdir, milestone.LedgerFile, milestone.Ledger{V: 1, Items: []milestone.Item{
 		{Issue: 41, State: milestone.StateMerged, PR: &milestone.PR{Number: 6}},
 		{Issue: 42, State: milestone.StateWaitingApproval, PR: &milestone.PR{Number: 7}},
 	}})
 	ours := contract.Explained{Issue: 42, Title: "Restart the VM", URL: "https://github.com/o/r/issues/42", Journey: "J5 — See and steer runs",
 		Step: "J5.11 — Restart a project's VM", Change: contract.ChangeAdded, Today: "No step.", TodaySource: contract.SourceContract,
 		After: "Restart the VM on the run.", Why: "A way back from a stopped VM."}
-	writeJSON(milestone.RoundFile, milestone.Round{V: 1, Needed: true, Explanation: []contract.Explained{
+	writeJSON(mdir, milestone.RoundFile, milestone.Round{V: 1, Needed: true, Explanation: []contract.Explained{
 		{Issue: 41, Journey: "J5 — See and steer runs", Step: "J5.7", Change: contract.ChangeChanged, Today: "a", TodaySource: contract.SourceVerified, After: "b", Why: "c"},
 		ours,
 	}})
+	// Another project's milestone run, listed first, also records a pull
+	// request #7, for its own issue 43 with its own explanation: the gate
+	// must not show it.
+	writeJSON(odir, milestone.LedgerFile, milestone.Ledger{V: 1, Items: []milestone.Item{
+		{Issue: 43, State: milestone.StateWaitingApproval, PR: &milestone.PR{Number: 7}},
+	}})
+	writeJSON(odir, milestone.RoundFile, milestone.Round{V: 1, Needed: true, Explanation: []contract.Explained{
+		{Issue: 43, Title: "Another project's issue", Journey: "J1 — Another journey", Step: "J1.2 — Another step", Change: contract.ChangeChanged,
+			Today: "theirs today", TodaySource: contract.SourceVerified, After: "theirs after", Why: "theirs"},
+	}})
 	all := []runs.Info{
-		{ID: "m-other", Workflow: milestone.Workflow, Project: "another", Dir: mdir},
+		{ID: "m-other", Workflow: milestone.Workflow, Project: "another", Dir: odir},
 		{ID: "m-1", Workflow: milestone.Workflow, Project: "p", Dir: mdir},
 	}
 	g = gateViewOf(info, nil, all)
