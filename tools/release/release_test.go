@@ -724,15 +724,15 @@ func fixAndTag(t *testing.T, dir string, tl *Tool, tag string) {
 // goTestCheck is a go-test check whose output build reads with go-test-json.
 const goTestCheck = `{"id": "go-test", "command": "go test -json -count=1 ./...", "required": true, "timeout_s": 300, "skips": "go-test-json"}`
 
-// A test the check sandbox skips runs in build, outside it: when it fails,
-// build refuses (#289). Build lists each check's skipped tests, by name, and
-// says a check whose output it can't read has them unknown.
-func TestBuildRunsSandboxSkippedTestsAndListsSkips(t *testing.T) {
+// Build runs the full check set itself, outside the check sandbox: a failing
+// go-test check refuses the build (#289). After the fix, build lists a
+// go-test-json check's skipped tests by name, and says a check with no format
+// of its output has them unknown.
+func TestBuildRefusesFailingGoTestAndListsSkips(t *testing.T) {
 	t.Parallel()
 	dir, tl := buildableFiles(t, releaseTag, vsixScript, map[string]string{
-		// Skipped in the check sandbox, where it can't run; run here.
 		"lib/lib_test.go": "package lib\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" +
-			"func TestOutsideSandbox(t *testing.T) {\n\tif os.Getenv(\"IN_SANDBOX\") != \"\" {\n\t\tt.Skip(\"the seatbelt can't nest\")\n\t}\n" +
+			"func TestOutsideSandbox(t *testing.T) {\n" +
 			"\tif _, err := os.Stat(\"../fixed\"); err != nil {\n\t\tt.Fatal(\"broken outside the sandbox\")\n\t}\n}\n\n" +
 			"func TestAlwaysSkipped(t *testing.T) { t.Skip(\"not here\") }\n",
 	}, goTestCheck, `{"id": "lint", "command": "true", "required": true, "timeout_s": 60}`)
@@ -792,11 +792,11 @@ func TestBuildRefusesLiveTestThatDidNotPass(t *testing.T) {
 			}
 		})
 	}
-	// The next action: a live test that runs and passes.
+	// The next action, as the "failed" case gives it: the tool fixed, the
+	// live test runs and passes, and build goes on.
 	dir, tl := buildableFiles(t, releaseTag, vsixScript, map[string]string{"live/live_test.go": liveTest},
 		`{"id": "unit", "command": "true", "required": true, "timeout_s": 60}`)
 	tl.Live = []LiveTest{{Name: "TestToolLive", Package: "./live", Env: []string{"LIVE_TOOL=1"}, Fix: "fix it"}}
-	refusal(t, tl.Build(context.Background(), releaseTag), "the live test TestToolLive failed")
 	fixAndTag(t, dir, tl, "v1.0.1")
 	if err := tl.Build(context.Background(), "v1.0.1"); err != nil {
 		t.Fatalf("build with a passing live test: %v", err)

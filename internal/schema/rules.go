@@ -230,6 +230,13 @@ func findings(c *checker, n node) {
 		c.match(gitSHA, reviewed.at("base_sha"), reviewed.at("head_sha"))
 		c.distinct(list, "id")
 	}
+	// The outcome of each problem a step reported and didn't fix (#289),
+	// once each, with its reason.
+	reported := n.at("reported_problems").items()
+	for _, p := range reported {
+		c.nonblank(p.at("id"), p.at("reason"))
+	}
+	c.distinct(reported, "id")
 }
 
 func handoff(c *checker, n node) {
@@ -264,6 +271,13 @@ func (c *checker) evidence(n node, done bool) {
 	}
 	for _, e := range n.at("release_checks_due").items() {
 		c.nonblank(e.at("requirement"), e.at("verification"), e.at("timing"))
+	}
+	// What the step didn't do (#289): each problem it found and didn't fix,
+	// and each acceptance criterion it couldn't confirm, one line each.
+	for _, field := range []string{"unfixed_problems", "criteria_not_confirmed"} {
+		for _, e := range n.at(field).items() {
+			c.nonblank(e)
+		}
 	}
 }
 

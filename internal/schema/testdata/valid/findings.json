@@ -23,5 +23,12 @@
   ],
   "follow_ups": [
     "document the exit codes"
+  ],
+  "reported_problems": [
+    {
+      "id": "P-1",
+      "outcome": "rejected",
+      "reason": "the link is checked before the copy"
+    }
   ]
 }

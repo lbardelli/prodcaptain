@@ -18,6 +18,7 @@ import (
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/deliver"
+	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/selection"
@@ -121,6 +122,9 @@ type Findings struct {
 	Findings    []Finding            `json:"findings"`
 	Assumptions []handoff.Assumption `json:"assumptions"`
 	FollowUps   []string             `json:"follow_ups"`
+	// The reviewer's outcome of each problem a step reported and didn't fix
+	// (#289); a review of a run whose snapshot predates it has none.
+	ReportedProblems []ProblemOutcome `json:"reported_problems"`
 }
 
 // Decision is the challenge's decision on one finding.
@@ -965,6 +969,23 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 	default:
 		problems = append(problems, fmt.Sprintf("the head pushed to the PR, %s, is not HEAD %s", ledger.Pushed, head))
 	}
+	// Each problem a step reported and didn't fix needs the outcome a review
+	// gives it (J3.8): one reported by the last remediation has none yet.
+	var reports Reports
+	if ok, err := r.reportsProblems(); err != nil {
+		return steps.Result{}, err
+	} else if ok {
+		if reports, err = gatherReported(r.in.RunDir); err != nil {
+			return steps.Result{}, err
+		}
+	}
+	var pendingIDs []string
+	for _, p := range reports.pending() {
+		pendingIDs = append(pendingIDs, p.ID+" ("+p.From+")")
+	}
+	if len(pendingIDs) > 0 {
+		problems = append(problems, "reported problems with no outcome from a review: "+strings.Join(pendingIDs, ", "))
+	}
 	tree, err := r.git.Run(r.ctx, "rev-parse", "--verify", head+"^{tree}")
 	if err != nil {
 		return steps.Result{}, err
@@ -983,6 +1004,12 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 		problems = append(problems, "the required checks did not all pass on HEAD's tree "+tree+": "+strings.Join(failed, "; "))
 		next = "read each failed check's output in the run folder's " + checks.CertDir + "/" + tree + "/ and fix its cause, then run it again with `prodcaptain rerun " + r.in.RunID() + "`"
 	}
+	if len(pendingIDs) > 0 && len(failed) == 0 {
+		// No review follows a remediation in this run: the re-run's review
+		// receives each problem this run left with no outcome (#289), and
+		// checks the PR's head again, as for a failed check.
+		next = "the problems are in " + ReportedFile + " in the run folder; `prodcaptain rerun " + r.in.RunID() + "` starts a run whose review gives each one its outcome"
+	}
 	if len(problems) > 0 {
 		return steps.Result{}, r.refuse(next, "not ready: %s", strings.Join(problems, "; "))
 	}
@@ -990,7 +1017,17 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	comment := Comment(r.in.RunDir, s, f, c, tree, found)
+	// The criteria the implementation couldn't confirm are the run's result,
+	// after the merge too, until each has its outcome (J3.10).
+	issue := 0
+	if x, err := fetch.ReadIssue(r.in.RunDir); err == nil {
+		issue = x.Number
+	}
+	criteria, err := recordCriteria(r.in.RunDir, issue, ledger.PR.Number)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	comment := Comment(r.in.RunDir, s, f, c, tree, found) + whatWasNotDone(reports, criteria)
 	captures := map[string]string{"outcome": s.Outcome, "file": r.path(ReadinessFile), "head_sha": head, "comment": comment}
 	if s.Independence != nil {
 		captures["independence"] = *s.Independence

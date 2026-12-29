@@ -483,7 +483,7 @@ func TestHandoffEvidenceFields(t *testing.T) {
 	if err := json.Unmarshal(data, &earlier); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"guide_disposition", "production_evidence", "release_checks_due"} {
+	for _, field := range []string{"guide_disposition", "production_evidence", "release_checks_due", "unfixed_problems", "criteria_not_confirmed"} {
 		delete(earlier["properties"].(map[string]any), field)
 		earlier["required"] = slices.DeleteFunc(earlier["required"].([]any), func(r any) bool { return r == field })
 	}

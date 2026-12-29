@@ -50,7 +50,7 @@ func (r *cycleRun) answer(t *testing.T) {
 			{"id": nil, "path": "a.txt", "line": 1, "severity": "high", "evidence": "e1", "contract_ref": nil, "problem": "p1", "remedy": "r1"},
 			{"id": nil, "path": "b.txt", "line": 2, "severity": "low", "evidence": "e2", "contract_ref": nil, "problem": "p2", "remedy": "r2"},
 		},
-		"assumptions": []map[string]any{}, "follow_ups": []string{},
+		"assumptions": []map[string]any{}, "follow_ups": []string{}, "reported_problems": []map[string]any{},
 	})
 }
 
@@ -311,7 +311,7 @@ func TestCheckRepairExhausted(t *testing.T) {
 	// J3.6: a blocked handoff from the last session parks the run, before a
 	// repair could replace it and when the budget is spent alike.
 	blocked := filepath.Join(r.worktree, handoff.Rel("run-1"))
-	writeFile(t, blocked, `{"status":"blocked","reason":"needs a technology outside the set","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[]}`)
+	writeFile(t, blocked, `{"status":"blocked","reason":"needs a technology outside the set","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[]}`)
 	for _, attempt := range []string{"0", "2"} {
 		res := r.run(t, RepairName, map[string]string{"attempt": attempt, "tree": tree})
 		if res.Outcome.Status != steps.StatusBlocked || res.Outcome.Reason != "the agent is blocked: needs a technology outside the set" ||

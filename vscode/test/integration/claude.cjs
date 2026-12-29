@@ -50,6 +50,8 @@ if (args[0] === '--version') {
         guide_disposition: { status: 'not_needed', detail: 'read only' },
         production_evidence: [],
         release_checks_due: [],
+        unfixed_problems: [],
+        criteria_not_confirmed: [],
       },
     });
   }, 50);

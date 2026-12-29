@@ -174,7 +174,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ -n "$out" ]; then
-  echo '{"reviewed":null,"findings":[],"assumptions":[],"follow_ups":[]}' > "$out"
+  echo '{"reviewed":null,"findings":[],"assumptions":[],"follow_ups":[],"reported_problems":[]}' > "$out"
 elif [ -e "$stub/codex-work.sh" ]; then
   . "$stub/codex-work.sh"
 fi
@@ -183,7 +183,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 `
 
 // evidence is a done handoff's delivery evidence.
-const evidence = `"guide_disposition":{"status":"not_needed","detail":"none"},"production_evidence":[],"release_checks_due":[]`
+const evidence = `"guide_disposition":{"status":"not_needed","detail":"none"},"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[]`
 
 // handoffJSON is a handoff with the given status and summary.
 func handoffJSON(status, summary string) string {

@@ -1335,6 +1335,34 @@ describe('webview', function () {
       assert.equal(m.container.querySelector('.run-output .run-pr a')?.getAttribute('href'), 'https://github.com/example/sample/pull/8');
     });
 
+    it("shows each check's skipped tests, never an unknown as none, and the criteria not confirmed, on the Output tab (J3.5, J3.10)", () => {
+      const { m, view } = showRun('failed');
+      const done = fixture('status-completed');
+      const run = done.result as RunView;
+      run.summary = { handoff: { summary: 'Read the code.' } };
+      run.has_output = true;
+      run.check_tree = 'b'.repeat(40);
+      run.checks = [
+        { id: 'named', status: 'PASS', skipped: { known: true, tests: ['TestDevicesLive (prodcaptain/internal/device)', 'TestOther (x)'] } },
+        { id: 'none', status: 'PASS', skipped: { known: true, tests: [] } },
+        { id: 'unknown', status: 'PASS', skipped: { known: false, tests: [], reason: 'the check names no format of its output to read them from' } },
+      ];
+      run.criteria = [
+        { n: 1, criterion: 'The app launches on a real Mac', outcome: null, note: '' },
+        { n: 2, criterion: 'Android shows the screen', outcome: 'not-met', note: 'blank screen' },
+      ];
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: done });
+      tab(m, 'Output');
+      const text = (selector: string) => m.container.querySelector(selector)?.textContent ?? '';
+      assert.equal(text('[data-check="named"]'), 'named PASS 2 tests skipped: TestDevicesLive (prodcaptain/internal/device), TestOther (x)');
+      assert.equal(text('[data-check="none"]'), 'none PASS no test skipped');
+      assert.equal(text('[data-check="unknown"]'), 'unknown PASS skipped tests unknown: the check names no format of its output to read them from');
+      assert.equal(text('[data-check="unknown"]').includes('no test skipped'), false);
+      assert.equal(text('[data-criterion="1"]'), '1. The app launches on a real Mac: not confirmed');
+      assert.equal(text('[data-criterion="2"]'), '2. Android shows the screen: not-met (blank screen)');
+      assert.equal(text('.run-output').includes(`prodcaptain criteria ${run.run_id} <n> confirmed|not-met`), true);
+    });
+
     it("goes to the documents or the question with the main action, and the completed run's output", () => {
       for (const [state, panel] of [
         ['approval', '.gate-panel'],

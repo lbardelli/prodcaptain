@@ -477,6 +477,8 @@ export interface RunView {
   /** The checks of the run's last certification, on check_tree, with their skipped tests (issue 289). */
   check_tree?: string;
   checks?: RecordedCheck[];
+  /** The criteria the run couldn't confirm, listed after the merge too until each has its outcome (J3.10, issue 289). */
+  criteria?: UnconfirmedCriterion[];
   /** What the run published on GitHub, from its run folder (issue 190). */
   publication?: Publication;
   /** The contract documents the run approved at its contracts gate (issue 190). */
@@ -490,6 +492,22 @@ export interface SkippedTests {
   known: boolean;
   tests: string[];
   reason?: string;
+}
+
+/** An acceptance criterion the run couldn't confirm, and its outcome once recorded (J3.10, issue 289). */
+export interface UnconfirmedCriterion {
+  n: number;
+  criterion: string;
+  outcome: 'confirmed' | 'not-met' | null;
+  note: string;
+}
+
+/** A criterion in words, as `prodcaptain status` says it. */
+export function criterionText(c: UnconfirmedCriterion): string {
+  if (c.outcome === null) {
+    return `${c.n}. ${c.criterion}: not confirmed`;
+  }
+  return `${c.n}. ${c.criterion}: ${c.outcome}${c.note ? ` (${c.note})` : ''}`;
 }
 
 /** One check of a run's last certification (J3.5). */

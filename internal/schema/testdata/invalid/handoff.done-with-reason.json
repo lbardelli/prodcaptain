@@ -12,5 +12,7 @@
     "detail": "no user-facing change"
   },
   "production_evidence": [],
-  "release_checks_due": []
+  "release_checks_due": [],
+  "unfixed_problems": [],
+  "criteria_not_confirmed": []
 }

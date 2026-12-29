@@ -1005,6 +1005,17 @@ After the review cycle, the run decides whether the pull request is ready. It is
 - A finding that cites the technology set or a `SEC-<n>` was accepted, as such a finding always is.
 - The run has recorded the pull request, and the head it pushed to it is HEAD.
 - Every required check, the secret scan included, passed on HEAD's tree under the current profile.
+- Each problem a step reported and didn't fix has an outcome from a review. The implementation's and each remediation's handoff list such problems under `unfixed_problems`; the run keeps them in `reported-problems.json` in the run folder, as `P-<n>`. The next review receives each one with no outcome and makes it a finding, which goes through the cycle like any other, or rejects it with a reason; a review that leaves one out, or answers for one it wasn't given, binds nothing. The implementation's go to the run's review. No review follows a remediation in the same run, so when a remediation reports one, readiness refuses and names `prodcaptain rerun <run>`: the re-run's review receives each problem the run left with no outcome, as `run <run>, remediation cycle <n>`, and checks the pull request's head again.
+
+The readiness comment lists each reported problem with its outcome, under **Reported problems**, and the criteria the implementation couldn't confirm, under **Criteria not confirmed**.
+
+**Criteria not confirmed.** When the implementation's handoff lists acceptance criteria under `criteria_not_confirmed`, such as one that needs a real Mac, the pull request names the issue as `Part of #<n>`, with no closing keyword on any line of its block, so its merge doesn't close the issue, and lists them under **Criteria not confirmed**. At readiness the run records them in `criteria.json` in the run folder: `prodcaptain status <run>`, and the Run screen's Output tab, list each as not confirmed, after the merge too, until you record its outcome:
+
+```bash
+prodcaptain criteria <run> <n> confirmed|not-met [--note=<text>]
+```
+
+An outcome is your input, never an approval.
 
 Otherwise the step fails with `not ready:` and each problem, and `status` gives the next action. When the review cycle itself failed, read `summary.json`, then fix the pull request by hand or abandon the run. When a required check didn't pass, as when its environment broke it, read each failed check's output in the run folder's `checks/<tree>/` and fix the cause, then run `prodcaptain rerun <run>`, as the next action says: the checks ran at an earlier step, so a resume would read the same results, while the new run checks the head again and reviews it.
 
