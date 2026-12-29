@@ -487,6 +487,10 @@ export interface RunView {
   approved?: { path: string; role: string; changed: boolean }[];
   /** Whether the Output tab has something to show; a completed run without any doesn't offer Open output (issue 190). */
   has_output?: boolean;
+  /** The GitHub issue the run works on, its title once a saved file gives it; absent for a run without a single issue (issue 320). */
+  issue?: { number: number; title?: string };
+  /** When the run first started, which a resume keeps; absent before its driver started (issue 320). */
+  started_at?: string;
 }
 
 /** A check's skipped tests: known, with their names, or unknown, with why; unknown is never none (issue 289). */

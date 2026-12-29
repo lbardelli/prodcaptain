@@ -15,6 +15,7 @@ import { parseMessage } from '../../src/router';
 import { App } from '../../webview/App';
 import { Sidebar } from '../../webview/Sidebar';
 import { place } from '../../webview/layout';
+import { runTime } from '../../webview/Run';
 import type { Action, ConfigView, ContractsView, Envelope, HomeView, JourneyMain, MainAction, NextAction, PanelMessage, Route, RunRow, RunView, SidebarMessage, ViewState, WebviewMessage } from '../../webview/protocol';
 
 // The recorded view models, from out/test/unit.
@@ -1127,6 +1128,83 @@ describe('webview', function () {
       for (const s of ['running', 'approval', 'form', 'terminal', 'blocked', 'quota', 'stopped', 'interrupted', 'failed', 'completed', 'abandoned']) {
         assert.ok(statuses.has(s), `no recorded ${s} run`);
       }
+    });
+
+    describe('header (issue 320)', () => {
+      /** Shows status-<state>.json as change leaves its view. */
+      function showChanged(state: string, change: (v: RunView) => void): { m: Mounted; view: RunView } {
+        const m = mount();
+        const envelope = fixture(`status-${state}`);
+        const view = envelope.result as RunView;
+        change(view);
+        deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope });
+        return { m, view };
+      }
+      const text = (m: Mounted, selector: string) => m.container.querySelector(`.run-header ${selector}`)?.textContent ?? null;
+
+      it('names the issue by number and title, with the workflow, the status and the run ID', () => {
+        // A milestone child: its title is the milestone run's until its own snapshot is saved.
+        const { m, view } = showRun('milestone-child');
+        assert.deepEqual(view.issue, { number: 4, title: 'Issue 4' });
+        assert.equal(text(m, 'h1'), '#4 Issue 4');
+        assert.equal(text(m, '.run-context'), view.title);
+        assert.equal(m.container.querySelector('.run-header .pill')?.getAttribute('data-status'), view.display_status);
+        assert.equal(text(m, '.run-id'), view.run_id);
+      });
+
+      it('shows the issue number alone when the run blocked before its title was fetched', () => {
+        const { m, view } = showRun('blocked');
+        assert.deepEqual(view.issue, { number: 7 });
+        assert.equal(text(m, 'h1'), '#7');
+        assert.equal(text(m, '.run-context'), view.title);
+        assert.equal(text(m, '.run-id'), view.run_id);
+      });
+
+      it('shows a run without a single issue by its workflow, and a milestone run with its milestone', () => {
+        const { m, view } = showRun('milestone');
+        assert.equal(view.issue, undefined);
+        assert.equal(text(m, 'h1'), view.title);
+        assert.equal(text(m, '.run-context'), 'Milestone v0.2');
+        const journeys = showRun('journeys-1');
+        assert.equal(text(journeys.m, 'h1'), journeys.view.title);
+        assert.equal(text(journeys.m, '.run-context'), null);
+        assert.match(text(journeys.m, 'time') ?? '', /^Created /, 'the same readable time');
+      });
+
+      it('shows when the run first started, else when it was created, else no time', () => {
+        const started = '2026-12-29T08:26:00Z';
+        // A resumed run's view still names its first start (Go reads the first run_start).
+        const s = showChanged('running', (v) => {
+          v.started_at = started;
+          v.created_at = '2026-12-29T08:25:59Z';
+        });
+        const at = s.m.container.querySelector('.run-header time');
+        assert.equal(at?.getAttribute('datetime'), started);
+        assert.equal(at?.textContent, runTime({ started_at: started, created_at: '' })?.text);
+        assert.match(at?.textContent ?? '', /^Started .+ at /);
+        assert.ok(!(text(s.m, '.subtitle') ?? '').includes(started), 'no raw UTC time in the subtitle');
+
+        const c = showChanged('running', (v) => {
+          delete v.started_at;
+          v.created_at = started;
+        });
+        assert.match(text(c.m, 'time') ?? '', /^Created .+ at /);
+
+        const none = showChanged('running', (v) => {
+          delete v.started_at;
+          v.created_at = '0001-01-01T00:00:00Z';
+        });
+        assert.equal(none.m.container.querySelector('.run-header time') === null, true, 'no time');
+        assert.equal(text(none.m, '.subtitle'), `${none.view.title} · ${none.view.run_id}`);
+      });
+
+      it('writes the time in the locale and time zone given', () => {
+        const started = '2026-12-29T08:26:00Z';
+        assert.deepEqual(runTime({ started_at: started, created_at: '2026-12-29T08:00:00Z' }, 'en-GB', 'UTC'), { text: 'Started 29 Dec 2026 at 08:26', at: started });
+        assert.equal(runTime({ started_at: started, created_at: '' }, 'en-GB', 'Europe/Rome')?.text, 'Started 29 Dec 2026 at 09:26');
+        assert.equal(runTime({ created_at: started }, 'en-GB', 'UTC')?.text, 'Created 29 Dec 2026 at 08:26');
+        assert.equal(runTime({ started_at: 'not a time', created_at: '0001-01-01T00:00:00Z' }), undefined);
+      });
     });
 
     for (const state of runStates) {
