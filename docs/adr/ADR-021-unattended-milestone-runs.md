@@ -21,6 +21,8 @@ supersedes: null
 
 [ADR-027](ADR-027-descriptive-contract-edits.md) (#288) goes further: a failed report stops the run before the first issue.
 
+[ADR-028](ADR-028-milestone-release-candidate-branch.md) (#324): between issues, the worktree is put at the milestone's release-candidate branch, not at `origin/<base>`.
+
 ## Context
 
 - **One issue stopped the milestone** (#205). Any child run that failed, blocked or asked a question stopped the milestone run with it. Overnight, every later issue waited until morning.

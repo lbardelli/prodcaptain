@@ -17,6 +17,8 @@ supersedes: ADR-020 (in part: every contract edit waits for Approve and merge); 
 
 **Proposed** on 2026-12-28, with issue #288. As an ADR, it is accepted when the operator approves the PR that adds it.
 
+**Superseded in part** by [ADR-028](ADR-028-milestone-release-candidate-branch.md) (#324): the architecture's text that must be approved is the one on the branch the pull request merges into, the milestone's release-candidate branch.
+
 ## Context
 
 - **Issues reported as ready were left out** (#288). In milestone 8 the report called #248 ready. Its delivery added one paragraph to the architecture, so its pull request (#280) waited for **Approve and merge** ([ADR-020](ADR-020-contract-edits-in-a-delivery-pull-request.md)), and an issue it blocked would have waited too.
