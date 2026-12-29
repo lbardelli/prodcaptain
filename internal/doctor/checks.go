@@ -442,23 +442,67 @@ func checkCleanWorktree(ctx context.Context, e Env) Result {
 	if dir == "" {
 		dir = e.Dir
 	}
-	out, err := gitOutput(dir, "", "status", "--porcelain", "--untracked-files=all")
+	out, err := gitOutput(dir, "", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
 	if err != nil {
 		return problem(StatusProblem, "cannot read the worktree's status: "+err.Error(), "run it inside the project's git checkout")
 	}
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	if out == "" {
+	paths := statusPaths(out)
+	if len(paths) == 0 {
 		return ok("the worktree has no changes")
 	}
-	msg := fmt.Sprintf("the worktree %s has %d changed or untracked paths", dir, len(lines))
+	msg := fmt.Sprintf("the worktree %s has %d changed or untracked paths", dir, len(paths))
 	fix := "commit, stash or remove the changes git status lists in " + dir + ", then resume the run"
 	m, f, save := keptChanges(ctx, e, dir)
-	if m != "" {
+	recoverable := false
+	switch {
+	case m != "":
+		// A setup run's files keep their own fix, which saves them (#191).
 		msg, fix = msg+m, f
+	default:
+		msg += ": " + strings.Join(paths, ", ")
+		switch {
+		case e.RunDir == "":
+		case e.Lent != "":
+			// Under a lent claim, the worktree is the milestone run's to
+			// recover, once it has stopped (J3b.2).
+			fix = fmt.Sprintf("once run %s has stopped, Recover its worktree (`%s`): it saves every staged, unstaged and untracked change, ignored files left alone, in its run folder, cleans the checkout and resumes it; "+
+				"or commit, stash or remove them yourself, then resume run %s", e.Lent, runs.RecoverCommand(e.Lent), e.Lent)
+		default:
+			recoverable = true
+			fix = fmt.Sprintf("Recover the worktree (`%s`): it saves every staged, unstaged and untracked change, ignored files left alone, in the folder of the run that left them, or of this run, cleans the checkout and resumes the run; "+
+				"or commit, stash or remove them yourself, then resume the run", runs.RecoverCommand(filepath.Base(e.RunDir)))
+		}
 	}
 	res := problem(StatusProblem, msg, fix)
 	res.Problems[0].OtherRun = save
+	res.Problems[0].Recover = recoverable
 	return res
+}
+
+// statusPaths are the paths `git status --porcelain=v1 -z` lists, each with
+// what changed in it: staged, unstaged or untracked.
+func statusPaths(out string) []string {
+	var paths []string
+	for _, entry := range strings.Split(out, "\x00") {
+		if len(entry) < 4 {
+			continue
+		}
+		x, y, path := entry[0], entry[1], entry[3:]
+		var kinds []string
+		switch {
+		case x == '?':
+			kinds = []string{"untracked"}
+		default:
+			if x != ' ' {
+				kinds = append(kinds, "staged")
+			}
+			if y != ' ' {
+				kinds = append(kinds, "unstaged")
+			}
+		}
+		paths = append(paths, path+" ("+strings.Join(kinds, " and ")+")")
+	}
+	return paths
 }
 
 // keptChanges says which of the worktree's uncommitted paths are a

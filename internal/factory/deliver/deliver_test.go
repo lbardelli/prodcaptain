@@ -1105,7 +1105,19 @@ func TestBranchMovesAnEmptyBranch(t *testing.T) {
 
 			if tt.reason != "" {
 				res := f.run(t, BranchName, f.branchInput())
-				if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, tt.reason) || res.Outcome.Next == "" {
+				// A checkout on the branch parks the run, with Recover the
+				// worktree (J3.3, J5.10); the others fail it.
+				status := steps.StatusFailed
+				if strings.Contains(name, "checkout") {
+					status = steps.StatusBlocked
+					if b, ok := res.Output.(runs.Blocker); !ok || !b.Recover || b.Branch != issueBranch || !strings.HasSuffix(b.Checkout, "an other") || b.Stale {
+						t.Errorf("the park's data %#v; want the live checkout on %s, recoverable", res.Output, issueBranch)
+					}
+					if !strings.Contains(res.Outcome.Next, "`prodcaptain recover ") {
+						t.Errorf("next %q; want Recover the worktree", res.Outcome.Next)
+					}
+				}
+				if res.Outcome.Status != status || !strings.Contains(res.Outcome.Reason, tt.reason) || res.Outcome.Next == "" {
 					t.Fatalf("%+v; want refused with %q and a next action", res.Outcome, tt.reason)
 				}
 				if got, gotThere := at(f.worktree), at(f.remote); got != here || gotThere != there {

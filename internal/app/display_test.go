@@ -236,6 +236,66 @@ func TestNextStepNeedsTheAction(t *testing.T) {
 	}
 }
 
+// A run its worktree blocks has Recover the worktree as its main action, its
+// argv `recover <run>`; a stale registration on its branch, removing it, with
+// --remove-stale; a milestone run that failed because its worktree can't be
+// cleaned, Recover too (J5.10, #319).
+func TestNextStepRecoversTheWorktree(t *testing.T) {
+	t.Parallel()
+	blocked := func(data any) runs.Info {
+		park := &model.Park{Kind: model.ParkBlocked, Step: "preflight", Reason: "worktree.clean: the worktree has 1 changed or untracked paths: a.txt (untracked)", Data: data}
+		info := runs.Info{Run: runs.Run{ID: "r1"}, Status: string(model.ParkBlocked), Park: park, Actions: []string{runs.ActionResume, runs.ActionStop, runs.ActionAbandon}}
+		if b, ok := runs.BlockerOf(info); ok {
+			if b.Stale {
+				info.Actions = append([]string{runs.ActionRemoveStale}, info.Actions...)
+			} else {
+				info.Actions = append([]string{runs.ActionRecover}, info.Actions...)
+			}
+		}
+		return info
+	}
+	failed := runs.Info{Run: runs.Run{ID: "r1"}, Status: runs.Failed, Reason: "after #3, the worktree can't be cleaned: boom",
+		Next: "Recover the worktree (`prodcaptain recover r1`), which saves its changes", Actions: []string{runs.ActionRecover, runs.ActionResume, runs.ActionRerun, runs.ActionAbandon}}
+	type recoverCase struct {
+		info           runs.Info
+		main           string
+		argv           []string
+		headline, name string
+	}
+	for _, tt := range []recoverCase{
+		{blocked(map[string]any{"recover": true}), runs.ActionRecover, []string{"recover", "r1"}, "its worktree isn't clean", "a worktree that isn't clean"},
+
+		{blocked(runs.Blocker{Recover: true, Branch: "feat/x", Checkout: "/w/other"}), runs.ActionRecover, []string{"recover", "r1"}, "another checkout is on its branch", "a live checkout on the branch"},
+
+		{blocked(runs.Blocker{Recover: true, Branch: "feat/x", Checkout: "/w/gone", Stale: true}), runs.ActionRemoveStale, []string{"recover", "r1", "--remove-stale"}, "a stale registration holds its branch", "a stale registration on the branch"},
+
+		{failed, runs.ActionRecover, []string{"recover", "r1"}, "its worktree blocks it", "a milestone run's worktree that can't be cleaned"},
+	} {
+		name := tt.name
+		t.Run(name, func(t *testing.T) {
+			n := nextStepOf(tt.info, runFacts{})
+			if n.Main == nil || n.Main.ID != tt.main || !strings.Contains(n.Headline, tt.headline) {
+				t.Fatalf("next step %+v; want %s as the main action, and a headline with %q", n, tt.main, tt.headline)
+			}
+			var argv []string
+			for _, a := range runActions(tt.info) {
+				if a.ID == tt.main {
+					argv = a.Argv
+				}
+			}
+			if !slices.Equal(argv, tt.argv) || !isCommand(argv) {
+				t.Errorf("the action's argv %q; want %q, a CLI command", argv, tt.argv)
+			}
+		})
+	}
+	// A blocked run of any other cause keeps Resume.
+	other := runs.Info{Run: runs.Run{ID: "r1"}, Status: string(model.ParkBlocked), Park: &model.Park{Kind: model.ParkBlocked, Reason: "boom"},
+		Actions: []string{runs.ActionResume}}
+	if n := nextStepOf(other, runFacts{}); n.Main == nil || n.Main.ID != runs.ActionResume {
+		t.Errorf("another blocked run's main action %+v; want Resume", n.Main)
+	}
+}
+
 // The Ready to start list starts with the project, then each prerequisite
 // in plain words; while one fails, the start button and the list's mark name
 // its fix.

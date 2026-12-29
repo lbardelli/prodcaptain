@@ -72,6 +72,9 @@ describe('command table', () => {
       [['abandon', 'r1'], ['abandon', 'r1', '--json']],
       [['resume', 'r1', '--from', 'review/challenge'], ['resume', 'r1', '--from=review/challenge', '--json']],
       [['resume', 'r1', '--fix-handoff'], ['resume', 'r1', '--fix-handoff', '--json']],
+      // Issue 319: Recover the worktree, and removing the stale registration that holds the run's branch.
+      [['recover', 'r1'], ['recover', 'r1', '--json']],
+      [['recover', 'r1', '--remove-stale'], ['recover', 'r1', '--remove-stale', '--json']],
       [['status', 'r1', '--graph'], ['status', 'r1', '--graph', '--json']],
       [['account', 'login', 'claude', '2'], ['account', 'login', 'claude', '2', '--json']],
       [['profile', 'import', '/Users/me/.factory/projects/a b.json'], ['profile', 'import', '/Users/me/.factory/projects/a b.json', '--json']],
@@ -102,6 +105,8 @@ describe('command table', () => {
       ['run', '--wait'],
       ['resume', 'r1', '--attach'],
       ['resume', 'r1', '--fix-handoff', '--from', 'n'],
+      ['recover', 'r1', '--wait'],
+      ['recover', '--remove-stale'],
       ['pick', 'repos'],
       ['config', 'set', 'k', 'v'],
       ['profile', 'show'],

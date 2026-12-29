@@ -1223,6 +1223,38 @@ describe('webview', function () {
       }
     });
 
+    // J5.10 (issue 319): Recover the worktree runs at once; removing the stale
+    // registration that holds the run's branch asks first, from the bar and
+    // from More actions, and the lists open the run's screen for it.
+    it('recovers the worktree, and asks before it removes a stale registration', () => {
+      const m = mount();
+      const envelope = fixture('status-blocked');
+      const view = structuredClone(envelope.result as RunView);
+      const recover = { id: 'recover', argv: ['recover', view.run_id] };
+      view.allowed = [recover, ...view.allowed.filter((a) => a.id !== 'recover')];
+      view.next_step = { headline: "This run is blocked: its worktree isn't clean", line: 'The checkout has changes.', tone: 'attention', main: { id: 'recover', label: 'Recover the worktree', short: 'Recover' } };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      click(m.container.querySelector('.next-step [data-main="recover"]')!);
+      assert.deepEqual(actions(m), [{ type: 'action', argv: recover.argv }], 'Recover the worktree runs at once');
+      deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+
+      const stale = structuredClone(view);
+      const remove = { id: 'remove_stale', argv: ['recover', view.run_id, '--remove-stale'] };
+      stale.allowed = [remove, ...view.allowed.filter((a) => a.id !== 'recover')];
+      stale.next_step = { headline: 'This run is blocked: a stale registration holds its branch', line: 'Removing it removes that registration only.', tone: 'attention', main: { id: 'remove_stale', label: 'Remove the stale registration', short: 'Remove' } };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: stale } });
+      click(m.container.querySelector('.next-step [data-main="remove_stale"]')!);
+      assert.equal(actions(m).length, 1, 'nothing is sent before the confirmation');
+      const dialog = m.container.querySelector('[role="dialog"]')!;
+      assert.equal(dialog.querySelector('h2')?.textContent, 'Remove the stale registration?');
+      click(dialog.querySelector('button.keep')!);
+      assert.equal(actions(m).length, 1, 'Keep it sends nothing');
+      more(m);
+      click(m.container.querySelector('.run-header [data-action="remove_stale"]')!);
+      click(m.container.querySelector('[role="dialog"] button.confirm-remove_stale')!);
+      assert.deepEqual(actions(m).slice(1), [{ type: 'action', argv: remove.argv }], 'confirmed, it removes that registration only');
+    });
+
     it('closes More actions on Escape and on a click outside it', () => {
       const { m } = showRun('stopped');
       more(m);

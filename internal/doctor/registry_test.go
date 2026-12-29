@@ -592,8 +592,16 @@ func TestPreflightCleanWorktree(t *testing.T) {
 	in := steps.Input{With: map[string]string{"class": ClassEdit}, WorkingDir: root, ProjectRoot: root, RunDir: filepath.Join(t.TempDir(), "run-1")}
 
 	res, err := pre(context.Background(), in)
-	if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "worktree.clean") || !strings.Contains(res.Outcome.Next, "git status") || res.Captures["problems"] != "1" {
+	if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "worktree.clean") || !strings.Contains(res.Outcome.Next, "`prodcaptain recover run-1`") || res.Captures["problems"] != "1" {
 		t.Fatalf("dirty, edit: %+v, %v; want blocked by worktree.clean with its fix", res, err)
+	}
+	// It names the checkout and each path, and the park offers Recover the
+	// worktree (J3.1, J5.10).
+	if want := root + " has 2 changed or untracked paths: a.txt (staged), new.txt (untracked)"; !strings.Contains(res.Outcome.Reason, want) {
+		t.Errorf("reason %q; want it to name %q", res.Outcome.Reason, want)
+	}
+	if rep, ok := res.Output.(Report); !ok || !rep.Recover {
+		t.Errorf("the park's data %#v; want a report with recover set", res.Output)
 	}
 	// Its fix is the operator's own, so the blocked run keeps the worktree.
 	if owner, err := claim.Holder(filepath.Join(root, ".git")); err != nil || owner.RunID != "run-1" {

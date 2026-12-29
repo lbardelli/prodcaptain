@@ -287,7 +287,8 @@ function Inline({ row, act, open, navigate }: { row: RunRow; act: (argv: string[
           if (contractsMain(main, act, navigate)) {
             return;
           }
-          if (action) {
+          // Removing a stale registration asks once more, on the run's screen (J5.10, issue 319).
+          if (action && main.id !== 'remove_stale') {
             act(action.argv);
           } else {
             open();

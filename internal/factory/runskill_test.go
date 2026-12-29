@@ -349,7 +349,7 @@ func TestRunSkillEdit(t *testing.T) {
 		stray := filepath.Join(p.worktree, "stray.txt")
 		write(t, stray, "x\n", 0o644)
 		first := p.run(t, "--wait")
-		want(t, first, blocked, "edit/preflight", "worktree.clean", "git status")
+		want(t, first, blocked, "edit/preflight", "stray.txt (untracked)", "`prodcaptain recover "+first.ID+"`")
 		if owner := p.claimedBy(t); owner != first.ID {
 			t.Errorf("the worktree is claimed by %q, want %s: the clean check runs under the claim", owner, first.ID)
 		}
@@ -363,6 +363,79 @@ func TestRunSkillEdit(t *testing.T) {
 			t.Fatal(err)
 		}
 		want(t, p.result(t, "resume", first.ID, "--wait"), runs.Completed, "", "", "")
+	})
+
+	// J5.10 (#319): from the preflight that refused a dirty worktree,
+	// Recover the worktree saves every staged, unstaged and untracked change
+	// in the run's folder, leaves the ignored file, cleans the checkout and
+	// resumes the run, which keeps its ID and completes. The save restores
+	// the changes.
+	t.Run("recovers a worktree that isn't clean, and resumes", func(t *testing.T) {
+		t.Parallel()
+		p := newProject(t, research)
+		write(t, filepath.Join(p.worktree, ".gitignore"), "*.log\n", 0o644)
+		write(t, filepath.Join(p.worktree, "a.txt"), "one\n", 0o644)
+		p.git(t, "add", "-A")
+		p.git(t, "commit", "-q", "-m", "second")
+		write(t, filepath.Join(p.worktree, "a.txt"), "staged\n", 0o644)
+		p.git(t, "add", "a.txt")
+		write(t, filepath.Join(p.worktree, "notes.md"), "edited\n", 0o644)
+		write(t, filepath.Join(p.worktree, "new", "stray.txt"), "stray\n", 0o644)
+		write(t, filepath.Join(p.worktree, "build.log"), "kept\n", 0o644)
+
+		first := p.run(t, "--wait")
+		want(t, first, blocked, "edit/preflight", p.worktree+" has 3 changed or untracked paths: a.txt (staged), notes.md (unstaged), new/stray.txt (untracked)",
+			"`prodcaptain recover "+first.ID+"`")
+		if !slices.Contains(first.Actions, runs.ActionRecover) {
+			t.Fatalf("actions %v; want recover", first.Actions)
+		}
+		out := p.prodcaptain(t, "recover", first.ID, "--wait", "--json")
+		var doc struct {
+			Result struct {
+				runs.Info
+				Saved []runs.Saved `json:"saved"`
+			}
+		}
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("recover: %v\n%s", err, out)
+		}
+		rec := doc.Result
+		if rec.ID != first.ID {
+			t.Fatalf("recover resumed run %q; want %s, with its ID", rec.ID, first.ID)
+		}
+		want(t, p.result(t, "status", first.ID), runs.Completed, "", "", "")
+		if len(rec.Saved) != 1 || rec.Saved[0].Dir != filepath.Join(first.Dir, runs.RecoveredDir, "1") ||
+			!slices.Equal(rec.Saved[0].Staged, []string{"a.txt"}) || !slices.Equal(rec.Saved[0].Untracked, []string{"new/stray.txt"}) || !slices.Equal(rec.Saved[0].Unstaged, []string{"notes.md"}) {
+			t.Fatalf("saved %+v; want one save in the run's folder, naming each change", rec.Saved)
+		}
+		if data, err := os.ReadFile(filepath.Join(p.worktree, "build.log")); err != nil || string(data) != "kept\n" {
+			t.Errorf("the ignored file: %q, %v; want it kept", data, err)
+		}
+		// The run's own output aside, the checkout holds none of the changes
+		// until they are restored.
+		ours := func() string {
+			t.Helper()
+			var lines []string
+			for _, l := range strings.SplitAfter(p.git(t, "status", "--porcelain", "--untracked-files=all"), "\n") {
+				if path := strings.TrimSpace(l[min(3, len(l)):]); slices.Contains([]string{"a.txt", "notes.md", "new/stray.txt", "build.log"}, path) {
+					lines = append(lines, l)
+				}
+			}
+			return strings.Join(lines, "")
+		}
+		if status := ours(); status != "" {
+			t.Fatalf("status %q; want the recovered checkout clean of the changes", status)
+		}
+		for _, c := range rec.Saved[0].Restore {
+			cmd := exec.Command("/bin/sh", "-c", c)
+			cmd.Env = p.env
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v\n%s", c, err, out)
+			}
+		}
+		if status := ours(); status != "M  a.txt\n M notes.md\n?? new/stray.txt\n" {
+			t.Errorf("restored status %q; want a.txt staged, notes.md unstaged and new/stray.txt untracked", status)
+		}
 	})
 
 	// The command that started the run has ended, as when its terminal is

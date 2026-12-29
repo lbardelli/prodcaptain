@@ -83,6 +83,9 @@ type Problem struct {
 	// AddCheck marks the problem a required check added to the profile
 	// fixes (J1.4, #198), as checks.required finds it.
 	AddCheck bool `json:"add_check,omitempty"`
+	// Recover marks the problem Recover the worktree fixes (J5.10, #319):
+	// a worktree that isn't clean, as worktree.clean finds it.
+	Recover bool `json:"recover,omitempty"`
 }
 
 // commandProblem is a problem whose fix is the prodcaptain command args, which
@@ -202,6 +205,10 @@ type Report struct {
 	// problem: a blocked run's park carries it, apart from the other
 	// problems, and its action is Add a check (J1.4, #198).
 	AddCheck bool `json:"add_check,omitempty"`
+	// Recover tells that Recover the worktree fixes a problem: a blocked
+	// run's park carries it (runs.Blocker), and the run offers the action
+	// (J5.10, #319).
+	Recover bool `json:"recover,omitempty"`
 }
 
 // Prerequisites runs a workflow's prerequisites at run start, before the run
@@ -286,6 +293,7 @@ func newReport(results []Result) Report {
 					rep.Linked = append(rep.Linked, p.Linked)
 				}
 				rep.AddCheck = rep.AddCheck || p.AddCheck
+				rep.Recover = rep.Recover || p.Recover
 			}
 		case StatusWarning:
 			rep.Warnings += len(res.Problems)

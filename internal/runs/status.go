@@ -214,6 +214,16 @@ func describe(run Run, dir string, s observation) Info {
 	if _, ok := handoff.Pending(info.Park); ok && info.Status == string(model.ParkBlocked) {
 		info.Actions = append([]string{ActionFixHandoff}, info.Actions...)
 	}
+	// A run its worktree blocks is recovered (J5.10); removing a stale
+	// registration that holds its branch is an action of its own, which the
+	// operator confirms.
+	if b, ok := BlockerOf(info); ok {
+		first := []string{ActionRecover}
+		if b.Stale && !b.Locked {
+			first = []string{ActionRemoveStale}
+		}
+		info.Actions = append(first, info.Actions...)
+	}
 	return info
 }
 
