@@ -1047,6 +1047,109 @@ func TestBranchReuse(t *testing.T) {
 	f.refused(t, BranchName, f.input("branch", "branch", "other"), "doesn't descend from origin/main")
 }
 
+// #290: a run that stopped before its first commit leaves the issue's branch
+// at the base as it was. Once origin's base has moved, the next delivery
+// moves that branch to origin's base head, here or only on origin, and says
+// so. A branch with a commit of its own, here or on origin, is refused as
+// before and left where it is; so is one another checkout is on, naming the
+// checkout, until that checkout frees it.
+func TestBranchMovesAnEmptyBranch(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		before func(t *testing.T, f fixture)
+		reason string // "" is moved
+	}{
+		"here only": {before: func(t *testing.T, f fixture) {
+			git(t, f.worktree, "branch", "--no-track", issueBranch, "HEAD")
+		}},
+		"here, with the checkout on it": {before: func(t *testing.T, f fixture) {
+			git(t, f.worktree, "switch", "-q", "--no-track", "-c", issueBranch)
+		}},
+		"here and on origin": {before: func(t *testing.T, f fixture) {
+			git(t, f.worktree, "branch", "--no-track", issueBranch, "HEAD")
+			git(t, f.worktree, "push", "-q", "origin", issueBranch)
+		}},
+		"on origin only": {before: func(t *testing.T, f fixture) {
+			git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/heads/"+issueBranch)
+		}},
+		"a commit of its own, here only": {reason: "doesn't descend from origin/main", before: func(t *testing.T, f fixture) {
+			commitOn(t, f.worktree, issueBranch, "notes.txt", "mine\n")
+		}},
+		"a commit of its own on origin, the branch here empty": {reason: "origin/" + issueBranch + " has commits the local branch", before: func(t *testing.T, f fixture) {
+			git(t, f.worktree, "branch", "--no-track", issueBranch, "HEAD")
+			theirs := git(t, f.worktree, "commit-tree", "-p", "HEAD", "-m", "theirs", "HEAD^{tree}")
+			git(t, f.worktree, "push", "-q", "origin", theirs+":refs/heads/"+issueBranch)
+		}},
+		"a commit of its own on origin only": {reason: "doesn't descend from origin/main", before: func(t *testing.T, f fixture) {
+			theirs := git(t, f.worktree, "commit-tree", "-p", "HEAD", "-m", "theirs", "HEAD^{tree}")
+			git(t, f.worktree, "push", "-q", "origin", theirs+":refs/heads/"+issueBranch)
+		}},
+		"another checkout is on it": {reason: "is on the branch " + issueBranch, before: func(t *testing.T, f fixture) {
+			git(t, f.worktree, "worktree", "add", "-q", "-b", issueBranch, filepath.Join(t.TempDir(), "an other"), "HEAD")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			old := git(t, f.worktree, "rev-parse", "HEAD")
+			tt.before(t, f)
+			// main moves on origin, which this checkout hasn't fetched.
+			base := git(t, f.remote, "commit-tree", "-p", "main", "-m", "later", "main^{tree}")
+			git(t, f.remote, "update-ref", "refs/heads/main", base)
+			at := func(dir string) string {
+				t.Helper()
+				return strings.TrimSpace(gittest.Git(t, dir, "for-each-ref", "--format=%(objectname)", "refs/heads/"+issueBranch))
+			}
+			here, there := at(f.worktree), at(f.remote)
+
+			if tt.reason != "" {
+				res := f.run(t, BranchName, f.branchInput())
+				if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, tt.reason) || res.Outcome.Next == "" {
+					t.Fatalf("%+v; want refused with %q and a next action", res.Outcome, tt.reason)
+				}
+				if got, gotThere := at(f.worktree), at(f.remote); got != here || gotThere != there {
+					t.Fatalf("the refused branch is at %q here and %q on origin; want it left at %q and %q", got, gotThere, here, there)
+				}
+				if !strings.Contains(name, "checkout") {
+					return
+				}
+				// The refusal names the checkout; its step, as written, frees
+				// the branch, and the delivery then moves it.
+				_, command, _ := strings.Cut(res.Outcome.Next, "`")
+				command, _, _ = strings.Cut(command, "`")
+				if !strings.Contains(res.Outcome.Reason, "an other") || !strings.Contains(command, "switch --detach") {
+					t.Fatalf("refusal %+v; want the checkout named, and how to free the branch", res.Outcome)
+				}
+				cmd := exec.Command("/bin/sh", "-c", command)
+				cmd.Dir, cmd.Env = f.worktree, gittest.Env(os.Environ())
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s: %v\n%s", command, err, out)
+				}
+			}
+			res := f.run(t, BranchName, f.branchInput())
+			got := res.Captures
+			if res.Outcome.Status != steps.StatusOK || got["result"] != "moved" || got["head"] != base || got["moved_from"] != old {
+				t.Fatalf("%+v; want moved from %s to origin's main %s", res, old, base)
+			}
+			if !strings.Contains(res.Outcome.Reason, "moved the branch "+issueBranch+" from "+old+" to origin/main's head "+base) {
+				t.Errorf("the outcome says %q; want the move told", res.Outcome.Reason)
+			}
+			if branch, head := git(t, f.worktree, "branch", "--show-current"), git(t, f.worktree, "rev-parse", "HEAD"); branch != issueBranch || head != base {
+				t.Errorf("the worktree is on %s at %s; want %s at %s", branch, head, issueBranch, base)
+			}
+			// The delivery goes on from there: the commit, then a push that
+			// needs no force.
+			writeFile(t, filepath.Join(f.worktree, "thing.txt"), "thing\n")
+			f.certify(t)
+			f.ok(t, CommitName, f.commitInput(), "committed")
+			f.ok(t, PushName, f.input("push"), "pushed")
+			if parent := git(t, f.remote, "rev-parse", "refs/heads/"+issueBranch+"^"); parent != base {
+				t.Errorf("origin's branch is on %s; want the delivery on origin's main %s", parent, base)
+			}
+		})
+	}
+}
+
 // Killed right after the commit, the step finds it by its trailer on resume
 // and makes no other. The next attempt of the step makes its own.
 func TestCrashAfterCommit(t *testing.T) {

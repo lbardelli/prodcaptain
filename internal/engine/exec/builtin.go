@@ -73,6 +73,9 @@ func ExecuteBuiltinStep(step *model.Step, ctx *model.ExecutionContext, log Logge
 
 	switch o.Status {
 	case steps.StatusOK:
+		if o.Reason != "" {
+			log.Printf("  builtin %s: %s\n", step.Builtin, o.Reason)
+		}
 		storeBuiltinCaptures(step, ctx, result.Captures)
 		ctx.LastFailure = nil
 		emitStepEnd(ctx, prefix, startTime, string(OutcomeSuccess), data, step)
