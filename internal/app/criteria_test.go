@@ -10,7 +10,9 @@ import (
 	"prodcaptain"
 	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/fetch"
+	"prodcaptain/internal/factory/milestone"
 	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/runs"
 )
 
 // J3.10 and J5.7 (#289): a completed run whose criteria are not confirmed is
@@ -146,5 +148,57 @@ func TestCriteriaOutcomesWaitPostAndClose(t *testing.T) {
 	}
 	if row := waiting(w.home(t)); row != nil {
 		t.Errorf("Waiting for you = %+v after every outcome; want the run no longer there", row)
+	}
+}
+
+// J3.10, J3b.9 and J3b.11: confirming the last criterion of an issue whose
+// change is only on a milestone's release-candidate branch leaves the issue
+// open; once a promotion recorded it there, the same command closes it.
+func TestCriteriaWaitForPromotion(t *testing.T) {
+	t.Parallel()
+	const rc = "RC/stage-6"
+	w := newHomeWorld(t)
+	bfHome := filepath.Join(w.vars["HOME"], ".prodcaptain")
+	a := &app{env: env{goos: "darwin", goarch: "arm64", getenv: func(k string) string { return w.vars[k] }, dir: w.repo, content: prodcaptain.Content}}
+	child := createRun(t, a, bfHome, "doc-triage", nil)
+	id := filepath.Base(child)
+	writeFiles(t, child, map[string]string{fetch.IssueFile: `{"number": 7, "title": "t", "body": "", "url": "https://github.com/o/r/issues/7"}`})
+	endRun(t, child, "2026-12-20T12:00:00Z", true)
+	if err := runs.WriteTarget(child, rc, "m"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := criteria.Save(bfHome, "demo", "o/r", 7, 12, id, []string{"The menu opens"}); err != nil {
+		t.Fatal(err)
+	}
+	page := func(body string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: body} }
+	w.gh.On(t, "api --include --paginate repos/o/r/issues/7/comments", page(`[]`))
+	w.gh.On(t, "api --include --method POST repos/o/r/issues/7/comments", page(`{"id": 9}`))
+	w.gh.On(t, "api --include repos/o/r/issues/7", page(`{"number": 7, "state": "open"}`))
+	confirm := func() criteriaResult {
+		t.Helper()
+		_, stdout, _ := invoke(t, "darwin", "arm64", w.vars, w.repo, "criteria", id, "1", "confirmed", "--json")
+		d := decode(t, stdout)
+		var result criteriaResult
+		if d.Error != nil || json.Unmarshal(d.Result, &result) != nil {
+			t.Fatalf("criteria = %+v, %s", d.Error, d.Result)
+		}
+		return result
+	}
+	if confirm().IssueClosed || slices.ContainsFunc(w.gh.Calls(t), func(c ghtest.Call) bool { return c.Args[0] == "issue" }) {
+		t.Error("the issue was closed before its promotion")
+	}
+	if !slices.ContainsFunc(w.gh.Calls(t), func(c ghtest.Call) bool { return strings.Contains(c.Stdin, "closes once "+rc+" is promoted") }) {
+		t.Error("the comment doesn't say that the issue waits for the promotion")
+	}
+
+	ms := createRun(t, a, bfHome, milestone.Workflow, map[string]string{"milestone": "6"})
+	led, err := json.Marshal(milestone.Ledger{V: 1, RC: &milestone.RC{Branch: rc, Base: "main"},
+		Promotion: &milestone.Promotion{State: milestone.PromotionMerged, Open: []milestone.Waiting{{Issue: 7, PR: 12}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, ms, map[string]string{milestone.LedgerFile: string(led)})
+	if !confirm().IssueClosed {
+		t.Error("the issue stays open after its promotion; want it closed")
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
 
@@ -140,11 +141,17 @@ func (r *run) reviewPR(ctx context.Context, number int) (PRReview, map[string]st
 	if err != nil {
 		return PRReview{}, nil, err
 	}
+	// A milestone run's pull request merges into that run's own
+	// release-candidate branch, whatever base it has now: one retargeted since
+	// is refused (J3b.7, ADR-028).
+	if base, err = runs.PRTarget(r.home, r.profile.ID, number, base); err != nil {
+		return PRReview{}, nil, err
+	}
 	switch {
 	case !strings.EqualFold(pr.State, "open"):
 		return PRReview{}, nil, &refusal{reason: fmt.Sprintf("pull request #%d is %s", number, strings.ToLower(pr.State)), next: "Approve and merge is only for an open pull request"}
 	case pr.BaseRefName != base:
-		return PRReview{}, nil, &refusal{reason: fmt.Sprintf("pull request #%d targets %s, not %s", number, pr.BaseRefName, base), next: "review it and merge it by hand"}
+		return PRReview{}, nil, &refusal{reason: fmt.Sprintf("pull request #%d targets %s, not %s", number, pr.BaseRefName, base), next: fmt.Sprintf("set its base branch to %s on GitHub, then try again; or review it and merge it by hand", base)}
 	case pr.IsCrossRepository:
 		return PRReview{}, nil, &refusal{reason: fmt.Sprintf("pull request #%d comes from another repository", number), next: "review it and merge it by hand"}
 	}
@@ -435,6 +442,12 @@ func (r *run) mergeStep(ctx context.Context) (steps.Result, error) {
 		head = a.GitSHA
 	}
 	done := func(pr livePR) (steps.Result, error) {
+		// Retargeted after the review, it may have reached another branch.
+		if pr.BaseRefName != rev.Base {
+			return steps.Result{Outcome: steps.Failed(
+				fmt.Sprintf("pull request #%d was merged into %s, not %s, the branch its review was for, so its merge is not recorded", rev.PR, pr.BaseRefName, rev.Base),
+				fmt.Sprintf("bring its change to %s with a new pull request, and revert it on %s if it doesn't belong there", rev.Base, pr.BaseRefName))}, nil
+		}
 		m := Merged{PR: rev.PR, Head: pr.HeadRefOid, At: time.Now().UTC().Format(time.RFC3339)}
 		if pr.MergeCommit != nil {
 			m.Commit = pr.MergeCommit.Oid

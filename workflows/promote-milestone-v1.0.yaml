@@ -1,0 +1,36 @@
+name: promote-milestone
+# Started from a milestone run's overview, Promote RC to <base>, not from
+# Start a run.
+hidden: true
+description: >-
+  Promote a milestone run's release-candidate branch to the base branch
+  (J3b.11, ADR-028), once the run has ended. milestone.promote opens one
+  pull request from the branch to the base branch, or reuses the open one,
+  with the run's overview and the exact changes it promotes, and parks the
+  run as blocked until the operator merges it on GitHub, where the base
+  branch's required checks and rules apply. When either branch moved, a
+  resume writes the description again with the new changes, or names the
+  conflict. Once it is merged, milestone.promoted closes each issue whose
+  change it promoted, each with a comment, unless its criteria aren't all
+  confirmed, and records the outcome, with the issues it left open or out,
+  in the milestone run's milestone.json.
+# Checked by run start from doctor's registry, before the run has a folder.
+prerequisites: [platform, tool.git, tool.gh, profiles]
+params:
+  # The milestone run whose release-candidate branch is promoted.
+  - name: run
+
+# No agent and no worktree claim: git only fetches and compares, and no
+# file of the worktree changes. The writes are milestone.promote's pull
+# request and milestone.promoted's closing of the promoted issues.
+steps:
+  - id: promote
+    builtin: milestone.promote
+    with:
+      run: "{{run}}"
+    capture: promotion
+
+  - id: close
+    builtin: milestone.promoted
+    with:
+      run: "{{run}}"

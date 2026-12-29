@@ -19,6 +19,7 @@ type livePR struct {
 	State             string `json:"state"`
 	HeadRefOid        string `json:"headRefOid"`
 	BaseRefName       string `json:"baseRefName"`
+	HeadRefName       string `json:"headRefName"`
 	IsCrossRepository bool   `json:"isCrossRepository"`
 	MergeCommit       *struct {
 		Oid string `json:"oid"`
@@ -29,7 +30,7 @@ type livePR struct {
 func (m *milestoneRun) viewPR(ctx context.Context, number int) (livePR, error) {
 	var pr livePR
 	out, err := m.gh.Read(ctx, "pr", "view", strconv.Itoa(number), "--repo", m.ledger.Repo,
-		"--json", "number,url,state,headRefOid,baseRefName,isCrossRepository,mergeCommit")
+		"--json", "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit")
 	if err != nil {
 		return pr, err
 	}
@@ -51,6 +52,12 @@ func (m *milestoneRun) merged(it *Item, pr livePR) {
 		it.Merge.Commit = pr.MergeCommit.Oid
 	}
 	it.State = StateMerged
+}
+
+// mergedElsewhere is why the item isn't delivered when pr, its pull request,
+// was retargeted and merged into a branch other than the run's target.
+func (m *milestoneRun) mergedElsewhere(it *Item, pr livePR) string {
+	return fmt.Sprintf("pull request #%d of #%d was merged into %s, not %s, so its change is not in the milestone", pr.Number, it.Issue, pr.BaseRefName, m.target())
 }
 
 // ApproveMergeCommand is the command of Approve and merge for pull request
@@ -108,6 +115,11 @@ func (m *milestoneRun) merge(ctx context.Context) (steps.Result, error) {
 	}
 	switch strings.ToUpper(pr.State) {
 	case "MERGED":
+		if pr.BaseRefName != m.target() {
+			it.State, it.Reason = StateSetAside, m.mergedElsewhere(it, pr)
+			it.Next = "bring its change to " + m.target() + " with a new pull request"
+			return m.leftUnmerged(it)
+		}
 		return m.recordMerged(it, pr)
 	case "CLOSED":
 		it.State = StateSetAside
@@ -124,8 +136,8 @@ func (m *milestoneRun) merge(ctx context.Context) (steps.Result, error) {
 	case pr.HeadRefOid != it.Head:
 		return ready("pull request #%d of #%d is at %s, not at %s, the head its readiness approved: a head that moved since readiness is not merged",
 			pr.Number, it.Issue, short(pr.HeadRefOid), short(it.Head))
-	case pr.BaseRefName != m.settings.GitHub.BaseBranch:
-		return ready("pull request #%d of #%d targets %s, not %s", pr.Number, it.Issue, pr.BaseRefName, m.settings.GitHub.BaseBranch)
+	case pr.BaseRefName != m.target():
+		return ready("pull request #%d of #%d targets %s, not %s", pr.Number, it.Issue, pr.BaseRefName, m.target())
 	case pr.IsCrossRepository:
 		return ready("pull request #%d of #%d comes from another repository", pr.Number, it.Issue)
 	}
@@ -180,6 +192,11 @@ func (m *milestoneRun) merge(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	if strings.EqualFold(after.State, "merged") {
+		if after.BaseRefName != m.target() {
+			it.State, it.Reason = StateSetAside, m.mergedElsewhere(it, after)
+			it.Next = "bring its change to " + m.target() + " with a new pull request"
+			return m.leftUnmerged(it)
+		}
 		return m.recordMerged(it, after)
 	}
 	why := "GitHub did not merge it"
@@ -205,7 +222,7 @@ func (m *milestoneRun) leftUnmerged(it *Item) (steps.Result, error) {
 // (ADR-020). The head is fetched from the pull request when the worktree
 // doesn't have it.
 func (m *milestoneRun) changedFiles(ctx context.Context, number int, head string) ([]string, error) {
-	base := m.settings.GitHub.BaseBranch
+	base := m.target()
 	tracking := "refs/remotes/origin/" + base
 	fetch := []string{"fetch", "--quiet", "--no-tags", "origin", "+refs/heads/" + base + ":" + tracking}
 	if _, err := m.git.Run(ctx, "cat-file", "-e", head+"^{commit}"); err != nil {

@@ -1571,7 +1571,8 @@ func TestTerminalParkActions(t *testing.T) {
 }
 
 // J5.5: rerun starts a new run of the same workflow, parameters, project and
-// worktree, which names the old run as its parent.
+// worktree, which names the old run as its parent, and delivers to the same
+// branch: a milestone issue's to its release-candidate branch (J3b.9).
 func TestRerun(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -1579,6 +1580,9 @@ func TestRerun(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := f.create(t, gateFlow("ran"), nil)
+	if err := WriteTarget(dir, "RC/stage-6", "m-1"); err != nil {
+		t.Fatal(err)
+	}
 	first, err := Launch(dir, LaunchOptions{Wait: true})
 	wantStatus(t, first, err, Completed)
 
@@ -1589,6 +1593,9 @@ func TestRerun(t *testing.T) {
 	}
 	if again.Workflow != first.Workflow || again.Project != first.Project || again.Worktree != first.Worktree || again.Params["out"] != f.out || len(again.Params) != 2 {
 		t.Errorf("rerun = %+v, want the old run's workflow, project, worktree and params", again.Run)
+	}
+	if target, err := ReadTarget(again.Dir); err != nil || target == nil || *target != (Target{Branch: "RC/stage-6", By: "m-1"}) {
+		t.Errorf("the rerun's target = %+v, %v; want the old run's, RC/stage-6 of m-1", target, err)
 	}
 	wantOut(t, f, "ran\nran\n")
 	if old, err := Status(dir); err != nil || old.Status != Completed {

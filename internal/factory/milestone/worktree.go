@@ -65,7 +65,7 @@ func (m *milestoneRun) leave(ctx context.Context, it *Item, dir string) (steps.R
 			}
 		}
 	}
-	base := m.settings.GitHub.BaseBranch
+	base := m.target()
 	tracking := "refs/remotes/origin/" + base
 	if _, err := m.git.Run(ctx, "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/"+base+":"+tracking); err != nil {
 		return fail("origin/"+base+" can't be fetched", err)
