@@ -151,7 +151,7 @@ ProdCaptain is not an MVP. The first release is the production release: it inclu
 - Installation help for the first-time operator. `prodcaptain install-cli [claude|codex]` installs the pinned, verified builds of Claude Code and Codex. ProdCaptain never installs `gh`, git, Lima, Xcode or the Android SDK: `doctor` links to `gh`'s official install instructions, offers `xcode-select --install` for git and `brew install lima` for a project that configures a runtime, and links to the official instructions for Xcode and the Android emulator for a project that registers mobile checks. The user guide covers them all (D3, [ADR-015](adr/ADR-015-install-cli.md), [ADR-024](adr/ADR-024-project-runtime-for-checks.md), [ADR-025](adr/ADR-025-mobile-test-devices.md)).
 - Migration from Old Factory. `prodcaptain profile import` converts a Old Factory profile. Old Factory runs are finished in Old Factory, and ProdCaptain never reads their run folders (D7).
 
-The work is done in this order, and nothing ships in between (§9): engine; core and delivery; VS Code extension; design and backlog; project setup; Milestone Runner and doc triage; release qualification. Stage 8, v1.01, then adds the optional project runtime and test devices (#258, #259).
+The work is done in this order, and nothing ships in between (§9): engine; core and delivery; VS Code extension; design and backlog; project setup; Milestone Runner and doc triage; release qualification. Stage 8 then adds the optional project runtime and test devices (#258, #259), and stage 9 a milestone round that settles every document approval before the first issue (#288) and a delivery that shows what it didn't prove (#289). Both ship in v1.0.1.
 
 ### Later
 

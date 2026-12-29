@@ -1280,10 +1280,10 @@ The increments are the brief's build stages:
 | 5 | project setup |
 | 6 | Milestone Runner and doc triage |
 | 7 | release qualification |
-| 8 | v1.01: project runtime and test devices |
-| 9 | v1.02: the milestone round settles every approval, and a delivery shows what it didn't prove |
+| 8 | v1.0.1: project runtime and test devices |
+| 9 | v1.0.1: the milestone round settles every approval, and a delivery shows what it didn't prove |
 
-Nothing ships between stages 1 to 7, so their rows ship in release 1.0; stage 8's rows ship in v1.01, and stage 9's in v1.02. The owner of every requirement is the operator.
+Nothing ships between stages 1 to 7, so their rows ship in release 1.0; the rows of stages 8 and 9 ship in v1.0.1. The owner of every requirement is the operator.
 
 | Requirement | Increment | Threshold | Met by | Verification |
 | --- | --- | --- | --- | --- |
