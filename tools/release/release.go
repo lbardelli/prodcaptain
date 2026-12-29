@@ -615,10 +615,15 @@ func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit str
 	if err != nil {
 		return err
 	}
-	hits, err := secretscan.Tree(ctx, t.Dir, tree)
+	// The tag's own allow list: its commit was reviewed and merged.
+	found, err := secretscan.Tree(ctx, t.Dir, tree, tree)
 	if err != nil {
 		return refuse("run build again; a scan that fails is never a pass", "the secret scan failed: %v", err)
 	}
+	for _, h := range found.Accepted {
+		t.say("secret scan: accepted in %s: %s", secretscan.AllowFile, h)
+	}
+	hits := found.Hits
 	if len(hits) > 0 {
 		var where []string
 		for _, h := range hits {

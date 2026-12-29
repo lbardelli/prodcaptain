@@ -90,3 +90,59 @@ func TestSecretScanHidesGitMessages(t *testing.T) {
 		}
 	}
 }
+
+// secret-scan allow accepts a hit for the scans after its commit, says what to
+// commit, and prints no value. An agent step can't run it, and what is no hit
+// is refused; neither writes the list.
+func TestSecretScanAllow(t *testing.T) {
+	t.Parallel()
+	planted := "hunter2" + "hunter2"
+	root := gitRepo(t, map[string]string{"dev.yaml": "password: " + planted + "\n"})
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("commit", "-q", "-m", "first")
+	vars := map[string]string{"HOME": t.TempDir()}
+	scan := func(vars map[string]string, args ...string) (int, string, string) {
+		code, stdout, stderr := invoke(t, "darwin", "arm64", vars, root, append([]string{"secret-scan"}, args...)...)
+		if strings.Contains(stdout+stderr, planted) {
+			t.Errorf("%v prints the value: %q, %q", args, stdout, stderr)
+		}
+		return code, stdout, stderr
+	}
+
+	if code, _, stderr := scan(vars); code != 1 || !strings.Contains(stderr, "secret-scan allow <path>:<line>") {
+		t.Errorf("the hit: exit %d, %q; want exit 1, saying how to accept it", code, stderr)
+	}
+	agent := map[string]string{"HOME": vars["HOME"], "PRODCAPTAIN_EXECUTABLE": "/bin/prodcaptain"}
+	if code, _, stderr := scan(agent, "allow", "dev.yaml:1"); code != 2 || !strings.Contains(stderr, KindSecretAllowRefused) {
+		t.Errorf("an agent: exit %d, %q; want exit 2 and %s", code, stderr, KindSecretAllowRefused)
+	}
+	if code, _, stderr := scan(vars, "allow", "dev.yaml:2"); code != 2 || !strings.Contains(stderr, KindSecretAllowRefused) {
+		t.Errorf("no hit: exit %d, %q; want exit 2 and %s", code, stderr, KindSecretAllowRefused)
+	}
+	if _, stdout, _ := scan(vars); stdout != "dev.yaml:1\n" {
+		t.Errorf("after the refusals: %q; want the hit alone", stdout)
+	}
+
+	code, stdout, _ := scan(vars, "allow", "dev.yaml:1", "--json")
+	if d := decode(t, stdout); code != 0 || d.Error != nil || !strings.Contains(stdout, `"added":true`) || !strings.Contains(stdout, "git add -f .secret-scan-allow") {
+		t.Errorf("allow: exit %d, %q; want it added, with the commit to make", code, stdout)
+	}
+	if code, _, stderr := scan(vars); code != 1 || !strings.Contains(stderr, "not committed") {
+		t.Errorf("uncommitted: exit %d, %q; want exit 1, saying the list has no effect yet", code, stderr)
+	}
+	git("add", "-f", ".secret-scan-allow")
+	git("commit", "-q", "-m", "accept")
+	if code, stdout, stderr := scan(vars); code != 0 || stdout != "" || !strings.Contains(stderr, "accepted in .secret-scan-allow: dev.yaml:1") {
+		t.Errorf("committed: exit %d, %q, %q; want exit 0, and the accepted line on stderr", code, stdout, stderr)
+	}
+	if _, stdout, _ := scan(vars, "--json"); !strings.Contains(stdout, `"accepted":[{"path":"dev.yaml","line":1}]`) {
+		t.Errorf("committed, --json: %q; want the accepted line", stdout)
+	}
+}

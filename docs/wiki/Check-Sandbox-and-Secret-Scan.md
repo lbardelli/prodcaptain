@@ -51,7 +51,20 @@ It looks for passwords, tokens and keys written as values, private keys, AWS, Gi
 2. Remove it from the file. Use an environment variable or a secret store.
 3. Scan again, then resume the run.
 
-If it isn't a secret, change the text so that it no longer looks like one, for example with a placeholder such as `<token>`. Outside setup's security step there is no list of exceptions.
+## If it isn't a secret
+
+Change the text so that it no longer looks like one, for example with a placeholder such as `<token>`. If it must stay as it is, accept that line, then commit the list:
+
+```sh
+prodcaptain secret-scan allow scripts/dev.sh:26
+git add -f .secret-scan-allow
+git commit -m "Accept a false positive of the secret scan"
+```
+
+- The entry holds only while the line is unchanged.
+- **A run uses the list from the base branch**, so merge the entry there first. An agent can't accept its own finding.
+- A tracked `.env` file can't be accepted.
+- `secret_in_base` means that everything found was already on the base branch. Fix it or accept it there, then start a new run.
 
 ## Next
 

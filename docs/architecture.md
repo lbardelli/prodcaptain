@@ -253,7 +253,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 - in a milestone run's round (J3b.8), `deliver.*`, for its one pull request, `milestone.round_merge`, which merges it only after the operator's approval at the gate, and `milestone.round`, which only puts the clean worktree at `origin/<base>`;
 - `contract.merge`, only after the operator's approval at the gate (J3b.7).
 
-**Secret scan.** `deliver.commit` always requires the `secret-scan` check through `checks.require`, with no condition (D13). In `save-contracts` it is the only check run and required (#198): that commit holds only the documents the setup run recorded, and a new project's checks can't pass before its code exists. No other workflow can leave out a required check.
+**Secret scan.** `deliver.commit` always requires the `secret-scan` check through `checks.require`, with no condition (D13). In `save-contracts` it is the only check run and required (#198): that commit holds only the documents the setup run recorded, and a new project's checks can't pass before its code exists. No other workflow can leave out a required check. The operator accepts a false positive in `.secret-scan-allow`, committed at the repository's root, one entry per line of a file, by its SHA-256 and path (#316). A run takes that list from the commit its branch started from on the base branch, so an agent can't accept its own hit. Hits that were all in that commit already end the run with `secret_in_base`, with no check repair.
 
 **Check sandbox** ([ADR-014](adr/ADR-014-sandboxed-certification-checks.md)):
 
