@@ -798,6 +798,11 @@ class Shim implements Api {
     if (id === 'delete') {
       this.panel.runDeleted(runId);
     }
+    if (id === 'criteria') {
+      // The outcome is kept outside the run folder, which the watch follows:
+      // the Run screen reads it again (J3.10, issue 289).
+      void this.refreshPanel();
+    }
     const screen = startedScreen(env);
     if ((id === 'run' || id === 'rerun') && env.run_id && screen !== 'run') {
       this.panel.show({ screen, runId: env.run_id });

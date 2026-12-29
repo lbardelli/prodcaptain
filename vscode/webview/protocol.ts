@@ -5,10 +5,10 @@
 // the config view gave, or a profile set of such a key for the project it
 // names.
 import type { Connection, PanelMessage } from '../src/panel';
-import type { BulkAction, HostCommand, Route, StartRoute } from '../src/router';
+import type { BulkAction, HostCommand, Route, RunForm, StartRoute } from '../src/router';
 import type { Envelope } from '../src/runner';
 
-export type { BulkAction, Connection, Envelope, HostCommand, PanelMessage, Route, StartRoute };
+export type { BulkAction, Connection, Envelope, HostCommand, PanelMessage, Route, RunForm, StartRoute };
 
 /** What the webview posts to the shim, which checks it against its router. */
 export type WebviewMessage =
@@ -307,6 +307,8 @@ export interface RunRow {
   /** The label of the button that opens the run. */
   open: string;
   actions: Action[];
+  /** A completed run with criteria not confirmed: listed under Waiting for you, with Record outcomes (J5.7, issue 289). */
+  waiting?: boolean;
 }
 
 /** One item of the Ready to start list. */

@@ -69,6 +69,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'rerun', parts: [lit('rerun'), word('run')] },
   { id: 'abandon', parts: [lit('abandon'), word('run')] },
   { id: 'delete', parts: [lit('delete'), word('run')] },
+  // The outcome of a criterion a completed run couldn't confirm, with the operator's note (J3.10, issue 289).
+  { id: 'criteria', parts: [lit('criteria'), word('run'), word('n'), word('outcome', ['confirmed', 'not-met']), { kind: 'options', names: ['note'] }] },
   // The contracts gate, bound to the manifest sha256 it shows, and a question's answer (SA, Human input).
   { id: 'approve', parts: [lit('approve'), word('run'), { kind: 'value', flag: '--sha256', name: 'sha256' }] },
   { id: 'answer', parts: [lit('answer'), word('run'), { kind: 'payload', name: 'answer' }] },

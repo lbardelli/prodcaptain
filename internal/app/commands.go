@@ -40,6 +40,7 @@ var commands = map[string][]string{
 	"rerun":       nil,
 	"abandon":     nil,
 	"delete":      nil,
+	"criteria":    nil,
 	"approve":     nil,
 	"answer":      nil,
 	"step":        {"complete"},

@@ -19,6 +19,7 @@ import (
 	"prodcaptain"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/ghx"
@@ -1840,6 +1841,41 @@ func TestPRBodyQuotesMarkers(t *testing.T) {
 	f.ok(t, PRName, in, "reused")
 	if n := f.count(t, "pr edit"); n != 1 {
 		t.Errorf("gh pr edit ran %d times; want once, not again for the body it wrote", n)
+	}
+}
+
+// J3.7 and J3.10 (#289): a handoff with criteria not confirmed names the
+// issue as Part of, and deliver.pr records them in the issue's record under
+// the ProdCaptain home, with the run and the pull request; the same pull
+// request delivered again with none removes it, as its body closes the issue.
+func TestPRRecordsCriteriaNotConfirmed(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(f.runDir)))
+	f.ok(t, BranchName, f.branchInput(), "created")
+	handoffWith := func(list string) string {
+		return `{"status": "done", "reason": null, "summary": "Added a thing.", "addressed_ids": [], "db_changes": [], "operator_actions": [],
+  "assumptions": [], "follow_ups": [], "guide_disposition": {"status": "not_needed", "detail": "none"}, "production_evidence": [], "release_checks_due": [],
+  "unfixed_problems": [], "criteria_not_confirmed": ` + list + `}`
+	}
+	writeFile(t, filepath.Join(f.runDir, handoff.File), handoffWith(`["The app launches on a real Mac"]`))
+	in := f.input("pr", "issue", "7", "title", "Add a thing!")
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedWith(3, "OPEN", "main", false, "Notes.")})
+	f.ok(t, PRName, in, "reused")
+	calls := f.gh.Calls(t)
+	if body := calls[len(calls)-1].Stdin; !strings.Contains(body, "Part of #7\n") || strings.Contains(body, "Closes #7") {
+		t.Errorf("body %q; want Part of #7 and no closing keyword", body)
+	}
+	r, ok, err := criteria.Read(home, "demo", 7)
+	if err != nil || !ok || r.PR != 3 || r.Run != "run-1" || r.Repo != "o/r" || len(r.Open()) != 1 || r.Open()[0].Criterion != "The app launches on a real Mac" {
+		t.Fatalf("the record = %+v (%v, %v); want criterion 1 open, of pull request #3 and run-1 in o/r", r, ok, err)
+	}
+
+	writeFile(t, filepath.Join(f.runDir, handoff.File), handoffWith(`[]`))
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedWith(3, "OPEN", "main", false, "Notes.")})
+	f.ok(t, PRName, in, "reused")
+	if _, ok, err := criteria.Read(home, "demo", 7); err != nil || ok {
+		t.Errorf("the record after a delivery with none: %v, %v; want it removed", ok, err)
 	}
 }
 

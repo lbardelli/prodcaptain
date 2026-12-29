@@ -140,6 +140,15 @@ describe('command table', () => {
     assert.throws(() => match(['profile', 'add-check', '--command=x']), Refusal, 'an ID that reads as a flag');
   });
 
+  // Issue 289 (J3.10): the outcome of a criterion not confirmed, its note one
+  // element whatever it holds; only confirmed or not-met.
+  it('sends the outcome of a criterion with its note as one option, and refuses any other outcome', () => {
+    assert.deepEqual(toArgv(match(['criteria', 'r1', '2', 'not-met'], { note: '--fails on macOS 26' })), ['criteria', 'r1', '2', 'not-met', '--note=--fails on macOS 26', '--json']);
+    assert.deepEqual(toArgv(match(['criteria', 'r1', '1', 'confirmed'])), ['criteria', 'r1', '1', 'confirmed', '--json']);
+    assert.throws(() => match(['criteria', 'r1', '1', 'done']), Refusal, 'an outcome other than confirmed or not-met');
+    assert.throws(() => match(['criteria', 'r1', '1', 'confirmed'], { reason: 'x' }), Refusal, 'an option other than note');
+  });
+
   it("sends a resume's changes as --<name>=<value>, each one element", () => {
     assert.deepEqual(toArgv(match(['resume', 'r1'], { role: 'reviewer', model: '--json' })), ['resume', 'r1', '--role=reviewer', '--model=--json', '--json']);
   });

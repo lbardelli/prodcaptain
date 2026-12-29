@@ -17,6 +17,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/ghx/ghtest"
@@ -1511,6 +1512,51 @@ func TestNeverTwice(t *testing.T) {
 	if got := waitReasons(f.ledger(t)); len(got) == 0 || !strings.HasPrefix(got[0], "#1: pull request #40 from an earlier run is still open") {
 		t.Errorf("waiting = %q, want #1 waiting on pull request #40", got)
 	}
+}
+
+// TestNeverTwiceWithCriteriaNotConfirmed (J3b.1, J3.10, #289): an issue
+// whose merged pull request left criteria not confirmed waits for their
+// outcomes, with them as the reason; one whose pull request was closed
+// without a merge, or whose criteria all have an outcome, a criterion not
+// met among them, is delivered again. The round takes the same issues.
+func TestNeverTwiceWithCriteriaNotConfirmed(t *testing.T) {
+	f := newFixture(t, "", nil)
+	for _, c := range []struct{ issue, pr int }{{1, 50}, {2, 51}, {3, 52}} {
+		if _, err := criteria.Save(f.home, "demo", "o/r", c.issue, c.pr, "child-old", []string{"The app launches on a real Mac"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := criteria.SetOutcome(f.home, "demo", 3, "child-old", 1, criteria.NotMet, "fails on macOS 26"); err != nil {
+		t.Fatal(err)
+	}
+	f.gh.On(t, "api --include repos/o/r/pulls/50", ok(`{"number": 50, "merged": true}`))
+	f.gh.On(t, "api --include repos/o/r/pulls/51", ok(`{"number": 51, "merged": false}`))
+	f.milestone(t, page(openIssue(1, ""), openIssue(2, ""), openIssue(3, "")))
+	work, err := f.earlier(t)
+	if err != nil || len(work.unconfirmed) != 1 || work.unconfirmed[1].PR != 50 {
+		t.Fatalf("earlier work = %+v, %v; want only #1's merged pull request #50", work.unconfirmed, err)
+	}
+	res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
+	if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["issue"] != "2" {
+		t.Fatalf("next = %+v %v, %v; want #2", res.Outcome, res.Captures, err)
+	}
+	want := "#1: merged pull request #50 left criteria not confirmed (1. The app launches on a real Mac: not confirmed): record each outcome with `prodcaptain criteria child-old <n> confirmed|not-met`: once every criterion has an outcome, #1 is closed when all are confirmed, and a new run delivers it again when one is not met"
+	if got := waitReasons(f.ledger(t)); len(got) != 2 || !strings.HasPrefix(got[0], want) || got[1] != "#3: eligible, after #2" {
+		t.Errorf("waiting = %q, want #1 waiting for its criteria' outcomes, and #3 eligible", got)
+	}
+	if slices.Contains(f.ghCalls(t), "api --include repos/o/r/pulls/52") {
+		t.Error("the pull request of #3, whose criterion has its outcome, was read")
+	}
+}
+
+// earlier is what milestone.next reads of earlier runs' work.
+func (f *fixture) earlier(t *testing.T) (earlierWork, error) {
+	t.Helper()
+	m, err := f.runner.open(steps.Input{StepID: NextName, WorkingDir: f.worktree, ProjectRoot: f.worktree, RunDir: f.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m.earlierWork(context.Background())
 }
 
 // TestKeepAwake: milestone.awake keeps the Mac awake for the driver's own

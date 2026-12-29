@@ -151,6 +151,8 @@ type delivery struct {
 	git        gitx.Repo
 	gh         ghx.Client
 	repo, base string // the profile's github.repo and github.base_branch
+	home       string // the ProdCaptain home
+	project    string // the run's project
 	ledger     Ledger
 	listed     bool     // deliver.branch@2, deliver.commit@2 or deliver.pr@2: with.carry is a JSON array, and with.only is taken
 	putBack    []string // SaveBlock: the files the step before puts back, with nothing of them staged
@@ -239,7 +241,7 @@ func (d Deliverer) open(in steps.Input) (*delivery, error) {
 	}
 	env = append(slices.Clone(env), "LC_ALL=C") // git's messages are read
 	return &delivery{
-		Deliverer: d, in: in, repo: repo, base: base, ledger: ledger,
+		Deliverer: d, in: in, repo: repo, base: base, ledger: ledger, home: home, project: run.Project,
 		git: gitx.Repo{Dir: in.ProjectRoot, Env: env, Pacer: d.Pacer, NoHooks: true},
 		gh:  ghx.Client{Dir: in.ProjectRoot, Env: env, Pacer: d.Pacer},
 	}, nil

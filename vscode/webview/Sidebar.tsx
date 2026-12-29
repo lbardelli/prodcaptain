@@ -270,7 +270,7 @@ export function Sidebar({ api }: { api: VsCodeApi }) {
  */
 function Inline({ row, act, open, navigate }: { row: RunRow; act: (argv: string[], params?: Record<string, string>) => void; open: () => void; navigate: (r: Route) => void }) {
   const main = row.next_step.main;
-  if (row.display_status === 'waiting' && main) {
+  if ((row.display_status === 'waiting' || row.waiting) && main) {
     const action = row.actions.find((a) => a.id === main.id);
     return (
       <button
@@ -278,9 +278,10 @@ function Inline({ row, act, open, navigate }: { row: RunRow; act: (argv: string[
         data-action={main.id}
         onClick={(e) => {
           e.stopPropagation();
-          // Add a check opens the run's screen on its form (J1.4, issue 198).
-          if (main.id === 'add_check') {
-            navigate({ screen: 'run', runId: row.run_id, form: 'add_check' });
+          // Add a check opens the run's screen on its form (J1.4, issue 198),
+          // and Record outcomes on its criteria not confirmed (J5.7, issue 289).
+          if (main.id === 'add_check' || main.id === 'record_outcomes') {
+            navigate({ screen: 'run', runId: row.run_id, form: main.id });
             return;
           }
           if (contractsMain(main, act, navigate)) {

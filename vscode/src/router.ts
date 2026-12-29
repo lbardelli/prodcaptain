@@ -23,7 +23,8 @@ export type Screen = (typeof SCREENS)[number];
  * run may name the workflow it opens on, and the values its form is
  * prefilled with, as a run's hand-off gives them (J1b.8). A run's screen
  * may open on its Add a check form, as the sidebar's Add a check does
- * (J1.4, issue 198).
+ * (J1.4, issue 198), or on its Output tab's criteria not confirmed, as
+ * Record outcomes does (J5.7, issue 289).
  */
 export interface Route {
   screen: Screen;
@@ -31,8 +32,12 @@ export interface Route {
   for?: string;
   workflow?: string;
   values?: Record<string, string>;
-  form?: 'add_check';
+  form?: RunForm;
 }
+
+/** What a run's screen may open on. */
+export type RunForm = 'add_check' | 'record_outcomes';
+export const RUN_FORMS: readonly RunForm[] = ['add_check', 'record_outcomes'];
 
 /**
  * The shim's own commands a screen may ask for: they are not CLI commands.
@@ -153,8 +158,8 @@ export function parseRoute(v: unknown): Route {
   if (v.for !== undefined && (screen !== 'contracts' || v.runId !== undefined)) {
     throw new Refusal('only the Contracts screen, without a run, is for a run waiting for its documents');
   }
-  if (v.form !== undefined && (screen !== 'run' || v.form !== 'add_check')) {
-    throw new Refusal("only a run's screen opens on a form, and that form is add_check");
+  if (v.form !== undefined && (screen !== 'run' || !RUN_FORMS.includes(v.form as RunForm))) {
+    throw new Refusal(`only a run's screen opens on a form, one of ${RUN_FORMS.join(', ')}`);
   }
   if (screen === 'start') {
     if (v.workflow === undefined) {
@@ -178,7 +183,8 @@ export function parseRoute(v: unknown): Route {
     return { screen };
   }
   // A run's screen reads `status <run> --graph`, so its run must fit the table.
-  return v.form === undefined ? { screen, runId: runIdOf(v.runId) } : { screen, runId: runIdOf(v.runId), form: v.form };
+  // A form is one of RUN_FORMS, as checked above.
+  return v.form === undefined ? { screen, runId: runIdOf(v.runId) } : { screen, runId: runIdOf(v.runId), form: v.form as RunForm };
 }
 
 /**

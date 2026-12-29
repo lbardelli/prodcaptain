@@ -518,6 +518,7 @@ OldFactory's ported logic, split by concern:
 - `acceptance`: the release's acceptance, behind `prodcaptain acceptance run` and `verify` (#81);
 - `selection`: roles, billing and independence;
 - `fetch`: `fetch.issue` and `fetch.pr`, which read a run's issue or pull request from GitHub into the run folder;
+- `criteria`: the record of an issue's criteria not confirmed and their outcomes (J3.10), which `deliver.pr`, `review.readiness`, `milestone.next`, `milestone.round` and `prodcaptain criteria` share;
 - `form`: `form.ask`, which parks the run until `prodcaptain answer`;
 - `guard`: `guard.no_git_moves` and `guard.scope` around an edit step;
 - `handoff`: where an agent writes its handoff, and `handoff.validate`;
@@ -917,7 +918,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | `~/.prodcaptain/projects/<id>.json` | Profiles (format version 1) | CLI, `profile.*` built-ins | Never committed |
 | `~/.prodcaptain/runs/<project>/<run-id>/` | One run (below) | driver or attach, under the run lock; CLI for approvals and answers | Kept until the operator deletes them |
 | `~/.prodcaptain/approvals/<project>/<manifest-sha>.contracts.json` | Contract approvals reused across runs | `approve` | Bound to the sha256s and `git_sha` |
-| `~/.prodcaptain/criteria/<project>/<issue>.json` | The acceptance criteria a delivery couldn't confirm, with their run, pull request and outcomes (J3.10) | `deliver.pr`, `prodcaptain criteria` | Atomic, under `flock`; kept when the run is deleted |
+| `~/.prodcaptain/criteria/<project>/<issue>.json` | The acceptance criteria a delivery couldn't confirm, with their run, pull request and outcomes (J3.10) | `deliver.pr`, `review.readiness` (again, from the same handoff), `prodcaptain criteria` | Atomic, under `flock`; kept when the run is deleted |
 | `~/.prodcaptain/state/quota.json` | Per account: exhausted until | drivers | `flock`, shared across runs |
 | `~/.prodcaptain/state/cli-releases.json` | The newest published version of each pinned CLI, and when it was checked (SEC-2) | `doctor`, Home and run start | `flock`; at most one check a day |
 | `~/.prodcaptain/state/dismissed.json` | The key of the newer-release warning the operator dismissed on Home (SEC-2) | `dismiss` | Written atomically; one key, the latest |
@@ -1007,7 +1008,7 @@ prodcaptain/
 │   ├── accounts/           account registry, sign-in status, quota.json, rotation, path guard
 │   ├── install/            install-cli
 │   ├── steps/              built-in registry types only; versioned names
-│   ├── factory/            each of these registers its own built-ins: checks/ claim/ contract/ deliver/ design/ fetch/ form/ guard/ handoff/ inception/ intake/ milestone/ onboarding/ prompt/ publish/ review/; these register none: acceptance/ sandbox/ secretscan/ selection/ testaudit/
+│   ├── factory/            each of these registers its own built-ins: checks/ claim/ contract/ deliver/ design/ fetch/ form/ guard/ handoff/ inception/ intake/ milestone/ onboarding/ prompt/ publish/ review/; these register none: acceptance/ criteria/ sandbox/ secretscan/ selection/ testaudit/
 │   ├── lima/               a project's runtime (ADR-024): its Lima VM, the worktree's copy in the guest, guest commands, the probe, runtime.json and its cleanup
 │   ├── profile/            profiles, user settings, merge and pins, format version and import
 │   ├── schema/             JSON Schema subset validator + per-schema rules

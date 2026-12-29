@@ -11,7 +11,9 @@ import (
 	"prodcaptain"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
-	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/factory/criteria"
+	"prodcaptain/internal/factory/fetch"
+	"prodcaptain/internal/runs"
 )
 
 // J3.5 and J3.10 (#289): `prodcaptain status <run>` prints each check of the
@@ -20,7 +22,8 @@ import (
 // check_tree, checks[].skipped and criteria.
 func TestStatusShowsSkippedTestsAndCriteria(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	home := t.TempDir()
+	dir := filepath.Join(runs.RunsDir(home), "demo", "r1")
 	snapshot := filepath.Join(dir, stateio.SnapshotDir, "schemas")
 	if err := os.MkdirAll(snapshot, 0o700); err != nil {
 		t.Fatal(err)
@@ -40,8 +43,13 @@ func TestStatusShowsSkippedTestsAndCriteria(t *testing.T) {
 	files[filepath.Join(stateio.SnapshotDir, "schemas", "check-result.json")] = string(data)
 	files[filepath.Join(checks.CertDir, tree, "go-test.json")] = string(result)
 	files[filepath.Join(checks.CertDir, tree, "go-test.skipped.json")] = `{"known": true, "tests": ["TestDevicesLive (prodcaptain/internal/device)"]}`
-	files[review.CriteriaFile] = `{"issue": 7, "pr": 12, "criteria": [{"n": 1, "criterion": "The app launches on a real Mac", "outcome": null, "note": ""}]}`
+	files[runs.RunFile] = `{"run_id": "r1", "project": "demo"}`
+	files[fetch.IssueFile] = `{"number": 7, "title": "t", "body": "", "url": "https://github.com/o/r/issues/7"}`
 	writeFiles(t, dir, files)
+	// The criteria are kept under the home, outside the run folder.
+	if _, err := criteria.Save(home, "demo", "o/r", 7, 12, "r1", []string{"The app launches on a real Mac"}); err != nil {
+		t.Fatal(err)
+	}
 
 	var out strings.Builder
 	view := runView{}
@@ -88,7 +96,7 @@ func TestStatusShowsSkippedTestsAndCriteria(t *testing.T) {
 	}
 
 	// Once its outcome is recorded, status shows it in place of not confirmed.
-	if _, err := review.RecordCriterion(dir, 1, review.CriterionNotMet, "fails on macOS 26"); err != nil {
+	if _, err := criteria.SetOutcome(home, "demo", 7, "r1", 1, criteria.NotMet, "fails on macOS 26"); err != nil {
 		t.Fatal(err)
 	}
 	out.Reset()
