@@ -118,7 +118,7 @@ func TestPromote(t *testing.T) {
 	msDir, c3 := f.endedMilestoneRun(t)
 	with := map[string]string{"run": "m-0"}
 	const view = "pr view 77 --repo o/r"
-	open := ghtest.Reply{Stdout: `{"number": 77, "url": "https://github.com/o/r/pull/77", "state": "OPEN", "baseRefName": "main"}`}
+	open := ghtest.Reply{Stdout: `{"number": 77, "url": "https://github.com/o/r/pull/77", "state": "OPEN", "headRefName": "RC/stage-6", "baseRefName": "main"}`}
 	f.gh.Once(t, "pr list --repo o/r --head "+rcStage6, ghtest.Reply{Stdout: "[]"})
 	f.gh.On(t, "pr create", ghtest.Reply{Stdout: "https://github.com/o/r/pull/77\n"})
 	res, err := f.call(t, context.Background(), PromoteName, with)
@@ -207,7 +207,8 @@ func TestPromote(t *testing.T) {
 	// pull request's head.
 	merged := f.originBranch(t, rcStage6)
 	gittest.Git(t, f.worktree, "push", "-q", "origin", merged+":refs/pull/77/head")
-	f.gh.On(t, view, ghtest.Reply{Stdout: fmt.Sprintf(`{"number": 77, "url": "https://github.com/o/r/pull/77", "state": "MERGED", "baseRefName": "main", "headRefOid": %q, "mergeCommit": {"oid": "dddd"}}`, merged)})
+	mergedAt := f.mergeToMain(t, merged)
+	f.gh.On(t, view, ghtest.Reply{Stdout: fmt.Sprintf(`{"number": 77, "url": "https://github.com/o/r/pull/77", "state": "MERGED", "headRefName": "RC/stage-6", "baseRefName": "main", "headRefOid": %q, "mergeCommit": {"oid": %q}}`, merged, mergedAt)})
 	if res, err := f.callIn(t, m2, PromoteName, with); err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["merged"] != "true" {
 		t.Fatalf("promote after the merge = %+v %v, %v; want merged", res.Outcome, res.Captures, err)
 	}
@@ -240,8 +241,8 @@ func TestPromote(t *testing.T) {
 	}
 	led, _ = ReadLedger(msDir)
 	p := led.Promotion
-	if p == nil || p.State != PromotionMerged || p.Commit != "dddd" || p.MergedHead != merged || !slices.Equal(p.Closed, []int{3, 8}) || len(p.Open) != 1 || len(p.Out) != 4 {
-		t.Fatalf("the milestone run's promotion = %+v, want merged at dddd from %s, with #3 and #8 closed, #5 open and four left out", p, merged)
+	if p == nil || p.State != PromotionMerged || p.Commit != mergedAt || p.MergedHead != merged || !slices.Equal(p.Closed, []int{3, 8}) || len(p.Open) != 1 || len(p.Out) != 4 {
+		t.Fatalf("the milestone run's promotion = %+v, want merged at %s from %s, with #3 and #8 closed, #5 open and four left out", p, mergedAt, merged)
 	}
 	why := map[int]string{}
 	for _, w := range p.Out {
@@ -259,5 +260,178 @@ func TestPromote(t *testing.T) {
 	}
 	if why := Promotable(info, led); !strings.Contains(why, "promoted to main already") {
 		t.Errorf("Promotable = %q, want refused once promoted", why)
+	}
+}
+
+// onMain runs git commands on a detached checkout of origin's main, pushes
+// the result as main, and returns its commit. The worktree stays on main.
+func (f *fixture) onMain(t *testing.T, commands ...[]string) string {
+	t.Helper()
+	gittest.Git(t, f.worktree, "fetch", "-q", "origin", "main")
+	gittest.Git(t, f.worktree, "switch", "-q", "--detach", "FETCH_HEAD")
+	for _, c := range commands {
+		gittest.Git(t, f.worktree, c...)
+	}
+	at := strings.TrimSpace(gittest.Git(t, f.worktree, "rev-parse", "HEAD"))
+	gittest.Git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/heads/main")
+	gittest.Git(t, f.worktree, "switch", "-q", "main")
+	return at
+}
+
+// mergeToMain merges head into origin's main as GitHub does, keeping head's
+// side of a conflict, and is the merge commit.
+func (f *fixture) mergeToMain(t *testing.T, head string) string {
+	t.Helper()
+	return f.onMain(t, []string{"merge", "-q", "--no-ff", "-X", "theirs", "-m", "Merge pull request #77", head})
+}
+
+// promotionOpened is a fixture whose promote run opened pull request #77 for
+// the milestone run in msDir, and the head it showed.
+func promotionOpened(t *testing.T) (f *fixture, msDir, head string, with map[string]string) {
+	t.Helper()
+	f = newFixture(t, "", nil)
+	msDir, c3 := f.endedMilestoneRun(t)
+	with = map[string]string{"run": "m-0"}
+	f.gh.On(t, "pr list --repo o/r --head "+rcStage6, ghtest.Reply{Stdout: "[]"})
+	f.gh.On(t, "pr create", ghtest.Reply{Stdout: "https://github.com/o/r/pull/77\n"})
+	if res, err := f.call(t, context.Background(), PromoteName, with); err != nil || res.Outcome.Status != steps.StatusBlocked {
+		t.Fatalf("promote = %+v, %v; want parked", res.Outcome, err)
+	}
+	f.gh.On(t, "api --include --paginate repos/o/r/pulls?state=closed&base=RC%2Fstage-6", ok(fmt.Sprintf(
+		`[{"number": 40, "merged_at": "2026-12-29T10:00:00Z", "merge_commit_sha": %q, "head": {"ref": "feat/issue-3-cache", "repo": {"full_name": "o/r"}}}]`, c3)))
+	for _, n := range []string{"3", "5"} {
+		f.gh.On(t, "api --include repos/o/r/issues/"+n, ok(`{"state": "open"}`))
+	}
+	return f, msDir, f.originBranch(t, rcStage6), with
+}
+
+// shows makes gh show pull request #77, once, in state, from source into
+// base, at head, with its merge commit.
+func (f *fixture) shows(t *testing.T, state, source, base, head, commit string) {
+	t.Helper()
+	f.gh.Once(t, "pr view 77 --repo o/r", ghtest.Reply{Stdout: fmt.Sprintf(
+		`{"number": 77, "url": "https://github.com/o/r/pull/77", "state": %q, "headRefName": %q, "baseRefName": %q, "headRefOid": %q, "mergeCommit": {"oid": %q}}`, state, source, base, head, commit)})
+}
+
+// TestPromotionVerified (J3b.11): a merged pull request is the promotion only
+// when it merged the release-candidate branch into main, and main holds its
+// merge commit: otherwise nothing is recorded merged, and no issue closes.
+func TestPromotionVerified(t *testing.T) {
+	for _, c := range []struct {
+		name, state, source, base, why string
+		dropped                        bool
+	}{
+		{"retargeted while open", "OPEN", rcStage6, "other", "it targets other", false},
+		{"merged into another branch", "MERGED", rcStage6, "other", "it targets other", true},
+		{"merged from another branch", "MERGED", "feat/x", "main", "it comes from feat/x", true},
+		{"its commit is not on main", "MERGED", rcStage6, "main", "doesn't hold its merge commit", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, msDir, head, with := promotionOpened(t)
+			f.shows(t, c.state, c.source, c.base, head, head) // main doesn't hold the branch's head
+			res, err := f.call(t, context.Background(), PromoteName, with)
+			if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, c.why) {
+				t.Fatalf("promote = %+v, %v; want failed: %s", res.Outcome, err, c.why)
+			}
+			led, err := ReadLedger(msDir)
+			if err != nil || led.Promotion.State == PromotionMerged || (led.Promotion.PR == nil) != c.dropped {
+				t.Errorf("promotion = %+v, %v; want not merged, its pull request dropped: %v", led.Promotion, err, c.dropped)
+			}
+			if _, err := f.call(t, context.Background(), PromotedName, with); err == nil {
+				t.Error("milestone.promoted ran; want it refused")
+			}
+			if slices.ContainsFunc(f.ghCalls(t), func(call string) bool { return strings.HasPrefix(call, "issue close") }) {
+				t.Error("an issue was closed")
+			}
+			if c.dropped { // a resume opens another
+				if res, err := f.call(t, context.Background(), PromoteName, with); err != nil || res.Outcome.Status != steps.StatusBlocked {
+					t.Errorf("resume = %+v, %v; want a new pull request", res.Outcome, err)
+				}
+			}
+		})
+	}
+}
+
+// TestPromotionOfOtherRevisions (J3b.11, #324): a merge of the revisions the
+// run showed is recorded at once, whatever the merge method; when either
+// branch had moved, the run parks once, naming the commits, and the resume
+// after it records the promotion.
+func TestPromotionOfOtherRevisions(t *testing.T) {
+	for _, c := range []struct{ name, method, move string }{
+		{"merge", "merge", ""}, {"squash", "squash", ""}, {"rebase", "rebase", ""},
+		{"the branch moved", "merge", rcStage6}, {"main moved", "merge", "main"},
+		{"main moved, squash", "squash", "main"}, {"main moved, rebase", "rebase", "main"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, msDir, head, with := promotionOpened(t)
+			if c.move != "" {
+				f.pushTo(t, c.move, "late.txt", "late\n", "feat: a late change")
+				head = f.originBranch(t, rcStage6)
+			}
+			gittest.Git(t, f.worktree, "push", "-q", "origin", head+":refs/pull/77/head")
+			var commit string
+			switch c.method {
+			case "merge":
+				commit = f.mergeToMain(t, head)
+			case "squash":
+				commit = f.onMain(t, []string{"merge", "-q", "--squash", head}, []string{"commit", "-q", "-m", "squashed"})
+			case "rebase": // GitHub rewrites the commits, with itself as committer
+				commit = f.onMain(t, []string{"-c", "user.name=GitHub", "cherry-pick", "main.." + head})
+			}
+			if c.move != "" {
+				f.shows(t, "MERGED", rcStage6, "main", head, commit)
+				res, err := f.call(t, context.Background(), PromoteName, with)
+				if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, c.move+" gained ") || !strings.HasSuffix(res.Outcome.Reason, "feat: a late change") {
+					t.Fatalf("promote = %+v, %v; want parked, naming what %s gained", res.Outcome, err, c.move)
+				}
+				if led, _ := ReadLedger(msDir); led.Promotion.State != PromotionOpen || led.Promotion.Moved != commit {
+					t.Errorf("promotion = %+v; want it open until the operator checked it", led.Promotion)
+				}
+			}
+			f.shows(t, "MERGED", rcStage6, "main", head, commit)
+			if res, err := f.call(t, context.Background(), PromoteName, with); err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["merged"] != "true" {
+				t.Fatalf("promote = %+v, %v; want merged", res.Outcome, err)
+			}
+		})
+	}
+}
+
+// TestPromotionKeepsNotMetOpen (J3.10, J3b.11): a promoted issue closes only
+// when all its criteria are confirmed: one not met keeps it open, and the
+// ledger then tells that its pull request was promoted.
+func TestPromotionKeepsNotMetOpen(t *testing.T) {
+	for outcome, closed := range map[string]string{criteria.NotMet: "#3", criteria.Confirmed: "#3, #5"} {
+		t.Run(outcome, func(t *testing.T) {
+			f, _, head, with := promotionOpened(t)
+			promoted := func(pr int) bool {
+				t.Helper()
+				all, err := runs.List(f.home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return PromotedPR(all, "demo", rcStage6, 5, pr)
+			}
+			if _, err := criteria.SetOutcome(f.home, "demo", 5, "child-5", 1, outcome, ""); err != nil {
+				t.Fatal(err)
+			}
+			if promoted(41) {
+				t.Error("#5 is promoted before the merge")
+			}
+			gittest.Git(t, f.worktree, "push", "-q", "origin", head+":refs/pull/77/head")
+			f.shows(t, "MERGED", rcStage6, "main", head, f.mergeToMain(t, head))
+			if res, err := f.call(t, context.Background(), PromoteName, with); err != nil || res.Outcome.Status != steps.StatusOK {
+				t.Fatalf("promote = %+v, %v", res.Outcome, err)
+			}
+			res, err := f.call(t, context.Background(), PromotedName, with)
+			if err != nil || res.Captures["closed"] != closed {
+				t.Fatalf("promoted = %v, %v; want %s closed", res.Captures, err, closed)
+			}
+			if got, want := promoted(41), outcome == criteria.NotMet; got != want {
+				t.Errorf("PromotedPR(#5) = %v, want %v", got, want)
+			}
+			if promoted(50) {
+				t.Error("a later pull request of #5 counts as promoted")
+			}
+		})
 	}
 }

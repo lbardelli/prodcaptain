@@ -394,7 +394,7 @@ func (m *milestoneRun) newRound(ctx context.Context) (Round, error) {
 	if err := m.stageRC(ctx); err != nil {
 		return Round{}, err
 	}
-	inRC, err := m.mergedInto(ctx, m.target())
+	inRC, err := m.deliveredInto(ctx, m.target())
 	if err != nil {
 		return Round{}, err
 	}

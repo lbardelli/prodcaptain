@@ -1248,7 +1248,9 @@ function ReleaseCandidate({ rc, promotion }: { rc: NonNullable<MilestoneOutput['
       ? `Promoted to ${rc.base}`
       : promotion.state === 'closed'
         ? 'Promotion closed without a merge'
-        : 'Promotion waits for your merge on GitHub';
+        : promotion.moved
+          ? 'Merged at other revisions: check, then resume'
+          : 'Promotion waits for your merge on GitHub';
   return (
     <>
       <h3>Release-candidate branch</h3>

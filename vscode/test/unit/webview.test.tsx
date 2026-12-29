@@ -1891,6 +1891,12 @@ describe('webview', function () {
       click(m.container.querySelector('.next-actions [data-next="promote_rc"] button.promote-rc')!);
       assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'promote-milestone'], params: { run: view.run_id } }], 'it starts the promotion of this run');
 
+      // Merged at other revisions than the ones the run showed: it waits for the operator's check.
+      const moved = structuredClone(view);
+      moved.milestone!.promotion = { run: 'run-p1', pr: { number: 350, url: 'https://github.com/o/r/pull/350' }, state: 'open', moved: 'c'.repeat(40) };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: moved } });
+      assert.equal(text('.milestone-rc .pill'), 'Merged at other revisions: check, then resume');
+
       // Once merged: the issues it closed, left open and left out.
       const promoted = structuredClone(view);
       promoted.next_actions = [];

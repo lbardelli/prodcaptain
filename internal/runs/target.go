@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"prodcaptain/internal/engine/stateio"
@@ -25,6 +24,34 @@ type Target struct {
 	By     string `json:"by"`
 }
 
+// recordTarget writes target, unless it is nil, into the folder of the run
+// being built in dir.
+func recordTarget(dir string, target *Target) error {
+	if target == nil {
+		return nil
+	}
+	return WriteTarget(dir, target.Branch, target.By)
+}
+
+// ReadTarget reads the TargetFile of the run in runDir; nil when it has none.
+func ReadTarget(runDir string) (*Target, error) {
+	data, err := os.ReadFile(filepath.Join(runDir, TargetFile)) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var t Target
+	if err := json.Unmarshal(data, &t); err != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Join(runDir, TargetFile), err)
+	}
+	if strings.TrimSpace(t.Branch) == "" {
+		return nil, fmt.Errorf("%s names no branch", filepath.Join(runDir, TargetFile))
+	}
+	return &t, nil
+}
+
 // WriteTarget records branch as the run in runDir's target, chosen by the
 // milestone run by.
 func WriteTarget(runDir, branch, by string) error {
@@ -37,35 +64,87 @@ func WriteTarget(runDir, branch, by string) error {
 // TargetBranch is the branch the run in runDir delivers to: its TargetFile's,
 // else base, the profile's github.base_branch.
 func TargetBranch(runDir, base string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(runDir, TargetFile)) // #nosec G304 -- the run's own folder
-	if errors.Is(err, fs.ErrNotExist) {
-		return base, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	var t Target
-	if err := json.Unmarshal(data, &t); err != nil {
-		return "", fmt.Errorf("%s: %w", filepath.Join(runDir, TargetFile), err)
-	}
-	if strings.TrimSpace(t.Branch) == "" {
-		return base, nil
+	t, err := ReadTarget(runDir)
+	if err != nil || t == nil {
+		return base, err
 	}
 	return t.Branch, nil
 }
 
-// Targets are the branches the runs of project, under home, deliver to
-// besides the profile's base branch: the release-candidate branches of its
-// milestone runs, sorted, each once. A file that can't be read is left out.
-func Targets(home, project string) []string {
-	matches, _ := filepath.Glob(filepath.Join(escapeGlob(RunsDir(home)), escapeGlob(project), "*", TargetFile))
-	var out []string
-	for _, m := range matches {
-		branch, err := TargetBranch(filepath.Dir(m), "")
-		if err == nil && branch != "" && !slices.Contains(out, branch) {
-			out = append(out, branch)
+// The records that name the pull request a run opened or delivered: the
+// delivery ledger of the run that opened it, and the issues of a milestone
+// run's ledger (deliver.LedgerFile and milestone.LedgerFile, which import
+// this package).
+const (
+	deliveryLedger  = "delivery.json"
+	milestoneLedger = "milestone.json"
+)
+
+// PRTarget is the branch pull request pr of project must merge into: the one
+// the latest run that records it as its own delivers to, whatever base
+// GitHub shows for it now; base, the profile's github.base_branch, when no
+// run records it. While no run that can be read records it, a record that
+// can't be read is an error: it may be the one that does.
+func PRTarget(home, project string, pr int, base string) (string, error) {
+	all, err := List(home)
+	if err != nil {
+		return "", err
+	}
+	var owner *Info
+	var unread error
+	for i, r := range all {
+		if r.Project != project {
+			continue
+		}
+		owns, err := recordsPR(r.Dir, pr)
+		if err != nil {
+			unread = errors.Join(unread, err)
+			continue
+		}
+		if owns && (owner == nil || r.CreatedAt.After(owner.CreatedAt)) {
+			owner = &all[i]
 		}
 	}
-	slices.Sort(out)
-	return out
+	switch {
+	case owner != nil:
+		return TargetBranch(owner.Dir, base)
+	case unread != nil:
+		return "", fmt.Errorf("which run opened pull request #%d can't be told: %w", pr, unread)
+	}
+	return base, nil
+}
+
+// recordsPR tells whether the run in dir records pr as a pull request it
+// opened, or as one of its milestone's issues.
+func recordsPR(dir string, pr int) (bool, error) {
+	type numbered struct {
+		Number int `json:"number"`
+	}
+	for _, name := range []string{deliveryLedger, milestoneLedger} {
+		data, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- the run's own folder
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		var led struct {
+			PR    *numbered `json:"pr"`
+			Items []struct {
+				PR *numbered `json:"pr"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(data, &led); err != nil {
+			return false, fmt.Errorf("%s: %w", filepath.Join(dir, name), err)
+		}
+		if led.PR != nil && led.PR.Number == pr {
+			return true, nil
+		}
+		for _, it := range led.Items {
+			if it.PR != nil && it.PR.Number == pr {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }

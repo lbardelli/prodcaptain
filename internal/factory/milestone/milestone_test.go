@@ -90,6 +90,8 @@ func newFixtureGH(t *testing.T, profileExtra string, budgets map[string]int) *fi
 	// without one (reported).
 	f.setRound(t, Round{V: 1, Needed: true, Approved: true, Listed: true, Unchanged: true,
 		Input: ".prodcaptain/runs/m-1/" + RoundInput, ListsSHA256: strings.Repeat("e", 64)})
+	// So is its release-candidate branch (J3b.9).
+	f.setLedger(t, Ledger{V: 1, Repo: "o/r", RC: &RC{Branch: rcStage6, Base: "main", Described: true}})
 	return f
 }
 
@@ -423,6 +425,7 @@ func TestMilestoneRefused(t *testing.T) {
 // doesn't list it.
 func (f *fixture) openMilestones(t *testing.T) {
 	t.Helper()
+	f.gh.On(t, "api --include --paginate repos/o/r/pulls?state=closed", ok(`[]`))
 	f.gh.On(t, "api --include --paginate repos/o/r/milestones?state=open&per_page=100", ok(`[
 		{"number": 1, "title": "v0.2", "html_url": "https://github.com/o/r/milestone/1"},
 		{"number": 6, "title": "Stage 6 — Milestone Runner and doc triage", "html_url": "https://github.com/o/r/milestone/6"},
@@ -504,6 +507,7 @@ func TestMilestoneTitleRefused(t *testing.T) {
 func TestMilestoneRenamed(t *testing.T) {
 	f := newFixture(t, "", nil)
 	f.gh.Once(t, "api --include --paginate repos/o/r/milestones?state=open&per_page=100", ok(`[{"number": 1, "title": "v0.2", "html_url": "https://github.com/o/r/milestone/1"}]`))
+	f.gh.On(t, "api --include --paginate repos/o/r/pulls?state=closed", ok(`[]`))
 	f.gh.On(t, "api --include --paginate repos/o/r/issues?milestone=1&state=open&per_page=100", ok(page(openIssue(3, ""), openIssue(5, ""))))
 	with := map[string]string{"milestone": "v0.2"}
 	// The report's step finds it first, then the run stops.
@@ -1106,7 +1110,7 @@ func TestMergeChecksContracts(t *testing.T) {
 // and none left ends it (J3b.2, P17). A budget above its ceiling of 100 is
 // refused.
 func TestIssueBudget(t *testing.T) {
-	delivered := Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6}, Items: []Item{
+	delivered := Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6}, RC: &RC{Branch: rcStage6, Base: "main"}, Items: []Item{
 		{Issue: 1, State: StateMerged}, {Issue: 2, State: StateReady, PR: &PR{Number: 9}}}}
 	// The new run waits for this one, which holds the worktree, to end; with
 	// auto-merge off, it would deliver again the issues whose pull requests
@@ -1394,6 +1398,7 @@ func TestSetAside(t *testing.T) {
 // the stop, so the resume goes on with the next issue.
 func TestThreeInARow(t *testing.T) {
 	f := newFixture(t, "", nil)
+	gittest.Git(t, f.worktree, "push", "-q", "origin", "main:refs/heads/"+rcStage6)
 	f.gh.On(t, "api --include repos/o/r/issues/", ok(`{"state": "open"}`))
 	failing := func(context.Context, string, int) runs.Info { return runs.Info{Status: runs.Failed, Reason: "boom"} }
 	deliver := func(issue int, drive func(context.Context, string, int) runs.Info) steps.Result {
@@ -1533,6 +1538,7 @@ func TestMilestoneGoesOn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, "", nil)
+			gittest.Git(t, f.worktree, "push", "-q", "origin", "main:refs/heads/"+rcStage6)
 			f.milestone(t, page(openIssue(1, ""), openIssue(2, ""), openIssue(3, "")))
 			f.gh.On(t, "api --include repos/o/r/issues/", ok(`{"state": "open"}`))
 			var dirtyAtStart []string

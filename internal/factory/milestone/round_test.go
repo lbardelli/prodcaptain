@@ -81,9 +81,12 @@ func (f *fixture) schemas(t *testing.T, names ...string) {
 // the report, and records the report's results.
 func (f *fixture) reported(t *testing.T, issues string, results ...ReportIssue) {
 	t.Helper()
-	// milestone.round decides the round from the report.
-	if err := os.Remove(filepath.Join(f.dir, RoundFile)); err != nil {
-		t.Fatal(err)
+	// milestone.round decides the round from the report, and stages the
+	// release-candidate branch.
+	for _, name := range []string{RoundFile, LedgerFile} {
+		if err := os.Remove(filepath.Join(f.dir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.milestone(t, issues)
 	if res, err := f.call(t, context.Background(), IssuesName, map[string]string{"milestone": "6"}); err != nil || res.Captures["ok"] != "true" {

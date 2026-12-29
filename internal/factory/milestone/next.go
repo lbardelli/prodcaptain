@@ -100,6 +100,14 @@ func (m *milestoneRun) next(ctx context.Context) (steps.Result, error) {
 		if err != nil {
 			return steps.Result{}, err
 		}
+		// Eligible only since a round that had nothing to deliver, and so
+		// staged no release-candidate branch: it would deliver to the base
+		// branch, with no round (J3b.8, J3b.9).
+		if reason == "" && (m.ledger.RC == nil || m.ledger.RC.Branch == "") {
+			reason = "eligible only since this run's round, which staged no release-candidate branch: a new run delivers it"
+			m.ledger.Waiting = append(m.ledger.Waiting, Waiting{Issue: i.Number, Title: i.Title, Reason: reason})
+			continue
+		}
 		if reason == "" && len(eligible) > 0 {
 			reason = "eligible, after #" + strconv.Itoa(eligible[0].Number)
 		}
@@ -443,7 +451,7 @@ func (m *milestoneRun) earlierWork(ctx context.Context) (earlierWork, error) {
 	}
 	w := earlierWork{open: open, unconfirmed: map[int]criteria.Record{}, inRC: map[int]openPR{}}
 	if m.ledger.RC != nil {
-		if w.inRC, err = m.mergedInto(ctx, m.ledger.RC.Branch); err != nil {
+		if w.inRC, err = m.deliveredInto(ctx, m.ledger.RC.Branch); err != nil {
 			return earlierWork{}, err
 		}
 	}
@@ -509,9 +517,30 @@ func (m *milestoneRun) mergedInto(ctx context.Context, branch string) (map[int]o
 	return m.deliveryPRs(ctx, "state=closed&base="+url.QueryEscape(branch), true)
 }
 
+// deliveredInto is mergedInto without the issues to deliver again: the ones
+// whose criteria that pull request left all have an outcome, one of them not
+// met (J3.10).
+func (m *milestoneRun) deliveredInto(ctx context.Context, branch string) (map[int]openPR, error) {
+	prs, err := m.mergedInto(ctx, branch)
+	if err != nil || len(prs) == 0 {
+		return prs, err
+	}
+	records, err := criteria.List(m.home, m.run.Project)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range records {
+		if pr, ok := prs[r.Issue]; ok && pr.Number == r.PR && strings.EqualFold(r.Repo, m.ledger.Repo) && len(r.Open()) == 0 && !r.AllConfirmed() {
+			delete(prs, r.Issue)
+		}
+	}
+	return prs, nil
+}
+
 // deliveryPRs are the repository's pull requests that query selects whose
 // head is the delivery branch of an issue, in the repository itself, by
-// issue, the first one for each; with merged, only the merged ones.
+// issue, the first one for each; with merged, only the merged ones, the
+// latest for each.
 func (m *milestoneRun) deliveryPRs(ctx context.Context, query string, merged bool) (map[int]openPR, error) {
 	out, err := m.gh.Read(ctx, "api", "--paginate", "--slurp", "repos/"+m.ledger.Repo+"/pulls?"+query+"&per_page=100")
 	if err != nil {
@@ -535,7 +564,9 @@ func (m *milestoneRun) deliveryPRs(ctx context.Context, query string, merged boo
 			if err != nil {
 				continue
 			}
-			if was, ok := byIssue[n]; !ok || pr.Number < was.Number {
+			// Of merged ones, the latest delivered the issue: an earlier one
+			// left a criterion not met (J3.10).
+			if was, ok := byIssue[n]; !ok || (pr.Number > was.Number) == merged {
 				byIssue[n] = pr
 			}
 		}

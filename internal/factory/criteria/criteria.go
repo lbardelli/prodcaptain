@@ -255,12 +255,16 @@ func (r Record) Marker(x Criterion) string {
 }
 
 // Comment is the comment that posts criterion x's outcome on the issue.
-func (r Record) Comment(x Criterion) string {
+// staged is the release-candidate branch that holds the issue's change until
+// its promotion, which the issue then waits for too; "" when there is none.
+func (r Record) Comment(x Criterion, staged string) string {
 	var b strings.Builder
 	b.WriteString(r.Marker(x) + "\n")
 	fmt.Fprintf(&b, "**Criterion not confirmed by pull request #%d: outcome recorded**\n\n", r.PR)
 	fmt.Fprintf(&b, "- %s\n", x.Line())
 	switch open := len(r.Open()); {
+	case r.AllConfirmed() && staged != "":
+		fmt.Fprintf(&b, "\nEvery criterion is confirmed: the issue closes once %s is promoted.\n", staged)
 	case r.AllConfirmed():
 		b.WriteString("\nEvery criterion is confirmed: the issue closes.\n")
 	case open > 0:

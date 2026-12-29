@@ -2,12 +2,14 @@ package milestone
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/runs"
@@ -180,5 +182,115 @@ func TestMergedIntoRCIsDelivered(t *testing.T) {
 		return strings.HasPrefix(s, "#3: delivered: its pull request #40 is merged into "+rcStage6+", and it closes once "+rcStage6+" is promoted to main")
 	}) {
 		t.Errorf("waiting = %q, want #3 delivered into %s", reasons, rcStage6)
+	}
+}
+
+// TestRecordedRCRefused (J3b.9): the milestone's description can't name the
+// base branch, a branch without RC/, or an invalid name as the
+// release-candidate branch: the run is refused before its round, and records
+// no target.
+func TestRecordedRCRefused(t *testing.T) {
+	for _, branch := range []string{"main", "develop", "RC/a..b"} {
+		t.Run(branch, func(t *testing.T) {
+			f := newFixture(t, roundDocs, nil)
+			f.gh.On(t, "api --include repos/o/r/milestones/6", stage6(RCMarker(branch)))
+			f.reported(t, page(openIssue(3, "x")), ReportIssue{Issue: 3, Title: "Issue 3", Result: "ready", Why: "clear"})
+			res, err := f.call(t, context.Background(), RoundName, nil)
+			if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, `"`+branch+`" can't be milestone 6's release-candidate branch`) {
+				t.Fatalf("round = %+v, %v; want %s refused", res.Outcome, err, branch)
+			}
+			if target, err := runs.ReadTarget(f.dir); err != nil || target != nil || f.ledger(t).RC != nil {
+				t.Errorf("target = %+v, %v, ledger RC = %+v; want none recorded", target, err, f.ledger(t).RC)
+			}
+		})
+	}
+}
+
+// TestRCCreationRace (J3b.9): the branch is created only while origin doesn't
+// have it. A name someone else takes after the run chose it is left to them,
+// and the run takes the next one; a creation that a stop kept the run from
+// recording is reused.
+func TestRCCreationRace(t *testing.T) {
+	t.Run("taken between the choice and the push", func(t *testing.T) {
+		f := newFixture(t, roundDocs, nil)
+		theirs := f.pushTo(t, rcStage6, "theirs.txt", "theirs\n", "someone else's")
+		m, err := f.runner.open(steps.Input{StepID: RoundName, WorkingDir: f.worktree, ProjectRoot: f.worktree, RunDir: f.dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		created, err := m.createBranch(context.Background(), rcStage6, f.originBranch(t, "main"))
+		if err != nil || created {
+			t.Errorf("createBranch = %v, %v; want false, as the branch is taken", created, err)
+		}
+		if at := f.originBranch(t, rcStage6); at != theirs {
+			t.Errorf("%s is at %s, want it left at %s", rcStage6, at, theirs)
+		}
+	})
+	for name, taken := range map[string]bool{"taken across a stop": true, "created before a stop": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, roundDocs, nil)
+			f.reported(t, page(openIssue(3, "x")), ReportIssue{Issue: 3, Title: "Issue 3", Result: "ready", Why: "clear"})
+			led := f.ledger(t)
+			led.RC = &RC{Branch: rcStage6, Base: "main", Pending: f.originBranch(t, "main")}
+			f.setLedger(t, led)
+			want, at := rcStage6, led.RC.Pending
+			if taken {
+				want, at = rcStage6+"-6", f.pushTo(t, rcStage6, "theirs.txt", "theirs\n", "someone else's")
+			} else {
+				gittest.Git(t, f.worktree, "push", "-q", "origin", "main:refs/heads/"+rcStage6)
+			}
+			f.roundStep(t)
+			if rc := f.ledger(t).RC; rc == nil || rc.Branch != want || rc.Pending != "" {
+				t.Errorf("ledger RC = %+v, want %s, created", rc, want)
+			}
+			if got := f.originBranch(t, rcStage6); got != at {
+				t.Errorf("%s is at %s, want it left at %s", rcStage6, got, at)
+			}
+		})
+	}
+}
+
+// TestNoChildWithoutRC (J3b.9): an issue that became eligible only after a
+// round with nothing to deliver, which staged no release-candidate branch,
+// waits for a new run; and no child run is created without one.
+func TestNoChildWithoutRC(t *testing.T) {
+	f := newFixture(t, "", nil)
+	f.setLedger(t, Ledger{V: 1, Repo: "o/r"})
+	f.setRound(t, Round{V: 1, Why: "the milestone has no open issue"})
+	f.milestone(t, page(openIssue(3, "x")))
+	res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
+	if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["done"] != "true" {
+		t.Fatalf("next = %+v %v, %v; want no issue picked", res.Outcome, res.Captures, err)
+	}
+	if got := waitReasons(f.ledger(t)); len(got) != 1 || !strings.Contains(got[0], "#3: eligible only since this run's round") {
+		t.Errorf("waiting = %q, want #3 left for a new run", got)
+	}
+	if dir, err := (Runs{}).Start(f.dir, 3); err == nil || dir != "" || !strings.Contains(err.Error(), "records no release-candidate branch") {
+		t.Errorf("Start = %q, %v; want no child run", dir, err)
+	}
+}
+
+// TestNotMetInRCIsDeliveredAgain (J3.10, J3b.9): an issue merged into the
+// release-candidate branch with a criterion not met is delivered again; the
+// later pull request then counts.
+func TestNotMetInRCIsDeliveredAgain(t *testing.T) {
+	f := newFixture(t, "", nil)
+	if _, err := criteria.Save(f.home, "demo", "o/r", 3, 40, "child-3", []string{"Runs on a real Mac"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := criteria.SetOutcome(f.home, "demo", 3, "child-3", 1, criteria.NotMet, ""); err != nil {
+		t.Fatal(err)
+	}
+	pr := func(n int) string {
+		return fmt.Sprintf(`{"number": %d, "merged_at": "2026-12-29T10:00:00Z", "head": {"ref": "feat/issue-3-cache", "repo": {"full_name": "o/r"}}}`, n)
+	}
+	const list = "api --include --paginate repos/o/r/pulls?state=closed&base=RC%2Fstage-6"
+	f.gh.Once(t, list, ok("["+pr(40)+"]"))
+	if work, err := f.earlier(t); err != nil || len(work.inRC) != 0 {
+		t.Errorf("in the branch = %+v, %v; want #3 to be delivered again", work.inRC, err)
+	}
+	f.gh.Once(t, list, ok("["+pr(40)+","+pr(50)+"]"))
+	if work, err := f.earlier(t); err != nil || work.inRC[3].Number != 50 {
+		t.Errorf("in the branch = %+v, %v; want #3's later pull request #50", work.inRC, err)
 	}
 }

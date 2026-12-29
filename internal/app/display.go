@@ -203,6 +203,9 @@ func milestoneNext(info runs.Info) []nextAction {
 		url := ""
 		if p := led.Promotion; p != nil && p.PR != nil {
 			why = fmt.Sprintf("pull request #%d promotes %s to %s: merge it on GitHub, then resume run %s", p.PR.Number, led.RC.Branch, led.RC.Base, p.Run)
+			if p.Moved != "" {
+				why = fmt.Sprintf("pull request #%d was merged at other revisions than the ones shown: check %s, then resume run %s", p.PR.Number, led.RC.Base, p.Run)
+			}
 			url = p.PR.URL
 		}
 		out = append(out, nextAction{ID: "promote_rc", Label: milestone.PromoteLabel(led.RC.Base), Workflow: milestone.PromoteWorkflow,

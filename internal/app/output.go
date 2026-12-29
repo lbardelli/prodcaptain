@@ -649,6 +649,9 @@ func promotionLine(m *milestoneOutput) string {
 	case milestone.PromotionClosed:
 		return fmt.Sprintf("pull request #%d %s was closed without being merged: reopen it, then resume run %s", p.PR.Number, p.PR.URL, p.Run)
 	}
+	if p.Moved != "" {
+		return fmt.Sprintf("pull request #%d %s was merged at other revisions than the ones shown: check %s, then resume run %s", p.PR.Number, p.PR.URL, rc.Base, p.Run)
+	}
 	line := fmt.Sprintf("pull request #%d %s waits for you to merge it on GitHub, then resume run %s", p.PR.Number, p.PR.URL, p.Run)
 	if p.Conflict != "" {
 		line += "; " + p.Conflict

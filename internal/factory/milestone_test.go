@@ -187,7 +187,7 @@ func TestDeliverMilestoneAutoMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	merged := filepath.Join(d.stub, "merged")
-	view := "pr view 12 --repo o/r --json number,url,state,headRefOid,baseRefName,isCrossRepository,mergeCommit"
+	view := "pr view 12 --repo o/r --json number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit"
 	pr := `case "$*" in
 ` + quote(view) + `)
   state=OPEN; [ -e ` + quote(merged) + ` ] && state=MERGED
@@ -246,7 +246,7 @@ const roundExplained = `{"no_change": [], "by_hand": [], "explanation": [
 // reads both issues with what the report said of them; the contracts gate
 // shows the exact text of every document it changed, the ADR's part to be
 // filled in later included; once approved, one pull request with all of them
-// is merged to main, with auto-merge off, before #7's child starts from it.
+// is merged to the release-candidate branch, with auto-merge off, before #7's child starts from it.
 // #9, blocked by #7, which stays open, is never delivered, and the run's
 // result says that its contract change is merged though it wasn't
 // delivered. The release issue is in no round.
@@ -299,13 +299,14 @@ func TestDeliverMilestoneRound(t *testing.T) {
 	r = d.result(t, "status", r.ID)
 	want(t, r, runs.Completed, "", "", "")
 
-	// The approved text is on main, from one pull request merged before #7's
+	// The approved text is on the release-candidate branch, from one pull request merged before #7's
 	// child started; the child then delivered #7.
 	for path, text := range map[string]string{"docs/journeys.md": roundJourneysDoc, roundADR: roundADRDoc} {
-		if got := gittest.Git(t, d.remote, "show", "main:"+path); got != text {
-			t.Errorf("main's %s = %q, want the approved %q", path, got, text)
+		if got := gittest.Git(t, d.remote, "show", rcStage6+":"+path); got != text {
+			t.Errorf("%s's %s = %q, want the approved %q", rcStage6, path, got, text)
 		}
 	}
+	d.mainUntouched(t)
 	round, ok2, err := milestone.ReadRound(r.Dir)
 	if err != nil || !ok2 || !round.Merged() || round.PR == nil || round.PR.Number != 30 || len(round.Issues) != 2 ||
 		len(round.Docs) != 2 || !slices.Equal(round.Docs[1].Later, []string{"results"}) {
@@ -409,7 +410,7 @@ printf '%s' `+quote(roundADRDoc)+` > docs/adr/ADR-001-fixed.md
 	remote := quote(realGit) + " --git-dir=" + quote(d.remote)
 	b7, b9 := deliver.IssueBranch(7, "Add a thing"), deliver.IssueBranch(9, "Use the thing")
 	view := func(n string) string {
-		return quote("pr view " + n + " --repo o/r --json number,url,state,headRefOid,baseRefName,isCrossRepository,mergeCommit")
+		return quote("pr view " + n + " --repo o/r --json number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit")
 	}
 	pr := `stubdir=` + quote(d.stub) + `
 round() { ` + remote + ` for-each-ref --format='%(objectname)' 'refs/heads/docs/milestone-*'; }
@@ -670,6 +671,17 @@ func TestDeliverMilestoneFillsRoundResumed(t *testing.T) {
 	}
 }
 
+// mainUntouched checks that origin's main is still at the commit the project
+// started from, which the worktree's own main keeps: only a promotion moves
+// it (J3b.9).
+func (d delivery) mainUntouched(t *testing.T) {
+	t.Helper()
+	start := strings.TrimSpace(d.git(t, "rev-parse", "refs/heads/main"))
+	if at := strings.TrimSpace(gittest.Git(t, d.remote, "rev-parse", "refs/heads/main")); at != start {
+		t.Errorf("origin's main moved from %s to %s; want it left for the promotion", start, at)
+	}
+}
+
 // filledAndDelivered checks that the run r of newRoundDelivery's milestone,
 // with auto-merge on and its round approved once, completed having delivered
 // and merged #7 and #9: #7's pull request on the round's approval, having
@@ -706,12 +718,13 @@ func (d delivery) filledAndDelivered(t *testing.T, r result) {
 	if got := d.recorded(t, "phases"); got != "interactive milestone-contracts\nimplement\nrepair\nremediate\nimplement\nrepair\nremediate\n" {
 		t.Errorf("agent phases = %q, want the round, then #7's and #9's deliveries", got)
 	}
-	// main has #7's filled-in results, and #9 was delivered on top of them.
-	if got := gittest.Git(t, d.remote, "show", "main:"+roundADR); got != roundADRFilled {
-		t.Errorf("main's %s = %q, want the filled-in %q", roundADR, got, roundADRFilled)
+	d.mainUntouched(t)
+	// The branch has #7's filled-in results, and #9 was delivered on top of them.
+	if got := gittest.Git(t, d.remote, "show", rcStage6+":"+roundADR); got != roundADRFilled {
+		t.Errorf("%s's %s = %q, want the filled-in %q", rcStage6, roundADR, got, roundADRFilled)
 	}
-	if got := gittest.Git(t, d.remote, "show", "main:delivered.txt"); got != "delivered\ndelivered\n" {
-		t.Errorf("main's delivered.txt = %q, want #7's line and #9's", got)
+	if got := gittest.Git(t, d.remote, "show", rcStage6+":delivered.txt"); got != "delivered\ndelivered\n" {
+		t.Errorf("%s's delivered.txt = %q, want #7's line and #9's", rcStage6, got)
 	}
 	schemas, err := handoff.Content(r.Dir)
 	if err != nil {

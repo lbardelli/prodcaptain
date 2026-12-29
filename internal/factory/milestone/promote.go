@@ -147,6 +147,9 @@ func (m *milestoneRun) promote(ctx context.Context) (steps.Result, error) {
 	if pr != nil {
 		switch strings.ToUpper(pr.State) {
 		case "MERGED":
+			if res, ok, err := m.verifyPromotion(ctx, p, *pr); err != nil || !ok {
+				return res, err
+			}
 			p.PR, p.State, p.Conflict = &PR{Number: pr.Number, URL: pr.URL}, PromotionMerged, ""
 			p.MergedHead = pr.HeadRefOid
 			if pr.MergeCommit != nil {
@@ -161,6 +164,11 @@ func (m *milestoneRun) promote(ctx context.Context) (steps.Result, error) {
 			return steps.Result{Outcome: steps.Failed(
 				fmt.Sprintf("pull request #%d, which promotes %s to %s, was closed without being merged", pr.Number, rc.Branch, base),
 				"reopen it on GitHub, then `"+m.resume()+"`")}, nil
+		}
+		if why := notPromotion(*pr, rc.Branch, base); why != "" {
+			return steps.Result{Outcome: steps.Failed(
+				fmt.Sprintf("pull request #%d doesn't promote %s to %s: %s", pr.Number, rc.Branch, base, why),
+				"set its base branch to "+base+" on GitHub, or close it, then `"+m.resume()+"`")}, nil
 		}
 	}
 	ch, err := m.promoted(ctx, rc.Branch, base)
@@ -216,6 +224,140 @@ func (m *milestoneRun) promote(ctx context.Context) (steps.Result, error) {
 	return res, nil
 }
 
+// notPromotion says why pr isn't one from the release-candidate branch rc to
+// base in the repository itself; "" when it is.
+func notPromotion(pr livePR, rc, base string) string {
+	switch {
+	case pr.IsCrossRepository:
+		return "it comes from another repository"
+	case pr.HeadRefName != rc:
+		return "it comes from " + pr.HeadRefName
+	case pr.BaseRefName != base:
+		return "it targets " + pr.BaseRefName
+	}
+	return ""
+}
+
+// verifyPromotion tells whether pr, which GitHub shows merged, is the
+// promotion the run reviewed: from the release-candidate branch, into the
+// base branch, whose history on origin holds its merge commit. One merged
+// elsewhere is dropped, so a resume opens another. The operator merges on
+// GitHub, where nothing holds the merge to the revisions its description was
+// written for: when it merged others, the run parks once, saying what else it
+// holds, and only the resume after it, with the same merge, is ok.
+func (m *milestoneRun) verifyPromotion(ctx context.Context, p *Promotion, pr livePR) (steps.Result, bool, error) {
+	rc, base := m.ledger.RC.Branch, m.ledger.RC.Base
+	if why := notPromotion(pr, rc, base); why != "" {
+		*p = Promotion{Run: p.Run, State: PromotionOpen}
+		if err := m.save(); err != nil {
+			return steps.Result{}, false, err
+		}
+		return steps.Result{Outcome: steps.Failed(
+			fmt.Sprintf("pull request #%d was merged, but it didn't promote %s to %s: %s; no issue is closed", pr.Number, rc, base, why),
+			"`"+m.resume()+"`, which opens a pull request from "+rc+" to "+base+"; restore "+rc+" on GitHub first if the merge deleted it")}, false, nil
+	}
+	if _, err := m.baseHead(ctx); err != nil {
+		return steps.Result{}, false, err
+	}
+	commit := ""
+	if pr.MergeCommit != nil {
+		commit = pr.MergeCommit.Oid
+	}
+	in, err := m.holds(ctx, "refs/remotes/origin/"+base, commit)
+	if err != nil {
+		return steps.Result{}, false, err
+	}
+	if !in {
+		return steps.Result{Outcome: steps.Failed(
+			fmt.Sprintf("GitHub shows pull request #%d merged, but %s on origin doesn't hold its merge commit; no issue is closed", pr.Number, base),
+			"check pull request #"+strconv.Itoa(pr.Number)+" and "+base+" on GitHub, then `"+m.resume()+"`")}, false, nil
+	}
+	if p.Moved == commit {
+		return steps.Result{}, true, nil
+	}
+	if err := m.fetchPromoted(ctx, pr.Number, pr.HeadRefOid); err != nil {
+		return steps.Result{}, false, err
+	}
+	what, err := m.movedSince(ctx, p, pr.HeadRefOid, commit)
+	if err != nil || len(what) == 0 {
+		return steps.Result{}, err == nil, err
+	}
+	p.PR, p.Moved, p.Conflict = &PR{Number: pr.Number, URL: pr.URL}, commit, ""
+	if err := m.save(); err != nil {
+		return steps.Result{}, false, err
+	}
+	return steps.Result{
+		Outcome: steps.Blocked(
+			fmt.Sprintf("pull request #%d was merged at other revisions than the ones this run showed: %s", pr.Number, strings.Join(what, "; ")),
+			"check that "+base+" is as you want it ("+pr.URL+"), then `"+m.resume()+"`, which records the promotion and closes the promoted issues"),
+		Output:   p,
+		Captures: map[string]string{"merged": "false", "pr": strconv.Itoa(pr.Number), "url": pr.URL},
+	}, false, nil
+}
+
+// maxMoved bounds the commits movedSince names for each branch.
+const maxMoved = 10
+
+// movedSince says what the merge commit of the promotion merged besides the
+// revisions its description was written for, p.Head and p.BaseHead: head,
+// when it isn't p.Head, and each commit the base branch had gained. None when
+// it merged exactly those.
+func (m *milestoneRun) movedSince(ctx context.Context, p *Promotion, head, commit string) ([]string, error) {
+	rc, base := m.ledger.RC.Branch, m.ledger.RC.Base
+	// since is a branch's change from was, with the commits args list.
+	since := func(branch, was string, skip string, args ...string) (string, error) {
+		if was == "" {
+			return branch + " was not reviewed", nil
+		}
+		if _, err := m.git.Run(ctx, "cat-file", "-e", was+"^{commit}"); err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return branch + " no longer has the revision " + short(was), nil
+		}
+		out, err := m.git.Run(ctx, append([]string{"log", "--format=%H %h %s"}, args...)...)
+		if err != nil {
+			return "", err
+		}
+		var lines []string
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			if sha, text, _ := strings.Cut(line, " "); sha != "" && sha != skip {
+				lines = append(lines, text)
+			}
+		}
+		if len(lines) == 0 {
+			return "", nil
+		}
+		more := ""
+		if len(lines) > maxMoved {
+			lines, more = lines[:maxMoved], ", and more"
+		}
+		return branch + " gained " + strings.Join(lines, ", ") + more, nil
+	}
+	var what []string
+	if head != p.Head {
+		s, err := since(rc, p.Head, "", p.Head+".."+head)
+		if err != nil {
+			return nil, err
+		}
+		if s == "" {
+			s = rc + " went back to " + short(head)
+		}
+		what = append(what, s)
+	}
+	// Whatever the merge method, what the merge holds besides the reviewed
+	// base branch, the promoted commits, or their copies in a rebase, and the
+	// merge commit itself is what the base branch gained.
+	s, err := since(base, p.BaseHead, commit, "--cherry-pick", "--right-only", head+"..."+commit, "^"+p.BaseHead)
+	if err != nil {
+		return nil, err
+	}
+	if s != "" {
+		what = append(what, s)
+	}
+	return what, nil
+}
+
 // createdPR is the URL gh pr create prints.
 var createdPR = regexp.MustCompile(`(https?://\S+/pull/([0-9]+))\s*$`)
 
@@ -223,7 +365,7 @@ var createdPR = regexp.MustCompile(`(https?://\S+/pull/([0-9]+))\s*$`)
 // repository itself; nil when there is none.
 func (m *milestoneRun) openPromotion(ctx context.Context, branch, base string) (*livePR, error) {
 	out, err := m.gh.Read(ctx, "pr", "list", "--repo", m.ledger.Repo, "--head", branch, "--base", base, "--state", "open", "--limit", "100",
-		"--json", "number,url,state,headRefOid,baseRefName,isCrossRepository,mergeCommit")
+		"--json", "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit")
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +566,7 @@ func (m *milestoneRun) promotedIssues(ctx context.Context) (steps.Result, error)
 		return steps.Result{}, errors.New("the promotion's pull request is not recorded as merged, with the head it merged: milestone.promote comes first")
 	}
 	rc := m.ledger.RC
-	if err := m.fetchPromoted(ctx, p); err != nil {
+	if err := m.fetchPromoted(ctx, p.PR.Number, p.MergedHead); err != nil {
 		return steps.Result{}, err
 	}
 	inRC, err := m.mergedInto(ctx, rc.Branch)
@@ -505,10 +647,15 @@ func (m *milestoneRun) promotedIssues(ctx context.Context) (steps.Result, error)
 			continue
 		}
 		if i := slices.IndexFunc(records, func(r criteria.Record) bool {
-			return r.Issue == issue && strings.EqualFold(r.Repo, m.ledger.Repo) && len(r.Open()) > 0
+			// A record an earlier pull request left is not the promoted one's.
+			return r.Issue == issue && strings.EqualFold(r.Repo, m.ledger.Repo) && r.PR >= promoted[issue] && !r.AllConfirmed()
 		}); i >= 0 {
 			r := records[i]
-			p.Open = append(p.Open, Waiting{Issue: issue, Reason: fmt.Sprintf("criteria not confirmed: record each outcome with `prodcaptain criteria %s <n> %s|%s`, which closes it once all are confirmed", r.Run, criteria.Confirmed, criteria.NotMet)})
+			why := fmt.Sprintf("criteria not confirmed: record each outcome with `prodcaptain criteria %s <n> %s|%s`, which closes it once all are confirmed", r.Run, criteria.Confirmed, criteria.NotMet)
+			if len(r.Open()) == 0 {
+				why = "a criterion is not met: a new run delivers it again"
+			}
+			p.Open = append(p.Open, Waiting{Issue: issue, Title: titles[issue], Reason: why, PR: promoted[issue]})
 			continue
 		}
 		state, err := m.issueState(ctx, m.ledger.Repo, issue)
@@ -545,16 +692,35 @@ func (m *milestoneRun) promotedIssues(ctx context.Context) (steps.Result, error)
 		"closed": strings.Join(closed, ", "), "left_open": numbers(p.Open), "left_out": numbers(p.Out)}}, nil
 }
 
-// fetchPromoted fetches the head the promotion's pull request merged, with
+// PromotedPR tells whether a promotion of the release-candidate branch rc of
+// one of the project's milestone runs, of all, is recorded as merged with
+// issue's pull request pr, leaving the issue open for its criteria.
+func PromotedPR(all []runs.Info, project, rc string, issue, pr int) bool {
+	for _, r := range all {
+		if r.Project != project || r.Workflow != Workflow {
+			continue
+		}
+		led, err := ReadLedger(r.Dir)
+		if err != nil || led.RC == nil || led.RC.Branch != rc || led.Promotion == nil || led.Promotion.State != PromotionMerged {
+			continue
+		}
+		if slices.ContainsFunc(led.Promotion.Open, func(w Waiting) bool { return w.Issue == issue && w.PR >= pr }) {
+			return true
+		}
+	}
+	return false
+}
+
+// fetchPromoted fetches head, the one the promotion's pull request pr merged, with
 // its history, from the pull request's own ref, which GitHub keeps after
 // the release-candidate branch is deleted or moves on.
-func (m *milestoneRun) fetchPromoted(ctx context.Context, p *Promotion) error {
-	if _, err := m.git.Run(ctx, "fetch", "--quiet", "--no-tags", "origin", "refs/pull/"+strconv.Itoa(p.PR.Number)+"/head"); err != nil {
+func (m *milestoneRun) fetchPromoted(ctx context.Context, pr int, head string) error {
+	if _, err := m.git.Run(ctx, "fetch", "--quiet", "--no-tags", "origin", "refs/pull/"+strconv.Itoa(pr)+"/head"); err != nil {
 		return err
 	}
-	if _, err := m.git.Run(ctx, "cat-file", "-e", p.MergedHead+"^{commit}"); err != nil {
-		return &refusal{reason: fmt.Sprintf("the head %s that pull request #%d merged is not on origin", short(p.MergedHead), p.PR.Number),
-			next: "check pull request #" + strconv.Itoa(p.PR.Number) + " on GitHub, then `" + m.resume() + "`"}
+	if _, err := m.git.Run(ctx, "cat-file", "-e", head+"^{commit}"); err != nil {
+		return &refusal{reason: fmt.Sprintf("the head %s that pull request #%d merged is not on origin", short(head), pr),
+			next: "check pull request #" + strconv.Itoa(pr) + " on GitHub, then `" + m.resume() + "`"}
 	}
 	return nil
 }

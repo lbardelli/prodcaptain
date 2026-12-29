@@ -129,6 +129,10 @@ type RC struct {
 	Base      string `json:"base"`
 	Compare   string `json:"compare"`
 	Described bool   `json:"described,omitempty"`
+	// Pending is the commit the run is creating the branch at, saved before
+	// the push and cleared once it is known to be the run's: a branch found
+	// at another commit meanwhile is someone else's.
+	Pending string `json:"pending,omitempty"`
 }
 
 // Promotion is the promotion of a milestone's release-candidate branch to
@@ -139,12 +143,16 @@ type RC struct {
 // issues it closed, and the issues it left open or out, each with why. Until
 // it is merged, Run is the latest promote-milestone run that took it over.
 type Promotion struct {
-	Run        string    `json:"run"`
-	PR         *PR       `json:"pr,omitempty"`
-	State      string    `json:"state"`
-	Head       string    `json:"head,omitempty"`
-	BaseHead   string    `json:"base_head,omitempty"`
-	Conflict   string    `json:"conflict,omitempty"`
+	Run      string `json:"run"`
+	PR       *PR    `json:"pr,omitempty"`
+	State    string `json:"state"`
+	Head     string `json:"head,omitempty"`
+	BaseHead string `json:"base_head,omitempty"`
+	Conflict string `json:"conflict,omitempty"`
+	// Moved is the merge commit of a merge of other revisions than Head and
+	// BaseHead, which the run parked on to show what else it holds: the
+	// resume after it records the promotion.
+	Moved      string    `json:"moved,omitempty"`
 	Commit     string    `json:"commit,omitempty"`
 	MergedHead string    `json:"merged_head,omitempty"`
 	Closed     []int     `json:"closed,omitempty"`
@@ -230,6 +238,8 @@ type Waiting struct {
 	Issue  int    `json:"issue"`
 	Title  string `json:"title"`
 	Reason string `json:"reason"`
+	// PR is the promoted pull request of an issue a promotion left open.
+	PR int `json:"pr,omitempty"`
 }
 
 // WaitsFor is the item of a milestone run of the project that waits for

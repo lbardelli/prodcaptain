@@ -711,6 +711,8 @@ export interface MilestonePromotion {
   pr?: { number: number; url: string };
   state: 'open' | 'merged' | 'closed';
   conflict?: string;
+  /** The merge commit, while the run waits for the operator to check a merge of other revisions than the ones it showed. It stays once the promotion is recorded. */
+  moved?: string;
   commit?: string;
   closed?: number[];
   left_open?: { issue: number; title: string; reason: string }[];

@@ -93,8 +93,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-          WANT: ${{ (github.event_name == 'pull_request' && startsWith(github.base_ref, 'RC/') && github.event.pull_request.head.repo.full_name == github.repository) && 'skipped skipped success' || 'success success success' }}
+          # Each job by its name: needs.*.result gives them in no fixed order.
+          GO: ${{ needs.go.result }}
+          EXTENSION: ${{ needs.extension.result }}
+          SUPPLY_CHAIN: ${{ needs.supply-chain.result }}
+          MACOS_WANT: ${{ (github.event_name == 'pull_request' && startsWith(github.base_ref, 'RC/') && github.event.pull_request.head.repo.full_name == github.repository) && 'skipped' || 'success' }}
         run: |
-          echo "$RESULTS"
-          test "$RESULTS" = "$WANT"
+          echo "go: $GO, extension: $EXTENSION, supply-chain: $SUPPLY_CHAIN; the macOS jobs must be: $MACOS_WANT"
+          test "$GO" = "$MACOS_WANT"
+          test "$EXTENSION" = "$MACOS_WANT"
+          test "$SUPPLY_CHAIN" = success
