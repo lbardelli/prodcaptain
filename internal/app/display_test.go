@@ -14,6 +14,7 @@ import (
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/milestone"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/review"
@@ -746,6 +747,51 @@ func TestNextStepSavesTheContracts(t *testing.T) {
 		}[c.want]
 		if got != want {
 			t.Errorf("%s: main action %q; want %q", c.name, got, want)
+		}
+	}
+}
+
+// A failed run whose recorded next action reviews its open pull request again
+// never leads to Re-run, which would repeat the whole delivery (J3.8, #326):
+// it is ended first, as it holds the worktree, and then leads to review-pr on
+// that pull request. Home and the sidebar don't end it, as only the run's
+// screen asks to confirm. Any other failed run still leads to Re-run.
+func TestNextStepReviewsThePRAgain(t *testing.T) {
+	t.Parallel()
+	const next = "end this run with `prodcaptain abandon r1`, then `prodcaptain run review-pr pr=12`: its review gives each one its outcome"
+	for _, tt := range []struct {
+		name, next, ledger string
+		want               int
+	}{
+		{"the review again", next, `{"commits": [], "comments": [], "pr": {"number": 12, "url": "u"}}`, 12},
+		{"a failed check", "fix its cause, then run it again with `prodcaptain rerun r1`", `{"commits": [], "comments": [], "pr": {"number": 12, "url": "u"}}`, 0},
+		{"another pull request", next, `{"commits": [], "comments": [], "pr": {"number": 1, "url": "u"}}`, 0},
+		{"no pull request", next, `{"commits": [], "comments": []}`, 0},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, deliver.LedgerFile), []byte(tt.ledger), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		info := runs.Info{Run: runs.Run{ID: "r1"}, Dir: dir, Status: runs.Failed, Reason: "not ready", Next: tt.next, Actions: []string{runs.ActionResume, runs.ActionRerun, runs.ActionAbandon}}
+		f := runFacts{stepLabel: "Readiness", reviewPR: reviewAgainPR(info)}
+		if f.reviewPR != tt.want {
+			t.Errorf("%s: reviews PR %d again; want %d", tt.name, f.reviewPR, tt.want)
+			continue
+		}
+		row := rowOf(info, f)
+		if tt.want == 0 {
+			if m := row.NextStep.Main; m == nil || m.ID != runs.ActionRerun || row.Inline != runs.ActionRerun {
+				t.Errorf("%s: main %+v, inline %q; want Re-run", tt.name, m, row.Inline)
+			}
+			continue
+		}
+		if m := row.NextStep.Main; m == nil || m.ID != runs.ActionAbandon || row.Inline != "" || !strings.Contains(row.NextStep.Line, "pull request #12") {
+			t.Errorf("%s: next step %+v, inline %q; want End this run, naming #12, on the run's screen alone", tt.name, row.NextStep, row.Inline)
+		}
+		info.Status, info.Actions = runs.Abandoned, []string{runs.ActionRerun, runs.ActionDelete}
+		f.reviewPR = reviewAgainPR(info)
+		if m := nextStepOf(info, f).Main; m == nil || m.ID != mainStart || m.Workflow != "review-pr" || m.Values["pr"] != "12" {
+			t.Errorf("%s: once abandoned, main %+v; want review-pr of #12", tt.name, m)
 		}
 	}
 }

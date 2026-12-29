@@ -13,6 +13,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/milestone"
 	"prodcaptain/internal/factory/onboarding"
@@ -277,6 +278,34 @@ type runFacts struct {
 	// have no outcome yet (J3.10): the run waits for the operator to record
 	// them (J5.7).
 	unconfirmed int
+	// reviewPR is the open pull request a failed or abandoned run's recorded
+	// next action reviews again with review-pr (reviewAgainPR), 0 for any
+	// other run: Re-run would repeat the whole delivery (J3.8, #326).
+	reviewPR int
+}
+
+// reviewAgainPR is the pull request the next action of the failed or
+// abandoned run info reviews again with review-pr, as its review cycle or its
+// readiness recorded it, or 0 when it names no such review. The bar then
+// leads where the recorded next action does.
+func reviewAgainPR(info runs.Info) int {
+	if info.Dir == "" || info.Status != runs.Failed && info.Status != runs.Abandoned {
+		return 0
+	}
+	next := info.Next
+	if next == "" {
+		// An abandoned run's info has none; its state keeps it.
+		_, state, err := runs.Observe(info.Dir)
+		if err != nil {
+			return 0
+		}
+		next = state.FailureNext
+	}
+	l, err := deliver.ReadLedger(info.Dir)
+	if err != nil || l.PR == nil || l.PR.Number <= 0 || !strings.Contains(next, "`prodcaptain run review-pr pr="+strconv.Itoa(l.PR.Number)+"`") {
+		return 0
+	}
+	return l.PR.Number
 }
 
 // handoffFacts are what the next step says of an invalid handoff a run is
@@ -313,9 +342,13 @@ func (f runFacts) step() string {
 //	running                none               (Stop)
 //	interrupted or stopped Resume             (Re-run, Abandon)
 //	failed                 Re-run             (Resume, Abandon)
+//	failed, its open PR    End this run       (Resume, Re-run)
+//	  to be reviewed again
 //	completed              Open output        (Re-run, Delete), only when
 //	                       the run has output (#190)
 //	abandoned              Re-run             (Delete)
+//	abandoned, its open PR Review PR #n again (Re-run, Delete)
+//	  to be reviewed again
 //
 // A main action that is a CLI command is offered only when the run allows it.
 func nextStepOf(info runs.Info, f runFacts) nextStep {
@@ -459,6 +492,12 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 			n.Headline, n.Tone = "This run failed at "+f.step()+": its worktree blocks it", toneProblem
 			return n
 		}
+		if f.reviewPR > 0 {
+			// The run holds the worktree until it ends, so it ends first.
+			return nextStep{Headline: "This run failed at " + f.step(),
+				Line: strings.TrimSpace(sentence(info.Reason) + fmt.Sprintf(" Its work is kept in pull request #%d. End this run, then review the pull request again: only its checks and review run again.", f.reviewPR)),
+				Tone: toneProblem, Main: main(runs.ActionAbandon, "End this run", "End run")}
+		}
 		return nextStep{Headline: "This run failed at " + f.step(), Line: orText(sentence(info.Reason), "Re-run it, or resume it once the cause is fixed."),
 			Tone: toneProblem, Main: main(runs.ActionRerun, "Re-run", "Re-run")}
 	case runs.Completed:
@@ -549,6 +588,13 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		}
 		return nextStep{Headline: "Done", Line: left, Tone: toneDone, Main: main(mainOutput, "Open output", "Output")}
 	case runs.Abandoned:
+		if f.reviewPR > 0 {
+			// ProdCaptain doesn't ask GitHub whether it is still open.
+			m := main(mainStart, fmt.Sprintf("Review PR #%d again", f.reviewPR), "Review PR")
+			m.Workflow, m.Values = "review-pr", map[string]string{"pr": strconv.Itoa(f.reviewPR)}
+			return nextStep{Headline: "This run was abandoned", Line: fmt.Sprintf("Its work is kept in pull request #%d. While it is open, review it again: only its checks and review run again. Re-run repeats the whole delivery.", f.reviewPR),
+				Tone: toneStopped, Main: m}
+		}
 		return nextStep{Headline: "This run was abandoned", Line: "Re-run it to start again from the beginning.", Tone: toneStopped,
 			Main: main(runs.ActionRerun, "Re-run", "Re-run")}
 	}
@@ -1020,7 +1066,8 @@ func rowOf(info runs.Info, f runFacts) runRow {
 			r.Inline = runs.ActionStop
 		}
 	case displayStopped, displayFailed:
-		if m := r.NextStep.Main; m != nil && slices.Contains(info.Actions, m.ID) {
+		// Ending a run asks to confirm, which only the run's screen does.
+		if m := r.NextStep.Main; m != nil && m.ID != runs.ActionAbandon && slices.Contains(info.Actions, m.ID) {
 			r.Inline = m.ID
 		}
 	}

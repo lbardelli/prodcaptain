@@ -300,7 +300,7 @@ func (r *reviewRun) atHead(want string) error {
 		return err
 	}
 	if head != want {
-		return r.refuse(r.resumeAfter("restore HEAD to "+want)+"; or "+r.in.AbandonThenRerun(), "HEAD %s is not %s", head, want)
+		return r.refuse(r.resumeAfter("restore HEAD to "+want)+"; or "+r.reviewAgain(), "HEAD %s is not %s", head, want)
 	}
 	return nil
 }
@@ -611,9 +611,9 @@ func (r *reviewRun) bind() (steps.Result, error) {
 			}
 		}
 	}
-	again := "run the review again: " + r.in.AbandonThenRerun()
+	again := "run the review again: " + r.reviewAgain()
 	if later > 0 {
-		again = "run the later review again: " + r.laterAgain()
+		again = "run the later review again: " + r.reviewAgain()
 	}
 	name = filepath.Join(prompt.AnswersDir, name)
 	data, err := os.ReadFile(r.path(name)) // #nosec G304 -- the run's own folder

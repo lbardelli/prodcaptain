@@ -527,13 +527,13 @@ func (r *reviewRun) loadAt(findings, decisions string) (*Findings, *Decisions, e
 }
 
 // challengeAgain is the next action that has the challenge whose decisions
-// are the run folder's file name made again: a later review's (#338) with
-// laterAgain, the first review's with the run run again.
+// are the run folder's file name made again, a later review's (#338) or the
+// first one's.
 func (r *reviewRun) challengeAgain(name string) string {
 	if name != DecisionsFile {
-		return "run the later review again: " + r.laterAgain()
+		return "run the later review again: " + r.reviewAgain()
 	}
-	return "run the challenge step again: " + r.in.AbandonThenRerun()
+	return "run the challenge again: " + r.reviewAgain()
 }
 
 // budget is the run's pinned remediation budget, with every later pin change
@@ -588,7 +588,7 @@ func (r *reviewRun) state() (*Cycle, error) {
 			return nil, err
 		}
 		if sum != want {
-			return nil, r.refuse("run the review cycle again from the select step: "+r.in.AbandonThenRerun(),
+			return nil, r.refuse("run the review again: "+r.reviewAgain(),
 				"%s changed after the accepted findings were selected", name)
 		}
 	}
@@ -656,7 +656,7 @@ func (r *reviewRun) selectFindings() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	if head != f.Reviewed.HeadSHA {
-		return steps.Result{}, r.refuse(r.resumeAfter("restore HEAD to "+f.Reviewed.HeadSHA)+"; or "+r.in.AbandonThenRerun(),
+		return steps.Result{}, r.refuse(r.resumeAfter("restore HEAD to "+f.Reviewed.HeadSHA)+"; or "+r.reviewAgain(),
 			"stale findings: HEAD moved (reviewed %s, now %s)", f.Reviewed.HeadSHA, head)
 	}
 	fsum, err := fileSHA256(r.path(FindingsFile))
@@ -762,12 +762,12 @@ func (r *reviewRun) selectLater() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	if head != f.Reviewed.HeadSHA {
-		return steps.Result{}, r.refuse(r.resumeAfter("restore HEAD to "+f.Reviewed.HeadSHA)+"; or "+r.in.AbandonThenRerun(),
+		return steps.Result{}, r.refuse(r.resumeAfter("restore HEAD to "+f.Reviewed.HeadSHA)+"; or "+r.reviewAgain(),
 			"stale findings: HEAD moved (reviewed %s, now %s)", f.Reviewed.HeadSHA, head)
 	}
 	for _, x := range f.Findings {
 		if x.ID != nil && (slices.Contains(c.Accepted, *x.ID) || slices.Contains(c.Rejected, *x.ID)) {
-			return steps.Result{}, r.refuse("run the later review again: "+r.laterAgain(),
+			return steps.Result{}, r.refuse("run the later review again: "+r.reviewAgain(),
 				"%s of %s is a finding an earlier review made", *x.ID, LaterFindingsFile(n))
 		}
 	}
@@ -806,7 +806,7 @@ func (r *reviewRun) recordLater(f *Findings) error {
 		return err
 	}
 	if err := recordOutcomes(r.in.RunDir, s, f.ReportedProblems); err != nil {
-		return r.refuse("run the later review again: "+r.laterAgain(), "%v", err)
+		return r.refuse("run the later review again: "+r.reviewAgain(), "%v", err)
 	}
 	return nil
 }
@@ -906,7 +906,7 @@ func (r *reviewRun) prompt() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	if head != start {
-		return steps.Result{}, r.refuse(r.resumeAfter("restore HEAD to "+start)+"; or "+r.in.AbandonThenRerun(),
+		return steps.Result{}, r.refuse(r.resumeAfter("restore HEAD to "+start)+"; or "+r.reviewAgain(),
 			"stale findings: HEAD moved (cycle %d starts at %s, now %s)", n, start, head)
 	}
 	narrowed, invariant := map[string]string{}, map[string]string{}
@@ -1288,12 +1288,12 @@ func (r *reviewRun) byHand() string {
 		"` and review it again with " + review + ", which runs only its checks and review again"
 }
 
-// laterAgain is the next action that has a refused later review (#338)
-// made again. A fix round has pushed to the open pull request by then: it is
+// reviewAgain is the next action that has a refused review made again, the
+// first one or a later one (#338). The pull request is open by then: it is
 // reviewed again with review-pr, which runs only its checks and review
-// again, never the whole delivery. With no pull request recorded, the run is
-// run again.
-func (r *reviewRun) laterAgain() string {
+// again, never the whole delivery (J3.8, #326). With no pull request
+// recorded, the run is run again.
+func (r *reviewRun) reviewAgain() string {
 	l, err := deliver.ReadLedger(r.in.RunDir)
 	if err != nil || l.PR == nil || l.PR.Number == 0 {
 		return r.in.AbandonThenRerun()
