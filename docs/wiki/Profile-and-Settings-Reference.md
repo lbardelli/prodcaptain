@@ -9,7 +9,7 @@ Two files hold your configuration. A profile describes one project. Your setting
 | | Profile | Settings |
 | --- | --- | --- |
 | File | `~/.prodcaptain/projects/<id>.json` | `~/.prodcaptain/config.json` |
-| Change it with | An editor, `profile add-check` | `prodcaptain config set`, or **Settings** |
+| Change it with | `profile set`, `profile add-check`, `profile add-task`, `profile runtime`, `profile devices`, **Settings** under **This project**, or an editor | `prodcaptain config set`, or **Settings** under **All projects** |
 | Holds | Everything below | Roles, models, budgets, accounts |
 
 For roles, models and budgets, the profile wins over your settings, and your settings win over the defaults. `PRODCAPTAIN_HOME` replaces `~/.prodcaptain`.
@@ -50,6 +50,22 @@ After editing a profile by hand, run `prodcaptain profile show`. An unknown key 
 | `timeout_s` | Seconds |
 | `network` | `true`: may use the network |
 | `not_applicable_reason` | Skips the check, and says why |
+| `skips` | `go-test-json`: reads the skipped tests from `go test -json`. Without it, they show as unknown |
+| `runtime` | `true`: runs in the project's VM. Takes no `network` |
+| `setup` | Tasks that run first, in order |
+| `artifacts` | Files or folders to keep as evidence, such as screenshots |
+| `devices` | `ios`, `android` or both: makes it a mobile check |
+
+## Profile: runtime, tasks and devices
+
+| Key | Meaning |
+| --- | --- |
+| `runtime` | The project's own Linux VM. Set it with `profile runtime` |
+| `tasks` | Operations a check or an agent needs: `id`, `command`, `timeout_s`, `runtime`, `service`, `ports` |
+| `devices.ios` | `device_type` and `runtime` of the simulator |
+| `devices.android` | `avd`, the emulator's name |
+
+The [user guide](../user-guide.md#a-projects-runtime-and-tasks) describes them in full.
 
 ## Profile: GitHub
 

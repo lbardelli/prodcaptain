@@ -4,7 +4,7 @@ For maintainers. The pages in [`docs/wiki/`](wiki/Home.md) are the source. The G
 
 ## Status
 
-- These pages describe v1.0.0. Their source is this repository, and the [GitHub Wiki](https://github.com/lbardelli/prodcaptain/wiki) is the published copy.
+- These pages describe v1.0.1. Their source is this repository, and the [GitHub Wiki](https://github.com/lbardelli/prodcaptain/wiki) is the published copy.
 - The repository is private. Its Wiki needs GitHub Pro or higher, and only people with access to the repository can read it ([About wikis](https://docs.github.com/en/communities/documenting-your-project-with-wikis/about-wikis)). If the plan goes back to GitHub Free, the pages here stay readable in the repository.
 - [`user-guide.md`](user-guide.md) stays the authoritative guide, unchanged, until the owner approves a switch.
 
@@ -45,7 +45,7 @@ Only with the owner's explicit approval, each time. A push to the Wiki is live a
 ```sh
 git fetch origin --tags
 git switch main && git pull
-sh docs/wiki-publish.sh main v1.0.0
+sh docs/wiki-publish.sh main v1.0.1
 ```
 
 The first value is where the pages come from. The second is the release whose documents they link to. [`wiki-publish.sh`](wiki-publish.sh) replaces every page of the Wiki with the ones here, so an edit made in the Wiki is lost. It works in a temporary folder, lists what changes, and pushes only after you type `y`.

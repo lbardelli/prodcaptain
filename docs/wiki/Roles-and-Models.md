@@ -58,9 +58,15 @@ The lists start empty. A model that isn't listed isn't checked.
 
 A project's profile can set the same `roles`, `models` and `budgets`. Each field is decided separately: the profile first, then your settings, then the default.
 
-```json
-"roles": { "implementer": { "effort": "high" } }
+In VS Code, **Settings** has two tabs. **This project** changes only the open project, and shows the value its next run will use and where it comes from. **All projects** changes your settings for every project. At the command line, in the project's checkout:
+
+```sh
+prodcaptain profile set roles.implementer.effort high
+prodcaptain profile set budgets.remediation 6 --profile=<id>
+prodcaptain profile set roles.implementer.effort ""   # back to your setting
 ```
+
+A project's own model lists can only be edited in its profile.
 
 `prodcaptain profile show` prints the result for the project you are in.
 

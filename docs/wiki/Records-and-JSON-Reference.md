@@ -4,7 +4,7 @@
 
 [Home](Home.md) › Reference
 
-For scripts, and for looking inside a run. They describe v1.0.0.
+For scripts, and for looking inside a run. They describe v1.0.1.
 
 ## JSON output
 
@@ -45,6 +45,7 @@ prodcaptain status <run> --graph --json | jq '.result.next_step'
 | `runs/<project>/<run>/` | Run records |
 | `approvals/<project>/` | Contract approvals. **Back this up** |
 | `cli/` | The agent tools |
+| `criteria/<project>/<issue>.json` | Acceptance criteria a run couldn't confirm, and the outcomes you recorded. Kept when the run is deleted |
 | `checkhome/<project>/` | Caches for checks. Safe to delete |
 | `accounts/` | Sign-in folders of accounts 2 and 3 |
 | `state/` | Usage limits, and the last check for new versions |
@@ -67,6 +68,8 @@ prodcaptain status <run> --graph --json | jq '.result.next_step'
 | `checks/<tree>/<id>.json`, `.out` | Each check's result and output |
 | `findings.json`, `review-cycle.json` | The review |
 | `remediation-<n>.json` | Each round of fixes |
+| `reported-problems.json` | Problems a step reported and didn't fix, with their outcomes |
+| `runtime.json`, `devices.json` | The VM, services and test devices the run started |
 | `readiness.json`, `independence.json` | The verdict |
 | `summary.json` | The end result |
 | `publish/ledger.json` | Issues created or reused |

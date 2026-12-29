@@ -4,7 +4,14 @@ How to build and check ProdCaptain itself. To use it, start with the [README](RE
 
 ## Status
 
-v1.0.0 is published, as a private GitHub release with its tarball, `checksums.txt`, `checksums.txt.sig` and `acceptance-report.json`. Install it as the user guide's [Installing from a release](docs/user-guide.md#installing-from-a-release) says. A source build is for working on ProdCaptain itself.
+v1.0.1 is the current release, published on 2026-12-29 from a99c168 as a private GitHub release with its tarball, `checksums.txt` and `checksums.txt.sig`. It has no `acceptance-report.json`: by the operator's decision, acceptance wasn't run for it ([#87](https://github.com/lbardelli/prodcaptain/issues/87), [#88](https://github.com/lbardelli/prodcaptain/issues/88)). v1.0.0, of 2026-12-28, has one that passes. Install it as the user guide's [Installing from a release](docs/user-guide.md#installing-from-a-release) says. A source build is for working on ProdCaptain itself.
+
+v1.0.1 holds the milestones "Stage 8 - v1.01" and "Stage 9 - v1.01 pt2". Among what they added:
+
+- a round that approves a milestone's contract changes before its first issue ([#276](https://github.com/lbardelli/prodcaptain/issues/276), [#288](https://github.com/lbardelli/prodcaptain/issues/288));
+- a project's own VM for checks that need containers ([#258](https://github.com/lbardelli/prodcaptain/issues/258)), and mobile checks on the iOS Simulator and the Android emulator ([#259](https://github.com/lbardelli/prodcaptain/issues/259));
+- a project's own roles and budgets in Settings, and `prodcaptain profile set` ([#272](https://github.com/lbardelli/prodcaptain/issues/272));
+- skipped tests, unfixed problems and criteria not confirmed, shown with each delivery ([#289](https://github.com/lbardelli/prodcaptain/issues/289)).
 
 Stages 1 to 6 are built, and their closeouts are done. Stage 7 delivered:
 
@@ -18,7 +25,7 @@ Stages 1 to 6 are built, and their closeouts are done. Stage 7 delivered:
 
 In VS Code, an interactive step asks its questions in the box ([ADR-019](docs/adr/ADR-019-interactive-steps-ask-in-the-box.md)).
 
-What is left of Release 1 is the switchover, after which ProdCaptain builds itself ([#84](https://github.com/lbardelli/prodcaptain/issues/84)), Stage 7's three closeouts ([#85](https://github.com/lbardelli/prodcaptain/issues/85) to [#87](https://github.com/lbardelli/prodcaptain/issues/87)) and release readiness ([#88](https://github.com/lbardelli/prodcaptain/issues/88)). Until the switchover, the factory skills build ProdCaptain, as [docs/factory-workflow.md](docs/factory-workflow.md) describes.
+What is left of Release 1 is what is still open of these: the switchover, after which ProdCaptain builds itself ([#84](https://github.com/lbardelli/prodcaptain/issues/84)); Stage 7's one closeout ([#87](https://github.com/lbardelli/prodcaptain/issues/87)), which also carries out #85 and #86; and release readiness ([#88](https://github.com/lbardelli/prodcaptain/issues/88)). Until #84 is closed, the factory skills build ProdCaptain, as [docs/factory-workflow.md](docs/factory-workflow.md) describes.
 
 ## Developer setup
 

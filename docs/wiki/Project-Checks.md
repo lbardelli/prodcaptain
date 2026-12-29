@@ -32,9 +32,21 @@ prodcaptain profile add-check unit --command='go test ./...'
 | `--timeout=<seconds>` | Time limit. The default is 600 |
 | `--optional` | The check runs but doesn't block |
 | `--network` | Lets the check use the network. Needed to download dependencies, and for tests that use `localhost` |
+| `--skips=go-test-json` | Names the tests a check skipped, for a command that runs `go test -json`. Without it, they show as *unknown* |
+| `--runtime` | Runs the check in the project's own Linux VM, for tests that need containers |
+| `--setup=<task,...>` | Runs these tasks first, such as a database reset |
+| `--devices=<ios,android>` | Makes it a mobile check, on a simulator or emulator the run starts |
+| `--artifacts=<path,...>` | Keeps these files as evidence, such as screenshots |
 | `--for=<run>` | Continues that run if it was blocked because no check was required |
 
 Adding a check doesn't run it. The next delivery does. To change an existing check, edit `~/.prodcaptain/projects/<id>.json`.
+
+## Containers and mobile apps
+
+- **Containers:** `prodcaptain profile runtime lima` gives the project its own VM with Docker Engine. Add what your tests need with `prodcaptain profile add-task`, then add the check with `--runtime`. See [A project's runtime and tasks](../user-guide.md#a-projects-runtime-and-tasks).
+- **Mobile apps:** name a device with `prodcaptain profile devices`, then add the check with `--devices`. See [Mobile checks and test devices](../user-guide.md#mobile-checks-and-test-devices).
+
+You install the tools they need yourself. `prodcaptain doctor` says what is missing.
 
 ## If a check passes for you but fails in a run
 
