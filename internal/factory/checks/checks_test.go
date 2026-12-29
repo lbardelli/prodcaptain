@@ -408,6 +408,63 @@ func TestSecretScanAlwaysRuns(t *testing.T) {
 	}
 }
 
+// The scan of a run takes the allow list where its branch left the base: an
+// entry there accepts its line, and the record says so. One the run adds, on
+// disk or in a commit of its branch, accepts nothing.
+func TestSecretScanTakesTheBasesAllowList(t *testing.T) {
+	t.Parallel()
+	planted := "hunter2" + "hunter2"
+	hit := "password: " + planted + "\n"
+	f := setup(t, check("go-test", "true", true, ""))
+	f.r.Exe = stub(t, passthrough)
+	ctx := context.Background()
+	root := f.in.ProjectRoot
+	writeFile(t, filepath.Join(f.in.RunDir, "delivery.json"), `{"branch": "feat/x", "base": "main"}`)
+	commit := func(message string) {
+		t.Helper()
+		gittest.Git(t, root, "add", "-A")
+		gittest.Git(t, root, "commit", "-q", "-m", message)
+	}
+	accept := func(place string) {
+		t.Helper()
+		if _, added, err := secretscan.Allow(ctx, root, place); err != nil || !added {
+			t.Fatalf("allow %s: %v, %v", place, added, err)
+		}
+	}
+	scan := func(name, failed, want string, inherited bool) {
+		t.Helper()
+		res, err := f.r.Run(ctx, f.in)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		tree := res.Captures["tree_sha"]
+		out, err := os.ReadFile(filepath.Join(f.in.RunDir, CertDir, tree, "secret-scan.out"))
+		if err != nil || res.Captures["failed"] != failed || string(out) != want {
+			t.Errorf("%s: failed %s, output %q, %v; want failed %s and %q", name, res.Captures["failed"], out, err, failed, want)
+		}
+		if got, err := SecretsInherited(ctx, f.in, tree); err != nil || got != inherited {
+			t.Errorf("%s: inherited %v, %v; want %v", name, got, err, inherited)
+		}
+	}
+
+	writeFile(t, filepath.Join(root, "dev.yaml"), hit)
+	commit("a hit on the base")
+	gittest.Git(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
+	gittest.Git(t, root, "switch", "-q", "-c", "feat/x")
+	scan("a hit of the base", "1", "dev.yaml:1\n", true)
+
+	accept("dev.yaml:1")
+	scan("accepted on disk by the run", "1", "dev.yaml:1\n", true)
+	commit("accepted by the run")
+	scan("accepted in a commit of the run", "1", "dev.yaml:1\n", true)
+
+	gittest.Git(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
+	scan("accepted on the base", "0", "accepted in .secret-scan-allow: dev.yaml:1\n", false)
+
+	writeFile(t, filepath.Join(root, "new.yaml"), hit)
+	scan("a new hit", "1", "new.yaml:1\naccepted in .secret-scan-allow: dev.yaml:1\n", false)
+}
+
 // A profile can't replace the secret scan with a check of its own.
 func TestSecretScanIDReserved(t *testing.T) {
 	t.Parallel()

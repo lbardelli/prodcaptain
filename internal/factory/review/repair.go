@@ -5,12 +5,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
+	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/schema"
@@ -26,6 +28,10 @@ const RepairName = "checks.repair"
 // is spent with a required check still failing.
 const CheckRepairExhausted = "check_repair_exhausted"
 
+// SecretInBase starts the reason of a run whose only secret scan hits were
+// already on its base branch, where no repair of its own change can clear them.
+const SecretInBase = "secret_in_base"
+
 // evidenceTail is how much of each failed check's output a repair prompt
 // quotes.
 const evidenceTail = 4 << 10
@@ -37,7 +43,9 @@ const evidenceTail = 4 << 10
 // done. While the pinned budgets.check_repair allows another repair, it
 // composes the repair prompt: the checks that failed, the end of each one's
 // output as evidence, and the instruction to fix them and write the handoff
-// again, since the driver discards it before every agent step. A blocked
+// again, since the driver discards it before every agent step. Secret scan
+// hits that were all on the base branch already end the run at once, as failed,
+// with no repair spent on them (#316). A blocked
 // handoff from the last session parks the run instead of a repair. Once the
 // budget is spent, it ends the run as failed with the IDs still failing,
 // recorded in summary.json. Captures: done (true or false), prompt and
@@ -79,6 +87,18 @@ func (r *reviewRun) repair() (steps.Result, error) {
 	for _, f := range failing {
 		ids = append(ids, f.ID)
 	}
+	if slices.Contains(ids, secretscan.CheckID) {
+		inherited, err := checks.SecretsInherited(r.ctx, r.in, tree)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if inherited {
+			reason := SecretInBase + ": every place the secret scan found was already on the base branch, so no check repair can clear it"
+			next := "for each place in the run folder's checks/" + tree + "/" + secretscan.CheckID + ".out, on the base branch: remove the secret, and replace it at its provider, " +
+				"or accept a false positive with `prodcaptain secret-scan allow <path>:<line>` and commit " + secretscan.AllowFile + "; the run's edits stay uncommitted in the worktree: keep them, then start a new run: " + r.in.AbandonThenRerun()
+			return r.unrepaired(reason, next, ids)
+		}
+	}
 	budget, err := r.repairBudget()
 	if err != nil {
 		return steps.Result{}, err
@@ -91,11 +111,7 @@ func (r *reviewRun) repair() (steps.Result, error) {
 			reason = fmt.Sprintf("%s: %s", CheckRepairExhausted, strings.Join(problems, "; "))
 		}
 		next := "read each failed check's output in the run folder's checks/" + tree + "/, fix it, then start a new run: " + r.in.AbandonThenRerun()
-		if _, err := writeSummary(r.ctx, r.in, summaryOptions{outcome: "failed", reason: reason, unresolved: ids, file: SummaryFile}); err != nil {
-			return steps.Result{}, err
-		}
-		return steps.Result{}, &stop{reason: reason, next: next, output: Failure{Outcome: "failed", Reason: reason, Unresolved: nonNil(ids), Next: next},
-			captures: map[string]string{"done": "false", "prompt": "", "failed_ids": strings.Join(ids, ",")}}
+		return r.unrepaired(reason, next, ids)
 	}
 	command, err := r.implementerCheckCommand()
 	if err != nil {
@@ -107,6 +123,16 @@ func (r *reviewRun) repair() (steps.Result, error) {
 		Output:   map[string]any{"done": false, "tree_sha": tree, "failed_ids": ids, "repair": attempt + 1, "budget": budget},
 		Captures: map[string]string{"done": "false", "prompt": prompt, "failed_ids": strings.Join(ids, ",")},
 	}, nil
+}
+
+// unrepaired ends the run as failed with ids still failing, recorded in
+// summary.json.
+func (r *reviewRun) unrepaired(reason, next string, ids []string) (steps.Result, error) {
+	if _, err := writeSummary(r.ctx, r.in, summaryOptions{outcome: "failed", reason: reason, unresolved: ids, file: SummaryFile}); err != nil {
+		return steps.Result{}, err
+	}
+	return steps.Result{}, &stop{reason: reason, next: next, output: Failure{Outcome: "failed", Reason: reason, Unresolved: nonNil(ids), Next: next},
+		captures: map[string]string{"done": "false", "prompt": "", "failed_ids": strings.Join(ids, ",")}}
 }
 
 // implementerCheckCommand is the command the run's implementer, whose session

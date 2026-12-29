@@ -1416,12 +1416,27 @@ Each match is printed as `path:line`, or as the bare path for an `.env` file, an
 
 | Exit status | Meaning |
 | --- | --- |
-| 0 | clean; nothing is printed |
+| 0 | clean; nothing is printed, except the accepted lines on stderr |
 | 1 | matches found |
 | 2 | the scan failed, which is never a pass, even when it also found matches: git couldn't read a file or folder, for example. Git's own message is left out, as it can hold a secret; the error says how to see it |
 | 3 | something is staged: unstage it with `git reset -q`, scan, and stage again after a clean scan |
 
 The factory's checks always include this scan, under the reserved ID `secret-scan`, on the files a commit would take. You don't add it to the profile: a profile with a check of that ID is refused when the checks run.
+
+**Accepting a false positive.** When a line the scan finds holds no secret, such as the documented password of a local test account, accept it:
+
+```sh
+prodcaptain secret-scan allow scripts/dev.sh:26
+```
+
+This adds the line to `.secret-scan-allow`, at the top of the repository. Commit that file: the scan reads it at `HEAD`, says so when it has changes you didn't commit, and names each accepted line on stderr (`accepted` under `--json`).
+
+- An entry is the SHA-256 of the whole line and the file's path, never the text. If the line changes, it is found again; if it only moves within its file, it stays accepted. A line that starts with `#` is a comment.
+- Accept only what isn't a secret. The entry's hash is in the repository, and a short secret can be guessed from it.
+- A tracked `.env` file can't be accepted. An entry the scan can't read fails the scan, naming its line.
+- **In a run**, the list is the one at the commit the run's branch started from, so put the entry on the base branch first. An agent can't run the command (`secret_allow_refused`), and an entry that a run adds has no effect in that run.
+
+When everything the scan finds in a run was already on the base branch, the run fails with `secret_in_base` instead of trying repairs, as its own change can't clear it. Remove the secret on the base branch, or accept the line there, then start a new run. The run's edits stay in the worktree.
 
 ### The skills' commands
 

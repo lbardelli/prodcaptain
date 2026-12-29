@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/secretscan"
+	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/gotest"
 	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
@@ -285,18 +287,27 @@ func documentsOnly(in steps.Input) (bool, error) {
 }
 
 // scanSecrets runs the reserved secret scan on tree and records it in dir. Its
-// output has each hit's path and line, never a value. A scan that can't run is
-// an error, and leaves no record.
+// output has each hit's path and line, never a value, then the lines the allow
+// list of the run's base accepts. A scan that can't run is an error, and
+// leaves no record.
 func scanSecrets(ctx context.Context, in steps.Input, dir, head, tree, profileSHA string) (Outcome, error) {
 	start := time.Now()
-	hits, err := secretscan.Tree(ctx, in.ProjectRoot, tree)
+	base, err := scanBase(ctx, in)
+	if err != nil {
+		return Outcome{}, err
+	}
+	found, err := secretscan.Tree(ctx, in.ProjectRoot, tree, base)
 	if err != nil {
 		return Outcome{}, fmt.Errorf("the secret scan: %w", err)
 	}
+	hits := found.Hits
 	ms := time.Since(start).Milliseconds()
 	var text strings.Builder
 	for _, h := range hits {
 		fmt.Fprintln(&text, h)
+	}
+	for _, h := range found.Accepted {
+		fmt.Fprintf(&text, "accepted in %s: %s\n", secretscan.AllowFile, h)
 	}
 	outPath := filepath.Join(dir, secretscan.CheckID+".out")
 	if err := os.WriteFile(outPath, []byte(text.String()), 0o600); err != nil {
@@ -312,6 +323,57 @@ func scanSecrets(ctx context.Context, in steps.Input, dir, head, tree, profileSH
 		ID: line.ID, Command: secretscan.Command, Exit: &exit, Status: line.Status, DurationMS: &ms,
 		OutputTailPath: &outPath, HeadSHA: head, TreeSHA: tree, ProfileSHA256: profileSHA,
 	})
+}
+
+// ledgerFile is deliver.LedgerFile, which this package can't import.
+const ledgerFile = "delivery.json"
+
+// scanBase is the commit the run's branch started from, whose allow list the
+// secret scan takes: where HEAD left the base branch deliver.branch recorded.
+// No agent wrote it, so an entry an agent adds, even one a later step commits,
+// accepts nothing in that run. It is "", which accepts nothing, for a run that
+// recorded no base.
+func scanBase(ctx context.Context, in steps.Input) (string, error) {
+	data, err := os.ReadFile(filepath.Join(in.RunDir, ledgerFile)) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var ledger struct {
+		Base string `json:"base"`
+	}
+	if err := json.Unmarshal(data, &ledger); err != nil {
+		return "", fmt.Errorf("%s: %w", ledgerFile, err)
+	}
+	if ledger.Base == "" {
+		return "", nil
+	}
+	out, err := gitx.Repo{Dir: in.ProjectRoot}.Run(ctx, "merge-base", "refs/remotes/origin/"+ledger.Base, "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("the secret scan: find where the branch left origin/%s: %w", ledger.Base, err)
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// SecretsInherited reports whether the secret scan of tree has hits and every
+// one was already in the run's base, so that no repair of the run's own change
+// can clear them.
+func SecretsInherited(ctx context.Context, in steps.Input, tree string) (bool, error) {
+	base, err := scanBase(ctx, in)
+	if err != nil || base == "" {
+		return false, err
+	}
+	now, err := secretscan.Tree(ctx, in.ProjectRoot, tree, base)
+	if err != nil || len(now.Hits) == 0 {
+		return false, err
+	}
+	was, err := secretscan.Tree(ctx, in.ProjectRoot, base, base)
+	if err != nil {
+		return false, err
+	}
+	return secretscan.Inherited(now.Hits, was.Hits), nil
 }
 
 // The states checks.require finds a required check in.

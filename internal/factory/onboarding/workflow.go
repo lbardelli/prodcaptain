@@ -994,7 +994,9 @@ func (r *run) scan() (steps.Result, error) {
 	if err := r.folder(); err != nil {
 		return steps.Result{}, err
 	}
-	hits, err := secretscan.Tree(r.ctx, r.in.ProjectRoot, s.BaseGitSHA)
+	// The base commit's own allow list: the operator accepted what it names.
+	found, err := secretscan.Tree(r.ctx, r.in.ProjectRoot, s.BaseGitSHA, s.BaseGitSHA)
+	hits := found.Hits
 	if err != nil {
 		if r.ctx.Err() != nil {
 			return steps.Result{}, r.ctx.Err()

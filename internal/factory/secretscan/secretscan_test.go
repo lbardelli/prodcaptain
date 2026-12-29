@@ -34,6 +34,9 @@ func write(t *testing.T, root, path, text string) {
 	}
 }
 
+// hitsOf is a scan's hits, for the tests with no allow list.
+func hitsOf(res Result, err error) ([]Hit, error) { return res.Hits, err }
+
 // lines are hits as they are printed, sorted.
 func lines(hits []Hit) []string {
 	out := []string{}
@@ -78,7 +81,7 @@ func TestSecretScanPatterns(t *testing.T) {
 
 	// From a subfolder too, the whole worktree is scanned.
 	write(t, root, "sub/ok.txt", "ok\n")
-	onDisk, err := Worktree(context.Background(), filepath.Join(root, "sub"))
+	onDisk, err := hitsOf(Worktree(context.Background(), filepath.Join(root, "sub")))
 	if err != nil || !slices.Equal(lines(onDisk), want) {
 		t.Errorf("Worktree: %q, %v; want %q", lines(onDisk), err, want)
 	}
@@ -86,7 +89,7 @@ func TestSecretScanPatterns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inTree, err := Tree(context.Background(), root, tree)
+	inTree, err := hitsOf(Tree(context.Background(), root, tree, ""))
 	if err != nil || !slices.Equal(lines(inTree), want) {
 		t.Errorf("Tree: %q, %v; want %q", lines(inTree), err, want)
 	}
@@ -110,7 +113,7 @@ func TestSecretScanEnvFiles(t *testing.T) {
 	gittest.Git(t, root, "commit", "-q", "-m", "env")
 	write(t, root, "new/.env", "A=1\n")
 
-	hits, err := Worktree(context.Background(), root)
+	hits, err := hitsOf(Worktree(context.Background(), root))
 	if want := []string{".env", "app/.env.local"}; err != nil || !slices.Equal(lines(hits), want) {
 		t.Errorf("Worktree: %q, %v; want %q", lines(hits), err, want)
 	}
@@ -118,7 +121,7 @@ func TestSecretScanEnvFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hits, err = Tree(context.Background(), root, tree)
+	hits, err = hitsOf(Tree(context.Background(), root, tree, ""))
 	if want := []string{".env", "app/.env.local", "new/.env"}; err != nil || !slices.Equal(lines(hits), want) {
 		t.Errorf("Tree: %q, %v; want %q", lines(hits), err, want)
 	}
@@ -129,14 +132,14 @@ func TestSecretScanEnvFiles(t *testing.T) {
 func TestSecretScanFailsClosed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	if hits, err := Worktree(ctx, t.TempDir()); err == nil || errors.Is(err, ErrStaged) {
+	if hits, err := hitsOf(Worktree(ctx, t.TempDir())); err == nil || errors.Is(err, ErrStaged) {
 		t.Errorf("outside a checkout: %v, %v; want a failure", hits, err)
 	}
 
 	root, _ := gittest.Clone(t)
 	write(t, root, "staged.txt", "ok\n")
 	gittest.Git(t, root, "add", "staged.txt")
-	if hits, err := Worktree(ctx, root); !errors.Is(err, ErrStaged) {
+	if hits, err := hitsOf(Worktree(ctx, root)); !errors.Is(err, ErrStaged) {
 		t.Errorf("staged changes: %v, %v; want ErrStaged", hits, err)
 	}
 	gittest.Git(t, root, "reset", "-q")
@@ -151,7 +154,7 @@ func TestSecretScanFailsClosed(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, ".git", "objects", oid[:2], oid[2:])); err != nil {
 		t.Fatal(err)
 	}
-	if hits, err := Tree(ctx, root, tree); err == nil {
+	if hits, err := hitsOf(Tree(ctx, root, tree, "")); err == nil {
 		t.Errorf("a missing blob beside a hit: %v; want a failure", hits)
 	}
 
@@ -176,7 +179,7 @@ func TestSecretScanFailsClosed(t *testing.T) {
 			if err := os.Chmod(p, 0); err != nil {
 				t.Fatal(err)
 			}
-			hits, scanErr := Worktree(ctx, root)
+			hits, scanErr := hitsOf(Worktree(ctx, root))
 			if err := os.Chmod(p, info.Mode()); err != nil {
 				t.Fatal(err)
 			}
@@ -184,7 +187,7 @@ func TestSecretScanFailsClosed(t *testing.T) {
 				t.Errorf("%s unreadable, beside a hit %v: %v, %v; want a failure naming it, without the patterns", path, hit, hits, scanErr)
 			}
 			// Readable again, as the failure asks, the scan completes.
-			if hits, err := Worktree(ctx, root); err != nil || !slices.Equal(lines(hits), append([]string{}, want...)) {
+			if hits, err := hitsOf(Worktree(ctx, root)); err != nil || !slices.Equal(lines(hits), append([]string{}, want...)) {
 				t.Errorf("%s readable again: %q, %v; want %q", path, lines(hits), err, want)
 			}
 		}
@@ -199,7 +202,7 @@ func TestSecretScanIgnoresGitSettings(t *testing.T) {
 		gittest.Git(t, root, "config", kv[0], kv[1])
 	}
 	write(t, root, "a.txt", "ok\npassword = '"+value+"'\n")
-	hits, err := Worktree(context.Background(), root)
+	hits, err := hitsOf(Worktree(context.Background(), root))
 	if want := []string{"a.txt:2"}; err != nil || !slices.Equal(lines(hits), want) {
 		t.Errorf("Worktree: %q, %v; want %q", lines(hits), err, want)
 	}
@@ -226,10 +229,10 @@ func TestSecretScanIgnoresGitTracing(t *testing.T) {
 	} {
 		t.Run(kv[0], func(t *testing.T) {
 			t.Setenv(kv[0], kv[1])
-			if hits, err := Worktree(ctx, root); err != nil || len(hits) > 0 {
+			if hits, err := hitsOf(Worktree(ctx, root)); err != nil || len(hits) > 0 {
 				t.Errorf("Worktree: %v, %v; want clean", hits, err)
 			}
-			if hits, err := Tree(ctx, root, tree); err != nil || len(hits) > 0 {
+			if hits, err := hitsOf(Tree(ctx, root, tree, "")); err != nil || len(hits) > 0 {
 				t.Errorf("Tree: %v, %v; want clean", hits, err)
 			}
 			if os.Geteuid() == 0 {
@@ -239,7 +242,7 @@ func TestSecretScanIgnoresGitTracing(t *testing.T) {
 			if err := os.Chmod(locked, 0); err != nil {
 				t.Fatal(err)
 			}
-			hits, scanErr := Worktree(ctx, root)
+			hits, scanErr := hitsOf(Worktree(ctx, root))
 			if err := os.Chmod(locked, 0o600); err != nil {
 				t.Fatal(err)
 			}

@@ -29,6 +29,7 @@ Each works as a filter: `prodcaptain runs --status blocked,failed`.
 | Reason | Meaning | See |
 | --- | --- | --- |
 | `check_repair_exhausted` | A required check still fails after the repairs | [Checks and Repairs](Checks-and-Repairs.md) |
+| `secret_in_base` | The secret scan found only what was already on the base branch | [Check Sandbox and Secret Scan](Check-Sandbox-and-Secret-Scan.md) |
 | `remediation_budget_exhausted` | Accepted findings are still open | [Independent Review](Independent-Review.md) |
 | `research_budget_exhausted` | Open questions still block the design | [Plan a New Feature](Plan-a-New-Feature.md) |
 | `plan_review_budget_exhausted` | The plan still has Blockers | [Plans and Plan Review](Plans-and-Plan-Review.md) |
@@ -81,6 +82,7 @@ A refused command prints its kind in parentheses. With `--json` it is `error.kin
 | `check_failed` | The check ran and failed |
 | `check_refused` | The check couldn't be run |
 | `secret_found` | A possible secret |
+| `secret_allow_refused` | That line can't be accepted, or an agent step asked |
 | `secret_scan_error` | The scan failed. Not a pass |
 | `secret_scan_staged` | Files are staged |
 | `test_audit_error` | A step of the test audit was refused |

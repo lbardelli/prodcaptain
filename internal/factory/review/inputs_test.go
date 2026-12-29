@@ -343,3 +343,48 @@ func TestCheckRepairExhausted(t *testing.T) {
 		t.Errorf("captures = %v, want done", res.Captures)
 	}
 }
+
+// Secret scan hits that were all on the base branch already end the run on the
+// first pass, with a next action for the base branch and no repair. A hit of
+// the run's own gets a repair, as any failed check does (#316).
+func TestRepairStopsAtSecretsOfTheBase(t *testing.T) {
+	r := newCycleRun(t, 2)
+	_, home := r.readyEnv(t)
+	planted := "hunter2" + "hunter2"
+	hit := "password: " + planted + "\n"
+	r.record(t, deliver.LedgerFile, deliver.Ledger{Branch: "feat/x", Base: "main", Commits: []deliver.Commit{}, Comments: []deliver.Comment{}})
+	writeFile(t, filepath.Join(r.worktree, "dev.yaml"), hit)
+	gittest.Git(t, r.worktree, "add", "dev.yaml")
+	gittest.Git(t, r.worktree, "commit", "-q", "-m", "on the base")
+	gittest.Git(t, r.worktree, "push", "-q", "origin", "main")
+	gittest.Git(t, r.worktree, "switch", "-q", "-c", "feat/x")
+	r.commit(t, "README.md")
+	p, err := profile.Load(home, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failScan := func() string {
+		r.delivered(t, home)
+		r.record(t, deliver.LedgerFile, deliver.Ledger{Branch: "feat/x", Base: "main", Commits: []deliver.Commit{}, Comments: []deliver.Comment{}})
+		tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
+		r.scanned(t, tree, checks.StatusFail, p.SHA256())
+		return tree
+	}
+
+	res := r.failed(t, RepairName, map[string]string{"attempt": "0", "tree": failScan()}, SecretInBase)
+	if res.Captures["done"] != "false" || res.Captures["prompt"] != "" || res.Captures["failed_ids"] != "secret-scan" ||
+		!strings.Contains(res.Outcome.Next, "secret-scan allow <path>:<line>") || strings.Contains(res.Outcome.Reason+res.Outcome.Next, planted) {
+		t.Errorf("the base's hit: %+v, captures %v; want no repair, and how to accept or remove it", res.Outcome, res.Captures)
+	}
+	if s := r.summaryAt(t, SummaryFile); s.Outcome != "failed" || !slices.Equal(s.UnresolvedIDs, []string{"secret-scan"}) {
+		t.Errorf("summary = outcome %s, unresolved %v; want failed, with secret-scan", s.Outcome, s.UnresolvedIDs)
+	}
+
+	writeFile(t, filepath.Join(r.worktree, "new.yaml"), hit)
+	gittest.Git(t, r.worktree, "add", "new.yaml")
+	gittest.Git(t, r.worktree, "commit", "-q", "-m", "the run's own")
+	res = r.ok(t, RepairName, map[string]string{"attempt": "0", "tree": failScan()})
+	if !strings.Contains(res.Captures["prompt"], "Check repair 1 of 2") {
+		t.Errorf("the run's own hit: captures %v; want a repair", res.Captures)
+	}
+}

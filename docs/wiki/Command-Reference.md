@@ -108,6 +108,7 @@ Any long value can come from a file: `<name>-file=<path>`.
 | Command | Does |
 | --- | --- |
 | `prodcaptain secret-scan` | Scans the checkout. Exit codes are in [Check Sandbox and Secret Scan](Check-Sandbox-and-Secret-Scan.md) |
+| `prodcaptain secret-scan allow <path>:<line>` | Accepts one line as a false positive, in `.secret-scan-allow`. Commit that file |
 | `prodcaptain audit-tests time [--timeout <s>] <out.json> <id>=<command>...` | Writes a timing report |
 | `prodcaptain audit-tests rank`, `merge`, `render`, `publish` | The steps of the audit, one by one |
 
