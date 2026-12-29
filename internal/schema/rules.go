@@ -683,7 +683,7 @@ func bfProfile(c *checker, n node) {
 // format left open are closed here.
 func profile1(c *checker, n node) {
 	c.profile(n, profileFormat{
-		keys:      []string{"version", "budgets", "models", "doc_triage_max_items", "runtime", "tasks", "devices"},
+		keys:      []string{"version", "budgets", "models", "doc_triage_max_items", "runtime", "tasks", "devices", "ci"},
 		checkKeys: []string{"network", "skips", "runtime", "setup", "artifacts", "devices"},
 		roles:     allRoles,
 	})
@@ -695,6 +695,7 @@ func profile1(c *checker, n node) {
 	count := func(v node) { c.integer(v, 1) }
 	opt(n, "budgets", c.budgets)
 	opt(n, "models", c.models)
+	opt(n, "ci", c.ci)
 	opt(n, "doc_triage_max_items", count)
 	opt(n, "require_contract_approval", c.isBool)
 	opt(n, "identity_terms", c.nonblankList)
@@ -864,11 +865,23 @@ func (c *checker) testDevices(n node) {
 // settings checks the user settings, which apply to every project: a profile's
 // roles and budgets, with no layer below them but the built-in defaults.
 func settings(c *checker, n node) {
-	c.only(n, "roles", "budgets", "models", "accounts")
+	c.only(n, "roles", "budgets", "models", "accounts", "ci")
 	opt(n, "roles", func(v node) { c.roleLayer(v, allRoles, "claude", "codex") })
 	opt(n, "budgets", c.budgets)
 	opt(n, "models", c.models)
 	opt(n, "accounts", c.accounts)
+	opt(n, "ci", c.ci)
+}
+
+// CIModes are where a project's CI may run (ADR-029): hosted, on GitHub, or
+// local, on the operator's Mac for the repository's own pull requests.
+var CIModes = []string{"hosted", "local"}
+
+// ci checks where CI runs, in the settings or a profile: its mode, when set.
+func (c *checker) ci(n node) {
+	if c.only(n, "mode") {
+		opt(n, "mode", func(v node) { c.oneOf(v, CIModes...) })
+	}
 }
 
 // accounts checks the account registry (ADR-008): each entry names a sign-in

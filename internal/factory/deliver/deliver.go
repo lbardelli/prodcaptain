@@ -113,6 +113,13 @@ type Ledger struct {
 	Pushed   string    `json:"pushed,omitempty"` // the last commit known to be on origin
 	PR       *PR       `json:"pr,omitempty"`
 	Comments []Comment `json:"comments"`
+	// LocalCI is the last head the run posted its passing local result on,
+	// in Local CI (ADR-029).
+	LocalCI string `json:"local_ci,omitempty"`
+	// LocalCIRerun is the last head whose failed pull request workflow
+	// runs the run ran again after posting its local result there, so their
+	// gate reads it.
+	LocalCIRerun string `json:"local_ci_rerun,omitempty"`
 }
 
 // Commit is one commit, by the Factory-Step trailer it carries.

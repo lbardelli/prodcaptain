@@ -600,6 +600,8 @@ export interface ConfigView {
   roles?: Record<string, Record<string, string | undefined>>;
   budgets?: Record<string, number>;
   models?: Record<string, { id: string; label?: string; efforts?: string[]; family?: string }[]>;
+  /** Where CI runs for every project (issue 325): hosted or local. */
+  ci?: { mode?: string };
   keys: string[];
   providers: string[];
   model_fields: string[];

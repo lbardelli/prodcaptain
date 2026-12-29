@@ -43,6 +43,9 @@
         }
       ]
     },
+    "ci": {
+      "mode": "hosted"
+    },
     "keys": [
       "roles.challenger.cli",
       "roles.challenger.model",
@@ -73,7 +76,8 @@
       "budgets.milestone_issues",
       "budgets.quota_retries",
       "budgets.remediation",
-      "budgets.research"
+      "budgets.research",
+      "ci.mode"
     ],
     "providers": [
       "claude",
@@ -146,6 +150,10 @@
         },
         "budgets.research": {
           "value": 3,
+          "source": "default"
+        },
+        "ci.mode": {
+          "value": "hosted",
           "source": "default"
         },
         "roles.challenger.cli": {

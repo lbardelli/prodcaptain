@@ -24,8 +24,8 @@ const (
 	profileUsage = "usage: prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json], prodcaptain profile show [<id>] [--json], " +
 		addCheckUsage + ", " + addTaskUsage + ", " + runtimeUsage + ", or " + profileSetUsage
 	addCheckUsage   = "prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--skips=go-test-json] [--runtime] [--setup=<task,...>] [--artifacts=<path,...>] [--devices=<ios,android>] [--for=<run>] [--json]"
-	profileSetUsage = "prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json], where the key is roles.<role>.<cli|model|effort|label> or budgets.<name>, and an empty value removes it"
-	configUsage     = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> [--] <value> [--json]; a key is roles.<role>.<cli|model|effort|label>, budgets.<name> or models.<claude|codex>.<id>.<label|efforts|family>"
+	profileSetUsage = "prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json], where the key is roles.<role>.<cli|model|effort|label>, budgets.<name> or ci.mode (hosted|local), and an empty value removes it"
+	configUsage     = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> [--] <value> [--json]; a key is roles.<role>.<cli|model|effort|label>, budgets.<name>, ci.mode (hosted|local) or models.<claude|codex>.<id>.<label|efforts|family>"
 )
 
 // profileError gives an error of the profile package its kind. A fault in a

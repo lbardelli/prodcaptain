@@ -46,7 +46,7 @@ func Set(home, key, value string) error {
 	return UpdateSettings(home, func(doc map[string]json.RawMessage) error {
 		var l Layer
 		// The file's keys that hold its Layer.
-		fields := map[string]any{"roles": &l.Roles, "budgets": &l.Budgets, "models": &l.Models}
+		fields := map[string]any{"roles": &l.Roles, "budgets": &l.Budgets, "models": &l.Models, "ci": &l.CI}
 		for k, into := range fields {
 			if raw, ok := doc[k]; ok {
 				if err := json.Unmarshal(raw, into); err != nil {
@@ -79,8 +79,9 @@ func Set(home, key, value string) error {
 	})
 }
 
-// SetProject changes one role field or budget of the profile p,
-// roles.<role>.<field> or budgets.<name>, as Set changes a user setting; an
+// SetProject changes one role field, budget or the CI mode of the profile p,
+// roles.<role>.<field>, budgets.<name> or ci.mode, as Set changes a user
+// setting; an
 // empty value removes it, so the settings or the default apply to the project
 // again (#272). It is checked as Set checks a setting: an unknown key, effort
 // or number, a budget above its ceiling, and a role that, merged with the user
@@ -123,13 +124,16 @@ func SetProject(home string, p *Profile, key, value string) error {
 		if group == nil {
 			group = map[string]any{}
 		}
-		if parts[0] == "budgets" {
+		switch parts[0] {
+		case "budgets", "ci":
 			if value == "" {
 				delete(group, parts[1])
-			} else {
+			} else if parts[0] == "budgets" {
 				group[parts[1]] = check.Budgets[parts[1]]
+			} else {
+				group[parts[1]] = value
 			}
-		} else {
+		default:
 			role, _ := group[parts[1]].(map[string]any)
 			if role == nil {
 				role = map[string]any{}

@@ -114,7 +114,7 @@ func homeRefusal(t *testing.T, vars map[string]string, watch []string, want ...s
 	// "couldn't check" warning a failed check gives (SEC-2).
 	usesHome := map[string]string{"tool.claude": "skipped", "tool.codex": "skipped", "profiles": "skipped",
 		"leak_check": "skipped", "cli.newer_release": "warning", "accounts": "skipped",
-		"cli.unused": "skipped", "profiles.documents": "skipped", "accounts.signin": "skipped", "runtime": "skipped", "devices": "skipped"}
+		"cli.unused": "skipped", "profiles.documents": "skipped", "accounts.signin": "skipped", "runtime": "skipped", "devices": "skipped", "ci.local": "skipped"}
 	// The other checks run, and find what this machine has: no PATH, so no
 	// git, gh or Node, and the sandbox stand-in above.
 	ran := map[string]string{"platform": "ok", "tool.git": "problem", "tool.gh": "problem", "tool.node": "warning",

@@ -100,6 +100,7 @@ func TestMergeOrder(t *testing.T) {
 			"check_repair": 2, "remediation": 0, "research": 4,
 			"journey_turns": 200, "milestone_issues": 100, "quota_retries": 9,
 		},
+		CI: CI{Mode: CIHosted},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("merged selection (-want +got):\n%s", diff)
@@ -860,6 +861,99 @@ func TestSetProject(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != string(held) {
 		t.Errorf("removing a value the profile doesn't set rewrote it: %q (%v); want %q", data, err, held)
+	}
+}
+
+// J1.6 (#325): ci.mode is hosted by default; the settings set it for every
+// project, and a project overrides it either way, or inherits it again with
+// an empty value. A run pins local, and a run whose pins name no mode, as a
+// run started before the setting existed, stays hosted. A mode that isn't
+// one is refused, and changes nothing.
+func TestCIMode(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	const doc = `{"version": 1, "id": "sample", "worktree": "/w", "lifecycle": "inception", "context": {"docs": [{"role": "brief", "path": "docs/brief.md"}]},
+		"checks": [{"id": "test", "command": "make test", "required": true, "timeout_s": 60, "not_applicable_reason": null}]}`
+	writeProfile(t, home, "sample", doc)
+	p, err := Load(home, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// next is the mode the project's next run pins and where it comes from.
+	next := func() (pinned, source string) {
+		t.Helper()
+		settings, err := LoadSettings(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := Resolve(Layer{}, p.Layer, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, sources, err := Explain(p.Layer, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return NewPins(resolved, p.Doc).CIMode(), sources[CIModeKey]
+	}
+	steps := []struct {
+		what    string
+		set     func() error
+		want    string
+		wantSrc string
+	}{
+		{"nothing set", func() error { return nil }, CIHosted, FromDefault},
+		{"the settings choose local", func() error { return Set(home, CIModeKey, CILocal) }, CILocal, FromSettings},
+		{"the project chooses hosted", func() error { return SetProject(home, p, CIModeKey, CIHosted) }, CIHosted, FromProject},
+		{"the settings go back to hosted", func() error { return Set(home, CIModeKey, CIHosted) }, CIHosted, FromProject},
+		{"the project chooses local", func() error { return SetProject(home, p, CIModeKey, CILocal) }, CILocal, FromProject},
+		{"the project inherits again", func() error { return SetProject(home, p, CIModeKey, "") }, CIHosted, FromSettings},
+		{"the settings are removed", func() error { return Set(home, CIModeKey, "") }, CIHosted, FromDefault},
+	}
+	for _, s := range steps {
+		if err := s.set(); err != nil {
+			t.Fatalf("%s: %v", s.what, err)
+		}
+		if got, src := next(); got != s.want || src != s.wantSrc {
+			t.Errorf("%s: the next run pins %s, from %s; want %s, from %s", s.what, got, src, s.want, s.wantSrc)
+		}
+	}
+	if data, err := os.ReadFile(p.Path); err != nil || strings.Contains(string(data), `"ci"`) {
+		t.Errorf("the profile holds ci with nothing set: %s (%v)", data, err)
+	}
+
+	for _, set := range []func() error{
+		func() error { return Set(home, CIModeKey, "self-hosted") },
+		func() error { return SetProject(home, p, CIModeKey, "self-hosted") },
+		func() error { return SetProject(home, p, "ci.where", "local") },
+	} {
+		if err := set(); err == nil || !strings.Contains(err.Error(), "ci.mode") {
+			t.Errorf("an unknown mode or key: %v; want a refusal that names ci.mode", err)
+		}
+	}
+	if data, err := os.ReadFile(p.Path); err != nil || strings.Contains(string(data), "self-hosted") {
+		t.Errorf("a refused mode was written: %s (%v)", data, err)
+	}
+	for _, bad := range []string{`{"ci": {"mode": "self-hosted"}}`, `{"ci": {"where": "local"}}`} {
+		if _, err := parseSettings("config.json", []byte(bad)); err == nil {
+			t.Errorf("settings %s: accepted", bad)
+		}
+	}
+
+	// A run keeps what it pinned: local stays local whatever the settings
+	// say later, and pins with no mode stay hosted.
+	dir := t.TempDir()
+	if err := WritePins(dir, NewPins(Layer{CI: CI{Mode: CILocal}}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Set(home, CIModeKey, CIHosted); err != nil {
+		t.Fatal(err)
+	}
+	if pins, err := ReadPins(dir); err != nil || pins.Effective().CIMode() != CILocal {
+		t.Errorf("a resumed local run reads %q (%v); want local", pins.CI, err)
+	}
+	if hosted := NewPins(Defaults(), nil); hosted.CI != "" || hosted.CIMode() != CIHosted {
+		t.Errorf("a hosted run pins %q, mode %s; want no ci key, and hosted", hosted.CI, hosted.CIMode())
 	}
 }
 

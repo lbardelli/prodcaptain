@@ -45,7 +45,19 @@ type Pins struct {
 	// recorded as a change of accounts.<provider>. A provider with none
 	// listed has its account 1 only.
 	Accounts map[string][]AccountPin `json:"accounts,omitempty"`
-	Changes  []PinChange             `json:"changes"`
+	// CI is where the run's CI runs (ADR-029), CILocal, or "" for CIHosted:
+	// a run started before the setting existed, or by a build without it,
+	// keeps the hosted CI it had. Nothing changes it after the start.
+	CI      string      `json:"ci,omitempty"`
+	Changes []PinChange `json:"changes"`
+}
+
+// CIMode is the CI mode the run pinned: CILocal, else CIHosted.
+func (p Pins) CIMode() string {
+	if p.CI == CILocal {
+		return CILocal
+	}
+	return CIHosted
 }
 
 // AccountPin is one account a run may use: its number and how it bills.
@@ -125,6 +137,9 @@ func NewPins(resolved Layer, profileDoc []byte) Pins {
 	}
 	for name, role := range resolved.Roles {
 		p.Roles[name] = config.RolePin{Provider: role.CLI, Model: role.Model, Effort: role.Effort}
+	}
+	if resolved.CI.Mode == CILocal {
+		p.CI = CILocal
 	}
 	sum := sha256.Sum256(profileDoc)
 	p.ProfileSHA256 = hex.EncodeToString(sum[:])
@@ -327,7 +342,7 @@ func (p Pins) PendingStepRole(applied int) (path, role string) {
 
 // Effective are the pins with every change applied, in order.
 func (p Pins) Effective() Pins {
-	out := Pins{Roles: maps.Clone(p.Roles), Budgets: maps.Clone(p.Budgets), Models: maps.Clone(p.Models), ProfileSHA256: p.ProfileSHA256, CLIs: maps.Clone(p.CLIs), Accounts: maps.Clone(p.Accounts), Changes: slices.Clone(p.Changes)}
+	out := Pins{Roles: maps.Clone(p.Roles), Budgets: maps.Clone(p.Budgets), Models: maps.Clone(p.Models), ProfileSHA256: p.ProfileSHA256, CLIs: maps.Clone(p.CLIs), Accounts: maps.Clone(p.Accounts), CI: p.CI, Changes: slices.Clone(p.Changes)}
 	if out.Roles == nil {
 		out.Roles = map[string]config.RolePin{}
 	}

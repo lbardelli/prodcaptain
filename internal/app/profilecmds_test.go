@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"prodcaptain/internal/profile"
 )
 
 // The profile and config commands share PRODCAPTAIN_HOME: an imported profile is
@@ -153,6 +155,17 @@ func TestProfileSet(t *testing.T) {
 		{"profile set roles.reviewer.cli codex --profile=nosuch", home, KindProfileNotFound, nil},
 		{"profile set roles.reviewer.cli", repo, KindInvalidInput, []string{`"message":"usage: prodcaptain profile set`}},
 		{"profile set roles.reviewer.cli codex --for=x", repo, KindInvalidInput, []string{"does not take --for=x"}},
+		// J1.6 (#325): where CI runs, hosted by default, local for all
+		// projects, and each way for one; a mode that isn't one is refused.
+		{"config get", repo, "", []string{`"ci":{"mode":"hosted"}`, `"ci.mode":{"value":"hosted","source":"default"}`}},
+		{"config set ci.mode local", home, "", []string{`"key":"ci.mode","value":"local"`}},
+		{"config get", repo, "", []string{`"ci.mode":{"value":"local","source":"settings"}`}},
+		{"profile set ci.mode hosted", repo, "", []string{`"key":"ci.mode","own":"hosted","value":"hosted","source":"project"`}},
+		{"profile set ci.mode -- ''", repo, "", []string{`"key":"ci.mode","own":null,"value":"local","source":"settings"`}},
+		{"config set ci.mode hosted", home, "", nil},
+		{"profile set ci.mode local", repo, "", []string{`"key":"ci.mode","own":"local","value":"local","source":"project"`}},
+		{"profile set ci.mode self-hosted", repo, KindInvalidInput, []string{`\"self-hosted\" is not a CI mode`}},
+		{"config set ci.mode self-hosted", home, KindInvalidInput, []string{`\"self-hosted\" is not a CI mode`}},
 		// An empty value removes the project's own, and the settings' applies.
 		{"profile set roles.reviewer.cli -- ''", sub, "", []string{`"own":null,"value":"claude","source":"settings"`}},
 		{"config get", home, "", []string{`"no_project":"The open folder is not in a git checkout`}},
@@ -211,5 +224,8 @@ func TestProfileSet(t *testing.T) {
 	if pin := spec.Pins.Roles["verifier"]; pin.Effort != "xhigh" || spec.Pins.Budgets["research"] != 4 || spec.Pins.Roles["reviewer"].Provider != "claude" {
 		t.Errorf("the next run pins verifier %+v, research %d and reviewer %+v; want xhigh and 4 from the project, claude from the settings",
 			pin, spec.Pins.Budgets["research"], spec.Pins.Roles["reviewer"])
+	}
+	if spec.Pins.CIMode() != profile.CILocal {
+		t.Errorf("the next run pins CI %q; want local, from the project", spec.Pins.CI)
 	}
 }

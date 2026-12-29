@@ -10,6 +10,10 @@
 // run pins and where it comes from, changed with `profile set`; and All
 // projects, the settings, each saying when the project overrides it. Without
 // a project, only All projects shows, with Go's reason.
+//
+// Where CI runs (issue 325) is a choice in both scopes: GitHub-hosted CI or
+// Local CI for all projects, and for this project either one or the same as
+// all projects, an empty value for profile set.
 import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Host } from './App';
@@ -29,7 +33,7 @@ export function Settings({ view, send, host, connection }: { view: ConfigView; s
       <header className="page-header">
         <div>
           <h1>Settings</h1>
-          <p className="subtitle">Accounts, the models each role uses, and budgets, for this project or for all projects. Each change is saved as you make it.</p>
+          <p className="subtitle">Accounts, where CI runs, the models each role uses, and budgets, for this project or for all projects. Each change is saved as you make it.</p>
         </div>
       </header>
       <div className="page">
@@ -171,6 +175,7 @@ function ProjectScope({ view, project, send, focus }: { view: ConfigView; projec
           </p>
         ) : null}
       </section>
+      <ProjectCIMode project={project} send={send} focus={focus === CI_MODE_KEY} />
       <section className="section roles">
         <h2>Roles</h2>
         {[...roles].map(([role, fields]) => (
@@ -229,10 +234,87 @@ function AllProjects({ view, send, goTo }: { view: ConfigView; send: Send; goTo:
     <>
       <p className="scope-line">Your settings apply to every project, except where a project sets its own value.</p>
       <Accounts accounts={view.accounts} send={send} />
+      <AllCIMode view={view} send={send} goTo={goTo} />
       <Roles view={view} send={send} goTo={goTo} />
       <Models view={view} send={send} />
       <Budgets view={view} send={send} goTo={goTo} />
     </>
+  );
+}
+
+/** The key of where CI runs (J1.6, issue 325), as config set and profile set take it. */
+const CI_MODE_KEY = 'ci.mode';
+
+/** The CI modes, as the operator reads them. */
+const CI_MODES: Record<string, string> = { hosted: 'GitHub-hosted CI', local: 'Local CI' };
+
+/** What the CI modes do, under either scope. */
+function CINote() {
+  return (
+    <p className="quiet ci-note">
+      GitHub-hosted CI runs the repository&apos;s workflow on every pull request. Local CI uses the checks ProdCaptain runs on your Mac for pull requests from the
+      repository&apos;s own branches; a pull request from a fork always runs on GitHub. A run keeps the mode it started with. Choosing one changes nothing on GitHub: the
+      repository&apos;s one-time setup is in the user guide&apos;s Local CI setup, and doctor says whether it is done.
+    </p>
+  );
+}
+
+/** Where CI runs for all projects: the settings' mode, and the open project's own when it overrides it. */
+function AllCIMode({ view, send, goTo }: { view: ConfigView; send: Send; goTo: (key: string) => void }) {
+  const mode = view.ci?.mode ?? 'hosted';
+  return (
+    <section className="section ci-mode">
+      <h2>Where CI runs</h2>
+      <form className="setting" data-key={CI_MODE_KEY} onSubmit={(e) => e.preventDefault()}>
+        <label>
+          <span className="setting-label">mode</span>
+          <select key={mode} defaultValue={mode} aria-label="Where CI runs, all projects" onChange={(e) => send(['config', 'set', CI_MODE_KEY, '--', e.target.value])}>
+            {Object.entries(CI_MODES).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Overridden project={view.project} settingKey={CI_MODE_KEY} goTo={goTo} />
+      </form>
+      <CINote />
+    </section>
+  );
+}
+
+/** Where CI runs for this project: its own mode, or the one for all projects, and what its next run uses, from where. */
+function ProjectCIMode({ project, send, focus }: { project: ConfigProject; send: Send; focus: boolean }) {
+  const v = project.values[CI_MODE_KEY];
+  const own = v?.source === 'project' ? text(v.value) : '';
+  const next = text(v?.value) || 'hosted';
+  return (
+    <section className="section ci-mode">
+      <h2>Where CI runs</h2>
+      <form className="setting" data-key={CI_MODE_KEY} onSubmit={(e) => e.preventDefault()}>
+        <label>
+          <span className="setting-label">mode</span>
+          <select
+            key={own}
+            defaultValue={own}
+            aria-label="Where CI runs, this project"
+            autoFocus={focus}
+            onChange={(e) => send(['profile', 'set', CI_MODE_KEY, `--profile=${project.id}`, '--', e.target.value])}
+          >
+            <option value="">Same as all projects</option>
+            {Object.entries(CI_MODES).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <span className="setting-note" data-source={v?.source ?? 'default'}>
+          Next run: {CI_MODES[next] ?? next}, from {SOURCE_WORDS[v?.source ?? 'default']}.
+        </span>
+      </form>
+      <CINote />
+    </section>
   );
 }
 

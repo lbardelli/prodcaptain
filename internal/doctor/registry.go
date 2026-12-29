@@ -324,6 +324,7 @@ func newDefault() *Registry {
 	r.Add(Check{ID: SandboxCheck, Run: checkSandbox})
 	r.Add(Check{ID: RuntimeCheck, UsesHome: true, Run: checkRuntime})
 	r.Add(Check{ID: DevicesCheck, UsesHome: true, Run: checkDevices})
+	r.Add(Check{ID: LocalCICheck, UsesHome: true, Run: checkLocalCI})
 	r.Add(Check{ID: NewerReleaseCheck, UsesHome: true, NotRun: newerReleaseNotRun, Run: checkNewerRelease})
 	r.Add(Check{ID: AccountsCheck, UsesHome: true, Run: checkAccounts})
 	r.Add(Check{ID: SignInCheck, UsesHome: true, Run: checkSignIns})

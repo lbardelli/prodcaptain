@@ -147,6 +147,8 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 			add(RuntimeCheck)
 			// The test devices, for a project with a mobile check (ADR-025).
 			add(DevicesCheck)
+			// In Local CI, the repository set up to honour it (J3.1, #325).
+			add(LocalCICheck)
 			add("worktree.clean")
 		case ClassReadOnly:
 		default:

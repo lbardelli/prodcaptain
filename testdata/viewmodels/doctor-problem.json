@@ -146,6 +146,12 @@
           "problems": []
         },
         {
+          "id": "ci.local",
+          "status": "skipped",
+          "summary": "no project uses Local CI",
+          "problems": []
+        },
+        {
           "id": "cli.newer_release",
           "status": "ok",
           "summary": "no newer release than claude 2.1.332, codex 0.177.4",
