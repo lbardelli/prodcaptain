@@ -1,0 +1,59 @@
+---
+id: ADR-029
+title: Where CI runs is a setting: GitHub-hosted, or the operator's Mac for the repository's own pull requests
+status: proposed
+proposed_on: 2026-12-29
+accepted_on: null
+accepted_commit: null
+deciders: operator
+issue: 325
+evidence: null
+supersedes: ADR-026 (in part: every hosted job on every pull request)
+---
+
+# ADR-029: Where CI runs is a setting: GitHub-hosted, or the operator's Mac for the repository's own pull requests
+
+## Status
+
+**Proposed** on 2026-12-29, with issue #325. As an ADR, it is accepted when the operator approves the PR that adds it.
+
+## Context
+
+- **ProdCaptain already certifies on the Mac.** Before every push, it runs the project's required checks and the secret scan on the exact tree, in the sandbox, and records them (ADR-014).
+- **Hosted CI runs them again.** `ci.yml` runs the Go tests, the secret scan and the extension's tests on macOS for every pull request, the repository's own included. In a private repository, their minutes count against the plan's included usage (ADR-026).
+- **A local setting can't change GitHub.** The workflow's triggers and the base branch's required `CI result` check live in the repository. A skipped workflow leaves a required check pending, and a local pass alone doesn't satisfy it.
+- **Strangers' pull requests must stay off the Mac** (ADR-026, Alternatives).
+
+## Decision
+
+- **A setting, `ci.mode`:** `hosted`, the default, or `local`. It is a user setting for all projects, and a profile can override it; a run pins it at start. An existing project stays hosted until the operator changes it.
+- **Hosted** keeps ADR-026 as it is.
+- **Local.** A pull request from one of the repository's own branches, which only people with write access can push, runs none of the hosted jobs whose checks ProdCaptain ran on the Mac. The base branch's required check passes only on a passing local result for its exact head, which names the tree it tested and where it ran. A missing, stale or failed result blocks it, with a next action. Hosted jobs that check what the Mac doesn't, such as the workflow linters, still run.
+- **Trust comes from where the branch is, never from what its author wrote.** A pull request from a fork, or from any branch outside the repository, runs every hosted job, whatever its branch name, labels or text, and never a job on the operator's Mac.
+- **The operator sets the repository up once.** Changing the setting edits no repository setting. The user guide gives the one-time setup; `doctor` and preflight read whether it is done, and name what is missing before a run goes on.
+
+<!-- prodcaptain:later local-ci-required-check -->
+#325 fills this in: how the base branch's required check accepts a trusted local result for a pull request's head, the repository's one-time setup, and the hosted jobs and minutes a representative internal pull request used in each mode.
+<!-- prodcaptain:end local-ci-required-check -->
+
+The rules are in [architecture, Settings and profiles](../architecture.md#settings-and-profiles-internalprofile) and [Checks](../architecture.md#checks).
+
+## Consequences
+
+- In Local CI, the repository's own pull requests use no macOS minutes for the checks the Mac ran.
+- A change that passes on the operator's Mac but not on a clean runner isn't caught by hosted CI for those pull requests.
+- A pull request made by hand from a branch of the repository has no local result: it waits until a ProdCaptain run certifies its head, such as Review a PR (J4).
+- A fork's pull request uses hosted minutes in both modes.
+- Anyone with write access to the repository is trusted as the operator is.
+
+## Alternatives
+
+- **Decide trust from a label, a branch name or the pull request's text:** its author controls them.
+- **A self-hosted runner on the Mac:** a stranger's pull request would run code on it (ADR-026).
+- **Let the setting change the repository's rules:** a local preference would silently change a repository-wide policy.
+- **Skip the whole workflow for trusted pull requests:** the required check would stay pending.
+
+## Approval record
+
+- Proposed: 2026-12-29, with issue #325.
+- Accepted as an ADR: pending the operator's approval of the PR.

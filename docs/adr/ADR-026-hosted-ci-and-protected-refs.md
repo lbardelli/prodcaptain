@@ -17,6 +17,10 @@ supersedes: ADR-010 (in part)
 
 **Proposed** on 2026-12-28. It changes two parts of [ADR-010](ADR-010-local-release-and-ssh-signing.md): "there is no hosted CI", and "protected tag" meaning only a signed tag. The rest of ADR-010 stands. As an ADR, it is accepted when the operator approves the PR that adds it.
 
+**Superseded in part** by [ADR-029](ADR-029-local-or-hosted-ci.md) (#325): in Local CI, a pull request from the repository's own branches runs none of the hosted jobs whose checks ran on the Mac, and the base branch's required check passes on a trusted local result for its head.
+
+**Superseded in part** by [ADR-028](ADR-028-milestone-release-candidate-branch.md) (#324): a pull request into a milestone's release-candidate branch from the repository's own branches runs none of the macOS jobs.
+
 ## Context
 
 - **The repository will be public.** Pull requests can then come from people the operator doesn't know, whose code no factory run has checked.
