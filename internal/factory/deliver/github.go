@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/ghx"
@@ -108,7 +109,7 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 					return steps.Result{}, err
 				}
 			}
-			return d.delivered(PR{Number: p.Number, URL: p.URL}, "reused", next)
+			return d.delivered(PR{Number: p.Number, URL: p.URL}, "reused", next, issue, h)
 		default:
 			elsewhere = &prs[i]
 		}
@@ -139,7 +140,7 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 			return steps.Result{}, err
 		}
 	}
-	return d.delivered(PR{Number: number, URL: m[1]}, "created", text)
+	return d.delivered(PR{Number: number, URL: m[1]}, "created", text, issue, h)
 }
 
 // readBack refuses pull request number unless GitHub shows it as the
@@ -280,9 +281,15 @@ func (d *delivery) compared(ctx context.Context, branch string) (head, base stri
 }
 
 // delivered records pull request p, and its body, the one it has now, in the
-// run folder (fetch.PRBodyFile), where the review cycle's roles read it.
-func (d *delivery) delivered(p PR, result, body string) (steps.Result, error) {
+// run folder (fetch.PRBodyFile), where the review cycle's roles read it. The
+// criteria the handoff h lists as not confirmed go to issue's record under
+// the ProdCaptain home, which outlives the run (J3.10): the issue stays open,
+// and a milestone run doesn't deliver it again, until each has its outcome.
+func (d *delivery) delivered(p PR, result, body string, issue int, h handoff.Handoff) (steps.Result, error) {
 	if err := stateio.WriteFileDurable(filepath.Join(d.in.RunDir, fetch.PRBodyFile), []byte(body)); err != nil {
+		return steps.Result{}, err
+	}
+	if _, err := criteria.Save(d.home, d.project, d.repo, issue, p.Number, d.in.RunID(), h.CriteriaNotConfirmed); err != nil {
 		return steps.Result{}, err
 	}
 	d.ledger.PR = &p

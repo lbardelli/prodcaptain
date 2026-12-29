@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/deliver"
+	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 )
 
@@ -42,6 +44,7 @@ func TestReportedProblemsGoToTheReviewAndReadinessWaits(t *testing.T) {
 	_, home := r.readyEnv(t)
 	writeFile(t, filepath.Join(r.in.RunDir, handoff.File),
 		reportingHandoff(`["the copy follows a linked folder out of the worktree"]`, `["the app launches on a real Mac"]`))
+	writeFile(t, filepath.Join(r.in.RunDir, fetch.IssueFile), `{"number": 7, "title": "t", "body": "", "url": "https://github.com/o/r/issues/7"}`)
 	r.ok(t, SelectName, nil)
 	r.ok(t, PromptName, cycleN("1"))
 	r.commit(t, "a.txt")
@@ -133,23 +136,25 @@ func TestReportedProblemsGoToTheReviewAndReadinessWaits(t *testing.T) {
 		}
 	}
 
-	// The criteria stay the run's result until an outcome is recorded.
-	c, ok, err := ReadCriteria(r.in.RunDir)
-	if err != nil || !ok || c.PR != 12 || len(c.Open()) != 1 {
-		t.Fatalf("criteria.json = %+v (%v, %v), want criterion 1 open, of PR 12", c, ok, err)
+	// The criteria stay the run's result until an outcome is recorded, in
+	// the issue's record under the ProdCaptain home.
+	c, ok, err := criteria.Read(home, "demo", 7)
+	if err != nil || !ok || c.PR != 12 || c.Run != "run-1" || len(c.Open()) != 1 {
+		t.Fatalf("%s = %+v (%v, %v), want criterion 1 open, of PR 12 and run-1", criteria.Path(home, "demo", 7), c, ok, err)
 	}
-	if _, err := RecordCriterion(r.in.RunDir, 1, "done", ""); err == nil {
-		t.Error("an outcome other than confirmed or not-met was recorded")
-	}
-	if _, err := RecordCriterion(r.in.RunDir, 2, CriterionConfirmed, ""); err == nil {
-		t.Error("criterion 2, which the run doesn't list, was recorded")
-	}
-	if c, err = RecordCriterion(r.in.RunDir, 1, CriterionConfirmed, "seen on a Mac"); err != nil || len(c.Open()) != 0 {
-		t.Fatalf("RecordCriterion = %+v, %v; want no criterion open", c, err)
+	if c, err = criteria.SetOutcome(home, "demo", 7, "run-1", 1, criteria.Confirmed, "seen on a Mac"); err != nil || len(c.Open()) != 0 {
+		t.Fatalf("SetOutcome = %+v, %v; want no criterion open", c, err)
 	}
 	// A readiness after the outcome keeps it.
 	if comment := r.ok(t, ReadinessName, nil).Captures["comment"]; !strings.Contains(comment, "- 1. the app launches on a real Mac: confirmed (seen on a Mac)\n") {
 		t.Errorf("the readiness comment after the outcome:\n%s", comment)
+	}
+	// The record is outside the run folder: deleting the run keeps it.
+	if err := os.RemoveAll(r.in.RunDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := criteria.ForRun(home, "demo", 7, "run-1"); err != nil || !ok {
+		t.Errorf("the record after the run folder is deleted: %v, %v; want it kept", ok, err)
 	}
 }
 
@@ -162,7 +167,7 @@ func TestNothingReported(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.in.RunDir, ReportedFile)); !os.IsNotExist(err) {
 		t.Errorf("%s: %v; want none written", ReportedFile, err)
 	}
-	text := whatWasNotDone(Reports{}, Criteria{})
+	text := whatWasNotDone(Reports{}, criteria.Record{})
 	if !strings.Contains(text, "### Reported problems\nNone: no step reported a problem it didn't fix.\n") || !strings.Contains(text, "### Criteria not confirmed\nNone.\n") {
 		t.Errorf("whatWasNotDone = %q", text)
 	}

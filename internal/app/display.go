@@ -84,6 +84,10 @@ const (
 	// mainSave starts a save-contracts run, Argv with Params, for the files
 	// a completed setup run left uncommitted (#191).
 	mainSave = "save_contracts"
+	// mainRecordOutcomes opens the Run screen's Output tab, where the
+	// operator records the outcome of each criterion the completed run
+	// couldn't confirm (J3.10, J5.7).
+	mainRecordOutcomes = "record_outcomes"
 )
 
 // mainAction is the one blue button: an allowed action's ID, or a place
@@ -254,6 +258,10 @@ type runFacts struct {
 	// for any other run.
 	waitedBy string
 	wait     *quotaWait
+	// unconfirmed counts the criteria a completed run couldn't confirm that
+	// have no outcome yet (J3.10): the run waits for the operator to record
+	// them (J5.7).
+	unconfirmed int
 }
 
 // handoffFacts are what the next step says of an invalid handoff a run is
@@ -447,6 +455,13 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 				main = &mainAction{ID: mainApprove, Label: first.Label, Short: "Approve", Argv: []string{"run", approveContracts}, Params: first.Values}
 			}
 			return milestoneDone(info, m, main)
+		}
+		if f.unconfirmed > 0 {
+			// Criteria the run couldn't confirm wait for their outcomes, after
+			// the merge too: the issue stays open until then (J3.10, J5.7).
+			return nextStep{Headline: "Done. " + plural(f.unconfirmed, "criterion is", "criteria are") + " not confirmed",
+				Line: "Record the outcome of each, confirmed or not met: ProdCaptain posts it on the issue, and closes the issue once every criterion is confirmed. A criterion not met leaves the issue open, for a new delivery.",
+				Tone: toneAttention, Main: &mainAction{ID: mainRecordOutcomes, Label: "Record outcomes", Short: "Record"}}
 		}
 		if len(f.next) > 0 {
 			// The hand-off: Start a run on the chosen goal or issue, prefilled;
@@ -928,7 +943,14 @@ type runRow struct {
 	// Open is the label of the button that opens the run's screen.
 	Open    string   `json:"open"`
 	Actions []action `json:"actions"`
+	// Waiting marks a completed run with criteria not confirmed: it is listed
+	// under Waiting for you, and counted there, with Record outcomes as its
+	// main action (J5.7).
+	Waiting bool `json:"waiting,omitempty"`
 }
+
+// waits tells whether the row is listed under Waiting for you (J5.7).
+func (r runRow) waits() bool { return r.DisplayStatus == displayWaiting || r.Waiting }
 
 // rowOf is the row of a run, from what rowFacts reads of it.
 func rowOf(info runs.Info, f runFacts) runRow {
@@ -951,6 +973,7 @@ func rowOf(info runs.Info, f runFacts) runRow {
 	if r.DisplayStatus == displayFailed {
 		r.Open = "See what failed"
 	}
+	r.Waiting = r.DisplayStatus == displayCompleted && f.unconfirmed > 0
 	return r
 }
 

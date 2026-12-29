@@ -352,6 +352,7 @@ type settings struct {
 type milestoneRun struct {
 	in       steps.Input
 	run      runs.Run
+	home     string // the ProdCaptain home
 	gh       ghx.Client
 	clock    ghx.Clock
 	children Children
@@ -441,7 +442,7 @@ func (r Runner) open(in steps.Input) (*milestoneRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &milestoneRun{in: in, run: run, clock: r.Clock, children: r.Children, power: r.Power,
+	m := &milestoneRun{in: in, run: run, home: home, clock: r.Clock, children: r.Children, power: r.Power,
 		gh:  ghx.Client{Dir: in.ProjectRoot, Env: append(slices.Clone(env), "LC_ALL=C"), Clock: r.Clock},
 		git: gitx.Repo{Dir: in.ProjectRoot, Env: append(slices.Clone(env), "LC_ALL=C"), NoHooks: true}}
 	if m.power == nil {

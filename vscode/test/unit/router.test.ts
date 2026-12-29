@@ -40,7 +40,10 @@ describe('router', () => {
     const form = { screen: 'run', runId: 'r1', form: 'add_check' };
     assert.deepEqual(parseMessage({ type: 'navigate', route: form }), { type: 'navigate', route: form });
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'run', runId: 'r1', form: 'add_check' })), ['status', 'r1', '--graph', '--json']);
-    for (const bad of [{ screen: 'run', runId: 'r1', form: 'answer' }, { screen: 'home', form: 'add_check' }, { screen: 'contracts', for: 'r1', form: 'add_check' }]) {
+    // Or on its criteria not confirmed, as Record outcomes opens it (issue 289).
+    const outcomes = { screen: 'run', runId: 'r1', form: 'record_outcomes' };
+    assert.deepEqual(parseMessage({ type: 'navigate', route: outcomes }), { type: 'navigate', route: outcomes });
+    for (const bad of [{ screen: 'run', runId: 'r1', form: 'answer' }, { screen: 'home', form: 'add_check' }, { screen: 'contracts', for: 'r1', form: 'add_check' }, { screen: 'home', form: 'record_outcomes' }]) {
       assert.throws(() => parseMessage({ type: 'navigate', route: bad }), Refusal, JSON.stringify(bad));
     }
     const pick = parseMessage({ type: 'pick', kind: 'issues' });

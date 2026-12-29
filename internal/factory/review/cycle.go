@@ -1018,16 +1018,17 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	// The criteria the implementation couldn't confirm are the run's result,
-	// after the merge too, until each has its outcome (J3.10).
+	// after the merge too, until each has its outcome (J3.10): kept in the
+	// issue's record, which outlives the run.
 	issue := 0
 	if x, err := fetch.ReadIssue(r.in.RunDir); err == nil {
 		issue = x.Number
 	}
-	criteria, err := recordCriteria(r.in.RunDir, issue, ledger.PR.Number)
+	unconfirmed, err := r.recordCriteria(issue, ledger.PR.Number)
 	if err != nil {
 		return steps.Result{}, err
 	}
-	comment := Comment(r.in.RunDir, s, f, c, tree, found) + whatWasNotDone(reports, criteria)
+	comment := Comment(r.in.RunDir, s, f, c, tree, found) + whatWasNotDone(reports, unconfirmed)
 	captures := map[string]string{"outcome": s.Outcome, "file": r.path(ReadinessFile), "head_sha": head, "comment": comment}
 	if s.Independence != nil {
 		captures["independence"] = *s.Independence

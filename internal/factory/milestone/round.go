@@ -257,7 +257,8 @@ var notSlug = regexp.MustCompile(`[^a-z0-9-]+`)
 // round is milestone.round (J3b.8, ADR-027), after the report: it decides
 // the round before the first issue. Its issues are every open issue the run
 // may deliver, whatever the report's result: not labelled to be excluded, at
-// a ready Project Status, and with no open pull request from an earlier run
+// a ready Project Status, with no open pull request from an earlier run, and
+// no merged one whose criteria not confirmed wait for their outcomes
 // (outOfRun). An issue blocked by
 // another one is in it: it becomes eligible in the same run. With none, there
 // is no round, RoundFile says why, and the run has nothing to deliver. With
@@ -339,7 +340,7 @@ func (m *milestoneRun) newRound(ctx context.Context) (Round, error) {
 	if err != nil {
 		return Round{}, err
 	}
-	earlier, err := m.openPRs(ctx)
+	earlier, err := m.earlierWork(ctx)
 	if err != nil {
 		return Round{}, err
 	}

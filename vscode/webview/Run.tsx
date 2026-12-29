@@ -13,7 +13,7 @@ import { AskPanel, isAskPark } from './Ask';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
 import { AddCheckForm, ChecksPanel, isChecksPark } from './Checks';
-import type { Action, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestoneRound, Publication, PublishedIssue, RunContract, RunView } from './protocol';
+import type { Action, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestoneRound, Publication, PublishedIssue, RunContract, RunForm, RunView, UnconfirmedCriterion } from './protocol';
 import type { Host } from './App';
 import { criterionText, skippedText } from './protocol';
 
@@ -22,7 +22,7 @@ type Tab = 'steps' | 'step' | 'output' | 'variables';
 const TAB_LABELS: Record<Tab, string> = { steps: 'Steps', step: 'This step', output: 'Output', variables: 'Variables' };
 
 /** The places a main action opens on this screen, and the tab each is on. */
-const PLACES: Record<string, Tab> = { review: 'step', question: 'step', output: 'output' };
+const PLACES: Record<string, Tab> = { review: 'step', question: 'step', output: 'output', record_outcomes: 'output' };
 
 export function Run({
   view,
@@ -36,14 +36,15 @@ export function Run({
   send: Send;
   host: Host;
   narrow: boolean;
-  form?: 'add_check';
+  form?: RunForm;
   /** Called once the screen is built on its route's form, so no reload opens it again. */
   onOpened?: () => void;
 }) {
   // The step the operator picked: none yet (undefined), a step, or none
   // once they unpicked one (null). Until then it is the step the run is at.
   const [picked, setPicked] = useState<string | null>();
-  const [tab, setTab] = useState<Tab>('step');
+  // Record outcomes opens the screen on Output, where the criteria are (J5.7, issue 289).
+  const [tab, setTab] = useState<Tab>(form === 'record_outcomes' ? 'output' : 'step');
   const [pending, send] = usePending(post);
   // Add a check's form, once its button is pressed, or from the start when
   // the route asks for it, as the sidebar's Add a check does (J1.4, issue 198).
@@ -767,6 +768,31 @@ const ENDED = ['completed', 'abandoned'];
  * Go says whether there is any (issue 190); "no output yet" only while the run
  * can still produce some.
  */
+/**
+ * Record the outcome of a criterion not confirmed (J3.10): confirmed or not
+ * met, with an optional note, as `prodcaptain criteria <run> <n> <outcome>
+ * --note=<text>` records it.
+ */
+function RecordOutcome({ runId, criterion, send }: { runId: string; criterion: UnconfirmedCriterion; send: Send }) {
+  const [note, setNote] = useState('');
+  const record = (outcome: 'confirmed' | 'not-met') => {
+    const params: Record<string, string> = note.trim() ? { note: note.trim() } : {};
+    send(['criteria', runId, String(criterion.n), outcome], params);
+  };
+  return (
+    <span className="record-outcome" data-record={criterion.n}>
+      {' '}
+      <input type="text" aria-label={`Note on criterion ${criterion.n}`} placeholder="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} />{' '}
+      <button data-outcome="confirmed" onClick={() => record('confirmed')}>
+        Confirmed
+      </button>{' '}
+      <button data-outcome="not-met" onClick={() => record('not-met')}>
+        Not met
+      </button>
+    </span>
+  );
+}
+
 function Output({ view, host, send, onAddCheck }: { view: RunView; host: Host; send: Send; onAddCheck: (m: MainAction) => void }) {
   const { summary, next_actions: next, contracts, publication, approved, continued, milestone } = view;
   const { handoff, answer, pr } = summary ?? {};
@@ -815,13 +841,15 @@ function Output({ view, host, send, onAddCheck }: { view: RunView; host: Host; s
           <ul className="run-criteria">
             {view.criteria.map((c) => (
               <li key={c.n} data-criterion={c.n} className={c.outcome === null ? 'skipped' : undefined}>
-                {criterionText(c)}
+                <span className="criterion-text">{criterionText(c)}</span>
+                {c.outcome === null ? <RecordOutcome runId={view.run_id} criterion={c} send={send} /> : null}
               </li>
             ))}
           </ul>
           {view.criteria.some((c) => c.outcome === null) ? (
             <p className="quiet">
-              Record each outcome with <code>prodcaptain criteria {view.run_id} &lt;n&gt; confirmed|not-met</code>.
+              Record each outcome here, or with <code>prodcaptain criteria {view.run_id} &lt;n&gt; confirmed|not-met</code>. ProdCaptain posts it on the issue, and
+              closes the issue once every criterion is confirmed. An outcome is your input, never an approval.
             </p>
           ) : null}
         </>

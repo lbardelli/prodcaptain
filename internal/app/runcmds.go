@@ -22,6 +22,7 @@ import (
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/journeys"
@@ -98,39 +99,6 @@ func parseRunFlags(cmd string, args []string, allowed ...string) (runFlags, erro
 		}
 	}
 	return f, nil
-}
-
-// recordCriterion is `prodcaptain criteria <run> <n> confirmed|not-met
-// [--note=<text>]`: it records the outcome of criterion n of those the run
-// couldn't confirm (J3.10), which status then shows in place of not
-// confirmed.
-func (a *app) recordCriterion(home string, args []string) (any, error) {
-	f, err := parseRunFlags("criteria", args, "--note")
-	if err != nil {
-		return nil, err
-	}
-	if len(f.words) != 3 {
-		return nil, errf(KindInvalidInput, "criteria needs a run ID, a criterion's number and its outcome, %s or %s\n%s", review.CriterionConfirmed, review.CriterionNotMet, runUsage)
-	}
-	a.runID = f.words[0]
-	n, err := strconv.Atoi(f.words[1])
-	if err != nil {
-		return nil, errf(KindInvalidInput, "criteria takes a criterion's number, not %q\n%s", f.words[1], runUsage)
-	}
-	dir, err := runs.Find(home, a.runID)
-	if err != nil {
-		return nil, runError(err, "")
-	}
-	c, err := review.RecordCriterion(dir, n, f.words[2], f.values["--note"])
-	if err != nil {
-		return nil, errf(KindInvalidInput, "%v; see `prodcaptain status %s`", err, a.runID)
-	}
-	open := c.Open()
-	a.text("criterion %d of run %s: %s", n, a.runID, c.Criteria[n-1].Line())
-	if len(open) > 0 {
-		a.text("%d criteria still not confirmed", len(open))
-	}
-	return c, nil
 }
 
 // runCommand runs one of the run commands (journeys J5 and J10).
@@ -675,7 +643,7 @@ type runView struct {
 	Checks    []checks.Recorded `json:"checks,omitempty"`
 	// Criteria are the criteria the run couldn't confirm, each with its
 	// outcome once recorded: listed after the merge too (J3.10, #289).
-	Criteria []review.Criterion `json:"criteria,omitempty"`
+	Criteria []criteria.Criterion `json:"criteria,omitempty"`
 }
 
 // showDelivered adds to view, and prints, what the run's delivery proved and
@@ -689,17 +657,17 @@ func (a *app) showDelivered(view *runView, runID, dir string) error {
 			a.text("    %s", c.Line())
 		}
 	}
-	criteria, ok, err := review.ReadCriteria(dir)
-	if err != nil || !ok || len(criteria.Criteria) == 0 {
+	record, ok, err := runCriteria(dir, runID)
+	if err != nil || !ok || len(record.Criteria) == 0 {
 		return err
 	}
-	view.Criteria = criteria.Criteria
-	if open := len(criteria.Open()); open > 0 {
-		a.text("  %d criteria not confirmed: record each outcome with `prodcaptain criteria %s <n> %s|%s [--note=<text>]`", open, runID, review.CriterionConfirmed, review.CriterionNotMet)
+	view.Criteria = record.Criteria
+	if open := len(record.Open()); open > 0 {
+		a.text("  %d criteria not confirmed: record each outcome with `prodcaptain criteria %s <n> %s|%s [--note=<text>]`", open, runID, criteria.Confirmed, criteria.NotMet)
 	} else {
 		a.text("  criteria the run couldn't confirm, each with its outcome:")
 	}
-	for _, x := range criteria.Criteria {
+	for _, x := range record.Criteria {
 		a.text("    %s", x.Line())
 	}
 	return nil

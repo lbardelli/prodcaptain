@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/steps"
@@ -34,7 +35,9 @@ type issue struct {
 // waits when the run already picked it, when it has an excluded label, the
 // release label always among them, when its Project Status is not one of
 // milestone_runner.ready_statuses, when a pull request from an earlier run
-// is still open on its delivery branch (J3b.1), or while a "Blocked by"
+// is still open on its delivery branch (J3b.1), when an earlier run's merged
+// pull request left criteria not confirmed, until their outcomes are
+// recorded (J3b.1, J3.10), or while a "Blocked by"
 // issue of its Dependencies section is open (OldFactory milestone.go:1085-1191). The
 // ledger records why each one waits.
 //
@@ -81,7 +84,7 @@ func (m *milestoneRun) next(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	earlier, err := m.openPRs(ctx)
+	earlier, err := m.earlierWork(ctx)
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -304,9 +307,8 @@ func (m *milestoneRun) excluded() []string {
 // operator answered is not done yet waits (J3b.8, #288). statuses are the
 // Project Status of each issue, by URL, or nil when the profile selects by
 // none; states are the issues' states by "<owner>/<repo>#<n>", which it adds
-// to; earlier are the open pull requests on issues' delivery branches
-// (openPRs).
-func (m *milestoneRun) waits(ctx context.Context, i issue, round Round, statuses map[string]string, states map[string]string, earlier map[int]openPR) (string, error) {
+// to; earlier is what earlier runs left on the issues (earlierWork).
+func (m *milestoneRun) waits(ctx context.Context, i issue, round Round, statuses map[string]string, states map[string]string, earlier earlierWork) (string, error) {
 	if it := m.ledger.item(i.Number); it != nil {
 		switch {
 		case it.State == StateSkipped:
@@ -356,10 +358,11 @@ func (m *milestoneRun) waits(ctx context.Context, i issue, round Round, statuses
 // outOfRun says why the open issue i is not one this run delivers, whatever
 // the issues blocking it do, or "" when it is: it has an excluded label, the
 // release label always among them; its Project Status is not one of
-// milestone_runner.ready_statuses; or a pull request from an earlier run is
-// still open on its delivery branch (J3b.1). statuses and earlier are as
-// waits takes them.
-func (m *milestoneRun) outOfRun(i issue, statuses map[string]string, earlier map[int]openPR) string {
+// milestone_runner.ready_statuses; a pull request from an earlier run is
+// still open on its delivery branch; or an earlier run's merged pull request
+// left criteria not confirmed, which wait for their outcomes (J3b.1, J3.10).
+// statuses and earlier are as waits takes them.
+func (m *milestoneRun) outOfRun(i issue, statuses map[string]string, earlier earlierWork) string {
 	for _, l := range i.Labels {
 		if slices.ContainsFunc(m.excluded(), func(x string) bool { return strings.EqualFold(x, l.Name) }) {
 			return "label " + l.Name
@@ -377,10 +380,68 @@ func (m *milestoneRun) outOfRun(i issue, statuses map[string]string, earlier map
 			return "Project Status " + s
 		}
 	}
-	if pr, ok := earlier[i.Number]; ok {
+	if pr, ok := earlier.open[i.Number]; ok {
 		return fmt.Sprintf("pull request #%d from an earlier run is still open: merge or close it, and a new run delivers #%d only once it is closed", pr.Number, i.Number)
 	}
+	if r, ok := earlier.unconfirmed[i.Number]; ok {
+		open := r.Open()
+		lines := make([]string, len(open))
+		for k, x := range open {
+			lines[k] = x.Line()
+		}
+		return fmt.Sprintf("merged pull request #%d left criteria not confirmed (%s): record each outcome with `prodcaptain criteria %s <n> %s|%s`, and a new run delivers #%d only once a criterion is not met",
+			r.PR, strings.Join(lines, "; "), r.Run, criteria.Confirmed, criteria.NotMet, i.Number)
+	}
 	return ""
+}
+
+// earlierWork is what earlier runs left on the milestone's issues, which a
+// new run never delivers again (J3b.1): the open pull requests on their
+// delivery branches (openPRs), and the merged pull requests whose criteria
+// not confirmed wait for their outcomes (J3.10), by issue.
+type earlierWork struct {
+	open        map[int]openPR
+	unconfirmed map[int]criteria.Record
+}
+
+// earlierWork reads what earlier runs left on the issues: the open pull
+// requests from GitHub, and each record of criteria with no outcome yet
+// whose pull request GitHub shows as merged. A record whose pull request is
+// still open waits for it already; one whose pull request was closed without
+// a merge left nothing on the base branch.
+func (m *milestoneRun) earlierWork(ctx context.Context) (earlierWork, error) {
+	open, err := m.openPRs(ctx)
+	if err != nil {
+		return earlierWork{}, err
+	}
+	w := earlierWork{open: open, unconfirmed: map[int]criteria.Record{}}
+	records, err := criteria.List(m.home, m.run.Project)
+	if err != nil {
+		return earlierWork{}, err
+	}
+	for _, r := range records {
+		if len(r.Open()) == 0 || r.PR <= 0 || !strings.EqualFold(r.Repo, m.ledger.Repo) {
+			continue
+		}
+		if _, ok := open[r.Issue]; ok {
+			continue
+		}
+		out, err := m.gh.Read(ctx, "api", "repos/"+m.ledger.Repo+"/pulls/"+strconv.Itoa(r.PR))
+		if err != nil {
+			return earlierWork{}, err
+		}
+		var pr struct {
+			Number int  `json:"number"`
+			Merged bool `json:"merged"`
+		}
+		if err := json.Unmarshal(out, &pr); err != nil || pr.Number != r.PR {
+			return earlierWork{}, fmt.Errorf("gh api pull request #%d: no pull request in its answer", r.PR)
+		}
+		if pr.Merged {
+			w.unconfirmed[r.Issue] = r
+		}
+	}
+	return w, nil
 }
 
 // openPR is an open pull request on an issue's delivery branch.

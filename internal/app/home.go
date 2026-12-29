@@ -517,7 +517,13 @@ func sidebar(rows []runRow) homeSidebar {
 	for _, g := range runGroups {
 		group := runGroup{ID: g.id, Label: g.label, Tone: g.tone, Runs: []runRow{}}
 		for _, r := range rows {
-			if slices.Contains(g.statuses, r.DisplayStatus) {
+			// A completed run with criteria not confirmed waits for the
+			// operator: it is under Waiting for you, not Completed (J5.7).
+			in := slices.Contains(g.statuses, r.DisplayStatus) && !r.Waiting
+			if g.id == waitingGroup {
+				in = r.waits()
+			}
+			if in {
 				group.Runs = append(group.Runs, r)
 			}
 		}
@@ -528,13 +534,16 @@ func sidebar(rows []runRow) homeSidebar {
 	return out
 }
 
+// waitingGroup is the sidebar's Waiting for you group (J5.7).
+const waitingGroup = "waiting"
+
 // runGroups are the sidebar's groups of runs, in their order, each with the
 // display statuses it holds and the tone of its heading.
 var runGroups = []struct {
 	id, label, tone string
 	statuses        []string
 }{
-	{"waiting", "Waiting for you", toneAttention, []string{displayWaiting}},
+	{waitingGroup, "Waiting for you", toneAttention, []string{displayWaiting}},
 	{"running", "Running", toneWorking, []string{displayRunning}},
 	{"stopped", "Stopped or failed", toneProblem, []string{displayStopped, displayFailed}},
 	{"completed", "Completed", toneDone, []string{displayCompleted}},
@@ -545,10 +554,10 @@ var runGroups = []struct {
 func homeRunsOf(rows []runRow) homeRuns {
 	out := homeRuns{Waiting: []runRow{}, InProgress: []runRow{}}
 	for _, r := range rows {
-		switch r.DisplayStatus {
-		case displayWaiting:
+		switch {
+		case r.waits():
 			out.Waiting = append(out.Waiting, r)
-		case displayRunning, displayStopped, displayFailed:
+		case r.DisplayStatus == displayRunning, r.DisplayStatus == displayStopped, r.DisplayStatus == displayFailed:
 			out.InProgress = append(out.InProgress, r)
 		}
 	}

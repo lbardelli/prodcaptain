@@ -12,7 +12,10 @@ import (
 	"strings"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
 	"prodcaptain/internal/schema"
 )
 
@@ -27,15 +30,14 @@ import (
 //     keeps each one with its outcome: a new review's binding removes the
 //     remediation handoffs that reported them. review.readiness refuses while
 //     one has no outcome, and the readiness comment lists each with it.
-//   - The criteria not confirmed go to criteria.json, in the run folder, the
-//     run's result, which lists them as not confirmed, after the merge too,
-//     until `prodcaptain criteria` records each one's outcome.
+//   - The criteria not confirmed go to the issue's record under the
+//     ProdCaptain home (package criteria), which outlives the run: the run's
+//     result lists them as not confirmed, after the merge too, until
+//     `prodcaptain criteria` records each one's outcome.
 
-// The records of what a delivery didn't do, in the run folder.
-const (
-	ReportedFile = "reported-problems.json"
-	CriteriaFile = "criteria.json"
-)
+// ReportedFile is the record of the problems the run's steps reported, in
+// the run folder.
+const ReportedFile = "reported-problems.json"
 
 // The outcomes a review gives a reported problem.
 const (
@@ -249,7 +251,7 @@ func (r *reviewRun) reportsProblems() (bool, error) {
 // whatWasNotDone is the readiness comment's sections of what the delivery
 // didn't do: each reported problem with its outcome, and the criteria not
 // confirmed (J3.9).
-func whatWasNotDone(s Reports, c Criteria) string {
+func whatWasNotDone(s Reports, c criteria.Record) string {
 	var b strings.Builder
 	b.WriteString("\n### Reported problems\n")
 	if len(s.Problems) == 0 {
@@ -262,7 +264,7 @@ func whatWasNotDone(s Reports, c Criteria) string {
 	if len(c.Criteria) == 0 {
 		b.WriteString("None.\n")
 	} else {
-		fmt.Fprintf(&b, "The pull request names the issue as `Part of`: its merge leaves the issue open until each outcome is recorded with `prodcaptain criteria <run> <n> %s|%s`.\n", CriterionConfirmed, CriterionNotMet)
+		fmt.Fprintf(&b, "The pull request names the issue as `Part of`: its merge leaves the issue open until each outcome is recorded with `prodcaptain criteria %s <n> %s|%s`, which posts it on the issue and closes the issue once every criterion is confirmed.\n", c.Run, criteria.Confirmed, criteria.NotMet)
 	}
 	for _, x := range c.Criteria {
 		b.WriteString("- " + x.Line() + "\n")
@@ -270,115 +272,34 @@ func whatWasNotDone(s Reports, c Criteria) string {
 	return b.String()
 }
 
-// Criterion is one acceptance criterion the run couldn't confirm, and its
-// outcome once recorded: confirmed or not met, with the operator's note.
-type Criterion struct {
-	N         int     `json:"n"`
-	Criterion string  `json:"criterion"`
-	Outcome   *string `json:"outcome"`
-	Note      string  `json:"note"`
-}
-
-// The outcomes of a criterion not confirmed (J3.10).
-const (
-	CriterionConfirmed = "confirmed"
-	CriterionNotMet    = "not-met"
-)
-
-// Criteria is criteria.json: the criteria the run's implementation couldn't
-// confirm, with the issue and the pull request.
-type Criteria struct {
-	Issue    int         `json:"issue"`
-	PR       int         `json:"pr"`
-	Criteria []Criterion `json:"criteria"`
-}
-
-// Open is the criteria with no outcome yet.
-func (c Criteria) Open() []Criterion {
-	var out []Criterion
-	for _, x := range c.Criteria {
-		if x.Outcome == nil {
-			out = append(out, x)
-		}
-	}
-	return out
-}
-
-// Line is a criterion as the readiness comment and status list it.
-func (x Criterion) Line() string {
-	if x.Outcome == nil {
-		return fmt.Sprintf("%d. %s: not confirmed", x.N, oneLine(x.Criterion))
-	}
-	line := fmt.Sprintf("%d. %s: %s", x.N, oneLine(x.Criterion), *x.Outcome)
-	if strings.TrimSpace(x.Note) != "" {
-		line += " (" + oneLine(x.Note) + ")"
-	}
-	return line
-}
-
-// ReadCriteria reads the run's criteria.json; ok is false when the run has
-// none.
-func ReadCriteria(runDir string) (c Criteria, ok bool, err error) {
-	data, err := os.ReadFile(runDirPath(runDir, CriteriaFile)) // #nosec G304 -- the run's own folder
-	if errors.Is(err, fs.ErrNotExist) {
-		return c, false, nil
+// recordCriteria records, at readiness, the criteria the implementation's
+// handoff lists as not confirmed, in the issue's record under the ProdCaptain
+// home (criteria.Save), as deliver.pr did: a run whose deliver.pr ran before
+// the record existed gets it here. It keeps each outcome already recorded for
+// the same criterion of the same pull request.
+func (r *reviewRun) recordCriteria(issue, pr int) (criteria.Record, error) {
+	h, err := handoff.Read(r.in.RunDir)
+	if errors.Is(err, fs.ErrNotExist) || issue <= 0 {
+		return criteria.Record{}, nil
 	}
 	if err != nil {
-		return c, false, err
+		return criteria.Record{}, err
 	}
-	if err := json.Unmarshal(data, &c); err != nil {
-		return c, false, fmt.Errorf("%s: %w", runDirPath(runDir, CriteriaFile), err)
-	}
-	return c, true, nil
-}
-
-// recordCriteria writes criteria.json from the implementation's handoff, at
-// readiness, keeping each outcome already recorded for the same criterion.
-func recordCriteria(runDir string, issue, pr int) (Criteria, error) {
-	h, err := handoff.Read(runDir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return Criteria{}, nil
-	}
+	run, err := runs.ReadRun(r.in.RunDir)
 	if err != nil {
-		return Criteria{}, err
+		return criteria.Record{}, fmt.Errorf("read the run: %w", err)
 	}
-	old, _, err := ReadCriteria(runDir)
+	home, err := profile.Home(os.Getenv)
 	if err != nil {
-		return Criteria{}, err
+		return criteria.Record{}, err
 	}
-	c := Criteria{Issue: issue, PR: pr, Criteria: []Criterion{}}
-	for i, text := range h.CriteriaNotConfirmed {
-		x := Criterion{N: i + 1, Criterion: text}
-		for _, o := range old.Criteria {
-			if o.Criterion == text {
-				x.Outcome, x.Note = o.Outcome, o.Note
-			}
-		}
-		c.Criteria = append(c.Criteria, x)
-	}
-	if len(c.Criteria) == 0 {
-		return c, nil
-	}
-	return c, stateio.WriteJSONDurable(runDirPath(runDir, CriteriaFile), c)
-}
-
-// RecordCriterion records criterion n's outcome, confirmed or not-met, with
-// the operator's note, in the run's criteria.json (J3.10). An outcome is
-// input, never an approval.
-func RecordCriterion(runDir string, n int, outcome, note string) (Criteria, error) {
-	if outcome != CriterionConfirmed && outcome != CriterionNotMet {
-		return Criteria{}, fmt.Errorf("the outcome must be %s or %s, not %q", CriterionConfirmed, CriterionNotMet, outcome)
-	}
-	c, ok, err := ReadCriteria(runDir)
+	p, err := profile.Load(home, run.Project)
 	if err != nil {
-		return c, err
+		return criteria.Record{}, err
 	}
-	if !ok || len(c.Criteria) == 0 {
-		return c, errors.New("the run lists no criterion as not confirmed")
+	repo, _, err := p.GitHub()
+	if err != nil {
+		return criteria.Record{}, err
 	}
-	if n < 1 || n > len(c.Criteria) {
-		return c, fmt.Errorf("the run lists criteria 1 to %d, not %d", len(c.Criteria), n)
-	}
-	c.Criteria[n-1].Outcome, c.Criteria[n-1].Note = &outcome, strings.TrimSpace(note)
-	return c, stateio.WriteJSONDurable(runDirPath(runDir, CriteriaFile), c)
+	return criteria.Save(home, run.Project, repo, issue, pr, r.in.RunID(), h.CriteriaNotConfirmed)
 }

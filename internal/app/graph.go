@@ -358,6 +358,12 @@ func rowFacts(info runs.Info) runFacts {
 	if info.Status == string(model.ParkApproval) {
 		f.gateDocs = len(gateParkDocs(info.Park))
 	}
+	if info.Status == runs.Completed && info.Dir != "" {
+		// Criteria the run couldn't confirm, with no outcome yet (J3.10).
+		if r, ok, err := runCriteria(info.Dir, info.ID); err == nil && ok {
+			f.unconfirmed = len(r.Open())
+		}
+	}
 	if info.Status == runs.Completed || info.Status == runs.Abandoned || info.Dir == "" {
 		return f
 	}

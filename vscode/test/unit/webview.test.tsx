@@ -1358,9 +1358,18 @@ describe('webview', function () {
       assert.equal(text('[data-check="none"]'), 'none PASS no test skipped');
       assert.equal(text('[data-check="unknown"]'), 'unknown PASS skipped tests unknown: the check names no format of its output to read them from');
       assert.equal(text('[data-check="unknown"]').includes('no test skipped'), false);
-      assert.equal(text('[data-criterion="1"]'), '1. The app launches on a real Mac: not confirmed');
+      assert.equal(text('[data-criterion="1"] .criterion-text'), '1. The app launches on a real Mac: not confirmed');
       assert.equal(text('[data-criterion="2"]'), '2. Android shows the screen: not-met (blank screen)');
       assert.equal(text('.run-output').includes(`prodcaptain criteria ${run.run_id} <n> confirmed|not-met`), true);
+      // Issue 289 (J3.10): each criterion with no outcome is recorded here,
+      // with its note; one with an outcome offers nothing.
+      assert.ok(m.container.querySelector('[data-criterion="2"] .record-outcome') === null, 'no record on a criterion with an outcome');
+      type(m.container.querySelector<HTMLInputElement>('[data-record="1"] input')!, ' seen on a Mac ');
+      click(m.container.querySelector('[data-record="1"] [data-outcome="confirmed"]')!);
+      assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['criteria', run.run_id, '1', 'confirmed', '--note=seen on a Mac', '--json']);
+      type(m.container.querySelector<HTMLInputElement>('[data-record="1"] input')!, '');
+      click(m.container.querySelector('[data-record="1"] [data-outcome="not-met"]')!);
+      assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['criteria', run.run_id, '1', 'not-met', '--json']);
     });
 
     it("goes to the documents or the question with the main action, and the completed run's output", () => {
@@ -2150,6 +2159,45 @@ describe('webview', function () {
       assert.equal(reloaded.container.querySelector('.add-check-form') === null, true);
       deliver({ type: 'snapshot', route, envelope: envelope2, navigation: 3 });
       assert.equal(field(reloaded, '.add-check-form', 0, 'check-id').value, 'unit');
+    });
+
+    // Issue 289 (J5.7): a completed run with criteria not confirmed waits for
+    // the operator. Record outcomes, on Home and in the sidebar, opens its
+    // screen on the Output tab, where they are.
+    it('records the outcomes of a completed run waiting for them, from Home and the sidebar', () => {
+      const outcomes: MainAction = { id: 'record_outcomes', label: 'Record outcomes', short: 'Record' };
+      const waitingRow = (rows: RunRow[]) => {
+        const row = rows.find((r) => r.run_id === 'run-blocked')!;
+        row.display_status = 'completed';
+        row.waiting = true;
+        row.next_step.main = outcomes;
+        return row;
+      };
+      const envelope = fixture('home');
+      waitingRow((envelope.result as HomeView).runs.waiting);
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope });
+      click(m.container.querySelector('[data-run="run-blocked"] [data-main="record_outcomes"]')!);
+      const route = { screen: 'run', runId: 'run-blocked', form: 'record_outcomes' } as Route;
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route });
+
+      const s = mount('sidebar');
+      const home = fixture('home').result as HomeView;
+      waitingRow(home.sidebar.groups.find((g) => g.id === 'waiting')!.runs);
+      deliver({ type: 'home', home, live: 'on' });
+      assert.equal(s.container.querySelector('[data-run="run-blocked"] [data-action="record_outcomes"]')?.textContent, 'Record');
+      click(s.container.querySelector('[data-run="run-blocked"] [data-action="record_outcomes"]')!);
+      assert.deepEqual(s.posted[s.posted.length - 1], { type: 'navigate', route });
+
+      // That route opens the run's screen on Output, with its criteria.
+      const p = mount();
+      const done = fixture('status-completed');
+      const run = done.result as RunView;
+      run.has_output = true;
+      run.next_step.main = outcomes;
+      run.criteria = [{ n: 1, criterion: 'The app launches on a real Mac', outcome: null, note: '' }];
+      deliver({ type: 'snapshot', route: { ...route, runId: run.run_id }, envelope: done, navigation: 1 });
+      assert.equal(p.container.querySelector('.run-output [data-record="1"]') !== null, true, 'the Output tab, with the criterion to record');
     });
 
     it("opens the sidebar's form once its run is drawn: not used up by a failed read, nor by a snapshot replaced before it was drawn (R4-1)", () => {

@@ -134,7 +134,7 @@ const usage = `usage:
   prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]   (a long value, such as goal, also as <param>-file=<path>: the run keeps the file's text)
   prodcaptain runs [--status <status>[,<status>...]] [--json]   (every run, the newest first; --status keeps those that show one of them)
   prodcaptain status <run> [--follow] [--graph] [--json]
-  prodcaptain criteria <run> <n> confirmed|not-met [--note=<text>] [--json]   (records the outcome of criterion n of those the run couldn't confirm, which status lists until each has one)
+  prodcaptain criteria <run> <n> confirmed|not-met [--note=<text>] [--json]   (records the outcome of criterion n of those the run couldn't confirm, which status lists until each has one; posts it on the issue, and closes the issue once every criterion is confirmed)
   prodcaptain watch --json   (one JSON line per change: runs_changed, run_event, config_changed, after a first runs_changed once it has looked; until stdin closes or its parent dies)
   prodcaptain delete <run> [--json]   (removes the folder of an abandoned or completed run; nothing in git or on GitHub)
   prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground; resume also --from <node>, --role <role>, --provider <provider>, --model <model> and --account <n>)

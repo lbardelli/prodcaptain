@@ -221,8 +221,8 @@ function RunItem({ row, pending, send, navigate }: { row: RunRow; pending: boole
             {also.label}
           </button>
         ) : null}
-        {row.display_status === 'waiting' && main ? <MainButton row={row} pending={pending} send={send} open={open} navigate={navigate} onAddCheck={() => setAdding(main)} /> : null}
-        {row.display_status !== 'waiting' && inline ? (
+        {(row.display_status === 'waiting' || row.waiting) && main ? <MainButton row={row} pending={pending} send={send} open={open} navigate={navigate} onAddCheck={() => setAdding(main)} /> : null}
+        {row.display_status !== 'waiting' && !row.waiting && inline ? (
           <button className={`action-${inline.id}`} data-action={inline.id} disabled={pending} onClick={() => send(inline.argv)}>
             {inline.id === 'stop' ? 'Stop' : main?.id === inline.id ? main.label : inline.id}
           </button>
@@ -249,6 +249,15 @@ export function MainButton({ row, pending, send, open, navigate, onAddCheck }: {
   if (main.id === 'add_check') {
     return (
       <button className="primary main-action" data-main={main.id} onClick={onAddCheck ?? open}>
+        {main.label}
+      </button>
+    );
+  }
+  // A completed run with criteria not confirmed: Record outcomes opens its
+  // screen on them (J5.7, issue 289).
+  if (main.id === 'record_outcomes') {
+    return (
+      <button className="primary main-action" data-main={main.id} onClick={() => navigate({ screen: 'run', runId: row.run_id, form: 'record_outcomes' })}>
         {main.label}
       </button>
     );
