@@ -547,7 +547,7 @@ func TestDeliverMilestoneRecoversTheWorktree(t *testing.T) {
 echo changed >> a.txt
 echo left > left.txt
 : > `+quote(lock)+`
-printf '%s' '{"status":"blocked","reason":"no way on","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[]}' > "$handoff"
+printf '%s' '{"status":"blocked","reason":"no way on","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[],"review":null}' > "$handoff"
 fi
 `)
 	r, park := d.toGate(t, "auto_merge=true")

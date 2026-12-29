@@ -157,7 +157,7 @@ func (r *cycleRun) verify(t *testing.T, n int, verdict string, edit func(map[str
 	t.Helper()
 	v := map[string]any{
 		"baseline_sha": r.reviewed, "head_sha": head(t, r.worktree),
-		"results":           []map[string]any{{"finding_id": f1, "verdict": verdict, "evidence": "line 1 still breaks"}},
+		"results":           []map[string]any{{"finding_id": f1, "verdict": verdict, "evidence": "line 1 still breaks", "criterion": nil}},
 		"rejected_acted_on": []string{}, "unexpected_changes": []map[string]any{}, "new_risks": []map[string]any{},
 		"assumptions": []map[string]any{{"text": "cycle " + string(rune('0'+n)) + " checked line 1", "source": nil}},
 		"follow_ups":  []string{},
@@ -528,8 +528,8 @@ func TestReadinessRefusesUnresolved(t *testing.T) {
 	verdicts := func(f2Verdict string) func(map[string]any) {
 		return func(v map[string]any) {
 			v["results"] = []map[string]any{
-				{"finding_id": f1, "verdict": "resolved", "evidence": "a.txt holds"},
-				{"finding_id": f2, "verdict": f2Verdict, "evidence": "b.txt still logs the key"},
+				{"finding_id": f1, "verdict": "resolved", "evidence": "a.txt holds", "criterion": nil},
+				{"finding_id": f2, "verdict": f2Verdict, "evidence": "b.txt still logs the key", "criterion": nil},
 			}
 		}
 	}

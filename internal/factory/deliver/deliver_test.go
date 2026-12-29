@@ -1194,6 +1194,9 @@ func TestCrashAfterCommit(t *testing.T) {
 	f.certify(t)
 	f.refused(t, CommitName, f.commitInput(), "already carries Factory-Step run-1/commit/1")
 	second := f.input("commit", "pr", "9", "subject", "fix: address\nFactory-Run: forged", "attempt", "2")
+	// A fix round's commit reads the description after it, for the verifier
+	// (#326).
+	f.gh.On(t, "pr view 9 --repo o/r --json body,state", ghtest.Reply{Stdout: `{"body": "Their change.", "state": "OPEN"}`})
 	f.ok(t, CommitName, second, "committed")
 	want = "fix: address Factory-Run: forged\n\nFactory-Run: run-1\nFactory-Step: run-1/commit/2\nFactory-PR: #9"
 	if msg := git(t, f.worktree, "log", "-1", "--format=%B"); msg != want {

@@ -109,6 +109,68 @@ func TestFetchIssue(t *testing.T) {
 	}
 }
 
+// #326: a re-run of a run whose review cycle ended with accepted findings
+// unresolved gives its implementer those findings, with the remedy the
+// challenge narrowed and the invariant, beside the issue; not the ones the
+// last fix round resolved or left as criteria not confirmed. A re-run of that
+// re-run, which reached no review, still has them; a run that is no re-run
+// has none.
+func TestFetchIssueGivesARerunTheUnresolvedFindings(t *testing.T) {
+	t.Parallel()
+	x := setup(t)
+	issue, _ := json.Marshal(map[string]any{"number": 23, "title": "Port the contract", "body": "b", "url": "https://github.com/o/r/issues/23", "labels": []any{}})
+	x.gh.On(t, "issue view 23 --repo o/r --json number,title,body,url,labels", ghtest.Reply{Stdout: string(issue)})
+	folder := filepath.Dir(x.runDir)
+
+	if res := x.run(t, IssueName, "issue", "23"); res.Captures["file"] != ".prodcaptain/runs/run-1/issue.json" {
+		t.Fatalf("a first run's inputs = %q; want the issue alone", res.Captures["file"])
+	}
+
+	// run-0 exhausted its budget with F-1 and F-3 unresolved; F-3 was left as
+	// a criterion not confirmed, and F-2 resolved.
+	parent := filepath.Join(folder, "run-0")
+	writeFile(t, filepath.Join(parent, IssueFile), string(issue))
+	writeFile(t, filepath.Join(parent, reviewCycleFile), `{"accepted": ["F-1", "F-2", "F-3"], "cycles": [{"cycle": 1, "head": "h1", "unresolved_ids": ["F-1", "F-2", "F-3"]},
+  {"cycle": 2, "head": "h2", "unresolved_ids": ["F-1", "F-3"]}], "outcome": "failed", "unconfirmed": [{"finding_id": "F-3", "criterion": "c", "missing": "m"}]}`)
+	writeFile(t, filepath.Join(parent, findingsFile), `{"findings": [
+  {"id": "F-1", "path": "a.go", "line": 3, "severity": "medium", "problem": "the description lists one of three mismatches", "remedy": "list all three"},
+  {"id": "F-2", "path": "b.go", "line": null, "severity": "low", "problem": "p2", "remedy": "r2"},
+  {"id": "F-3", "path": "c.go", "line": null, "severity": "low", "problem": "p3", "remedy": "r3"}]}`)
+	writeFile(t, filepath.Join(parent, decisionsFile), `{"decisions": [{"finding_id": "F-1", "decision": "accepted", "invariant": "the description lists every mismatch", "narrowed_remedy": "list a, b and c"}]}`)
+	rerun := func(id, of string) {
+		t.Helper()
+		data, _ := json.Marshal(runs.Run{ID: id, Workflow: "develop-issue", Project: "demo", Worktree: x.worktree, Parent: of})
+		writeFile(t, filepath.Join(folder, id, runs.RunFile), string(data))
+	}
+	rerun("run-1", "run-0")
+	for _, id := range []string{"run-1", "run-2"} {
+		if id == "run-2" {
+			// run-1 reached no review: its own re-run is given what it was.
+			rerun("run-2", "run-1")
+			x.runDir = filepath.Join(folder, "run-2")
+		}
+		res := x.run(t, IssueName, "issue", "23")
+		want := ".prodcaptain/runs/" + id + "/issue.json,.prodcaptain/runs/" + id + "/" + UnresolvedFile
+		if res.Outcome.Status != steps.StatusOK || res.Captures["file"] != want {
+			t.Fatalf("%s: fetch.issue = %+v, file %q; want ok, with inputs %q", id, res.Outcome, res.Captures["file"], want)
+		}
+		var given Unresolved
+		if err := json.Unmarshal([]byte(read(t, filepath.Join(x.worktree, ".prodcaptain", "runs", id, UnresolvedFile))), &given); err != nil {
+			t.Fatal(err)
+		}
+		if given.Run != "run-0" || len(given.Findings) != 1 || !strings.Contains(given.About, "fix each one") {
+			t.Fatalf("%s: the implementer is given %+v; want F-1 alone, from run-0", id, given)
+		}
+		if f := given.Findings[0]; f.ID != "F-1" || f.Problem != "the description lists one of three mismatches" || f.Remedy != "list a, b and c" ||
+			f.Invariant != "the description lists every mismatch" || f.Path != "a.go" {
+			t.Errorf("%s: F-1 is given as %+v; want its problem, the narrowed remedy and the invariant", id, f)
+		}
+		if st := gittest.Git(t, x.worktree, "status", "--porcelain", "--untracked-files=all"); st != "" {
+			t.Errorf("%s: git status %q; want the copy ignored", id, st)
+		}
+	}
+}
+
 // fetch.pr records the open pull request's head, its merge base with
 // origin/<base> and origin/<base> itself, its body for the reviewer, and the
 // issues it closes, each from its own repository.

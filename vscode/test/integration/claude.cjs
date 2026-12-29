@@ -52,6 +52,7 @@ if (args[0] === '--version') {
         release_checks_due: [],
         unfixed_problems: [],
         criteria_not_confirmed: [],
+        review: null,
       },
     });
   }, 50);

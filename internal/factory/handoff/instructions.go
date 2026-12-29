@@ -51,7 +51,8 @@ const (
   "production_evidence": [],
   "release_checks_due": [],
   "unfixed_problems": [],
-  "criteria_not_confirmed": []
+  "criteria_not_confirmed": [],
+  "review": null
 }`
 	ExampleBlocked = `{
   "status": "blocked",
@@ -66,13 +67,17 @@ const (
   "production_evidence": [],
   "release_checks_due": [],
   "unfixed_problems": [],
-  "criteria_not_confirmed": []
+  "criteria_not_confirmed": [],
+  "review": null
 }`
 )
 
-// unreported drops the fields of #289 from an example, for a snapshot whose
-// schema predates them.
-var unreported = strings.NewReplacer(",\n  \"unfixed_problems\": [],\n  \"criteria_not_confirmed\": []", "")
+// unreviewed drops the field of #326 from an example, and unreported the
+// fields of #289, for a snapshot whose schema predates them.
+var (
+	unreviewed = strings.NewReplacer(",\n  \"review\": null", "")
+	unreported = strings.NewReplacer(",\n  \"unfixed_problems\": [],\n  \"criteria_not_confirmed\": []", "")
+)
 
 // Instructions is what the contract block says of the handoff whenever it
 // asks for one: the handoff schema in schemas, a run's snapshot, which is
@@ -125,7 +130,25 @@ func Instructions(schemas fs.FS) (string, error) {
 		s.WriteString("  couldn't confirm, such as one that needs a real device, one line each:\n")
 		s.WriteString("  the pull request then doesn't close the issue.\n")
 	}
+	review, err := schema.Declares(schemas, "handoff", "review")
+	if err != nil {
+		return "", err
+	}
+	if review {
+		s.WriteString("- `review`: null, except in a fix round of the review cycle. `description` is the Summary of ProdCaptain's block of\n")
+		s.WriteString("  the pull request's description as it must read, in full, or null to leave\n")
+		s.WriteString("  it: ProdCaptain writes it, never you. `proof`: for each finding whose\n")
+		s.WriteString("  remedy is evidence you produced, such as a command's result, the evidence.\n")
+		s.WriteString("  `missing_evidence`: for each finding all that is left of which is evidence\n")
+		s.WriteString("  for an acceptance criterion that no step of the run can produce (never one\n")
+		s.WriteString("  a registered check can), the criterion, what is missing and why.\n")
+		s.WriteString("  `operator_needed`: for each finding no step can fix, what the operator has\n")
+		s.WriteString("  to do. Fix the other findings all the same, and hand off done.\n")
+	}
 	for _, ex := range []struct{ name, doc string }{{"done", ExampleDone}, {"blocked", ExampleBlocked}} {
+		if !review {
+			ex.doc = unreviewed.Replace(ex.doc)
+		}
 		if !reported {
 			ex.doc = unreported.Replace(ex.doc)
 		}

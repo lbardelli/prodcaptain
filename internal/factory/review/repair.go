@@ -1,8 +1,10 @@
 package review
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,7 +45,9 @@ const evidenceTail = 4 << 10
 // parks on a hit of the secret scan for the operator's review (#322); a hit
 // recorded on the tree anyway ends the run at once, as failed, with no repair
 // spent on it, as no agent may clear one. A blocked
-// handoff from the last session parks the run instead of a repair. Once the
+// handoff from the last session parks the run instead of a repair; in a fix
+// round of the review cycle it ends the loop, and handoff.validate parks the
+// run with a resume of the fix step (#326). Once the
 // budget is spent, it ends the run as failed with the IDs still failing,
 // recorded in summary.json. Captures: done (true or false), prompt and
 // failed_ids.
@@ -75,6 +79,17 @@ func (r *reviewRun) repair() (steps.Result, error) {
 	// and no spent budget may end the run as failed in its place.
 	if reason, blocked, err := handoff.Blocked(r.in); err != nil || blocked {
 		if err != nil {
+			return steps.Result{}, err
+		}
+		// In a fix round of the review cycle the loop ends here, and
+		// handoff.validate parks the run on the blocked handoff with a resume
+		// that runs the fix step again and keeps the run's earlier steps
+		// (#326): the pull request is open, and abandon and re-run would
+		// repeat the whole delivery (J3.8). No repair is spent on it either.
+		if _, err := os.Stat(r.path(CycleFile)); err == nil {
+			return steps.Result{Outcome: steps.OK(), Output: map[string]any{"done": true, "tree_sha": tree, "repairs": attempt, "blocked": reason},
+				Captures: map[string]string{"done": "true", "prompt": "", "failed_ids": ""}}, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return steps.Result{}, err
 		}
 		return steps.Result{Outcome: steps.Blocked("the agent is blocked: "+reason, "resolve the blocker, then "+r.in.AbandonThenRerun()),

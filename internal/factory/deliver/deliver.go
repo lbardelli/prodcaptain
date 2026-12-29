@@ -42,7 +42,14 @@ const (
 	PushName    = "deliver.push"
 	PRName      = "deliver.pr"
 	CommentName = "comment.post"
+	// DescriptionName brings ProdCaptain's block of a pull request's
+	// description into agreement with the review cycle's fix rounds (#326).
+	DescriptionName = "deliver.description"
 )
+
+// Unchanged is deliver.commit's result for a fix round that changed no file:
+// nothing is committed, and HEAD stays the certified head.
+const Unchanged = "unchanged"
 
 var registerOnce sync.Once
 
@@ -76,6 +83,8 @@ func (d Deliverer) builtins() map[string]steps.Func {
 		PRName:      d.step((*delivery).pr),
 		PR2Name:     d.step((*delivery).pr2),
 		CommentName: d.step((*delivery).comment),
+
+		DescriptionName: d.step((*delivery).description),
 	}
 }
 
