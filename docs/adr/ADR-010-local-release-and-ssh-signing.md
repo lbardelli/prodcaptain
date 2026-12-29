@@ -17,6 +17,8 @@ supersedes: null
 
 **Proposed** on 2026-12-14, in project inception. It is accepted when the operator approves the PR that adds it.
 
+**Superseded in part** by [ADR-026](ADR-026-hosted-ci-and-protected-refs.md), in two parts: "There is no hosted CI", as hosted CI now checks pull requests and published releases; and "'Protected tag' means signed tag", as rulesets now also protect release tags. Releases are still built, accepted, signed and published on the operator's Mac, and the rest stands.
+
 ## Context
 
 **The brief asks for:**

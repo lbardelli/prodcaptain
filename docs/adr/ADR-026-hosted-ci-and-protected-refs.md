@@ -8,7 +8,7 @@ accepted_commit: null
 deciders: operator
 issue: null
 evidence: null
-supersedes: null
+supersedes: ADR-010 (in part)
 ---
 
 # ADR-026: Hosted CI checks pull requests and published releases, and GitHub protects main and release tags
@@ -34,6 +34,7 @@ supersedes: null
   - once the repository is public, `CI result` must pass;
   - only an admin creates a `v*` tag, and nobody moves or deletes one, test tags aside.
 - **Immutable releases.** The files and tag of a release published from now on can't change.
+- **Three shell scripts are an exception to D11** (no shell scripts and no `jq`): `.github/protect.sh`, which the operator runs to apply the repository settings; `.github/verify-release.sh`, which `verify-release.yml` or anyone with a checkout runs to check a release; and `docs/wiki-publish.sh`, which the operator runs to publish the wiki pages. They only call `git`, `gh` and other command-line tools, and no binary, workflow, skill or check of ProdCaptain runs them. Any other script still has to be Go.
 - **No approving review is required,** because GitHub doesn't let the operator, who works alone, approve their own pull request.
 
 ## Consequences
@@ -52,4 +53,5 @@ supersedes: null
 ## Approval record
 
 - Proposed: 2026-12-28, at the operator's request to secure the repository before opening it.
+- Amended: 2026-12-29, to record the exception to D11 and what it supersedes in ADR-010, as the documentation triage of v1.0.1 found (#303, #304).
 - Accepted: pending the operator's approval of the PR.

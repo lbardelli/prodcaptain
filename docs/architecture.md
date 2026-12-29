@@ -45,15 +45,18 @@ How it works:
   - exactly one approval gate.
 - **Team.** One operator, delivering with agents. Every component must be debuggable from files on disk and the run's event log, and repairable with one CLI command.
 - **Load.** One operator, a handful of projects, and a few runs at once, usually one per worktree. Agent turns and GitHub's write limits set the throughput, so nothing needs a queue, a cache or a database.
-- **No recurring cost** (operator, 2026-12-14). ProdCaptain works on GitHub Free with a private repository, without the Apple Developer Program. It therefore uses none of these:
-  - tag rulesets, branch protection or environments;
-  - hosted or self-hosted Actions runners;
-  - draft PRs or GitHub auto-merge;
-  - Apple notarization.
+- **No recurring cost** (operator, 2026-12-14). ProdCaptain works on GitHub Free with a private repository, without the Apple Developer Program. No run, delivery or release needs a paid service.
+  - Two GitHub features check and protect the repository on top of that ([ADR-026](adr/ADR-026-hosted-ci-and-protected-refs.md)):
+    - hosted Actions runners check pull requests and published releases. In a private repository, their minutes count against the plan's included usage;
+    - rulesets protect `main` and the `v*` tags. A private repository needs GitHub Pro for them.
+  - It uses none of these:
+    - environments or self-hosted Actions runners;
+    - draft PRs or GitHub auto-merge;
+    - Apple notarization.
 - **Providers.**
   - Agents run on the operator's own Claude and ChatGPT subscriptions, each signed in through its CLI. API billing is refused unless the profile allows it.
   - Each provider can have up to three accounts (operator, 2026-12-14). The terms risk is in [SA Risks](2026-12-14-prodcaptain-solution-architecture.md#risks-and-operational-notes).
-- **No throwaway code** (D11). All repository code and tooling is Go, except `vscode/`. There are no shell scripts and no `jq`.
+- **No throwaway code** (D11). All repository code and tooling is Go, except `vscode/`. There are no shell scripts and no `jq`, except three maintenance scripts that no binary, workflow, skill or check of ProdCaptain runs: `.github/protect.sh`, `.github/verify-release.sh`, which also uses `jq`, and `docs/wiki-publish.sh` ([ADR-026](adr/ADR-026-hosted-ci-and-protected-refs.md)).
 
 ## Runtime model
 
@@ -573,7 +576,7 @@ Notes:
 - **No contracts.** A profile that maps no contract role and links no project has no contracts: `contract.roles` blocks feature intake at its preflight, before the claim and any agent step, with **Set up contracts** (`onboard-project`) as its action, and resume then goes on with the same goal. Onboarding asks the operator to create, map or link them (J1b.3) and records the choice in the profile.
 - **Checks** (#198). `prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--skips=go-test-json] [--runtime] [--setup=<task>,…] [--devices=ios,android] [--for=<run>]` adds one check to the profile, by default the open folder's, required unless `--optional`. `--skips` names the format of the check's output, from which ProdCaptain reads its skipped tests: `go-test-json`, for a command that runs `go test -json`, is the one format, and the log still shows the tests' output as text. A check with no `skips`, or whose output can't be read that way, has its skipped tests as unknown, never as none (#289). `--runtime` runs it in the project's VM, `--setup` names the tasks certification runs before it, and `--devices` makes it a mobile check ([Project runtime and test devices](#project-runtime-and-test-devices)). It only adds: changing or removing a check stays an edit of the file. The same check again changes nothing; the same ID with other values is refused, and so is a runtime check in a profile with no runtime, an unknown setup task, or a mobile check for a platform the profile has no device for.
 - **Runtime and tasks** (#258). `prodcaptain profile runtime lima [<profile>] [--network]` gives the project its VM, and `prodcaptain profile runtime none [<profile>]` removes it. `prodcaptain profile add-task <id> [<profile>] --command=<command> [--timeout=<seconds>] [--runtime] [--service] [--ports=<port,…>] [--network]` adds a task, an operation the operator registers, such as a database reset, and only adds, as `add-check` does. `--ports` names the ports a service task listens on in the VM, which the run forwards to the Mac for a mobile check (#259). An ID is unique among the profile's checks and tasks.
-- **Test devices** (#259). `prodcaptain profile devices ios [<profile>] --device-type=<id> --os-runtime=<id>` names the simulator ProdCaptain creates for the project, and `prodcaptain profile devices android [<profile>] --avd=<name>` names the AVD the operator made for its tests. `none` in place of the values removes one.
+- **Test devices** (#259). `prodcaptain profile devices ios [<profile>] --device-type=<id> --runtime=<id>` names the simulator ProdCaptain creates for the project, and `prodcaptain profile devices android [<profile>] --avd=<name>` names the AVD the operator made for its tests. `none` in place of the values removes one.
 - **Who writes them.** Only the operator, with these commands or by editing the file. No agent step is told of them or granted them, as with `add-check`.
 - **Failure.** An invalid file is refused, with the failing path.
 - **Recovery.** Writes are atomic (a temp file, then a rename) under a `flock`.
@@ -1277,10 +1280,10 @@ The increments are the brief's build stages:
 | 5 | project setup |
 | 6 | Milestone Runner and doc triage |
 | 7 | release qualification |
-| 8 | v1.01: project runtime and test devices |
-| 9 | v1.02: the milestone round settles every approval, and a delivery shows what it didn't prove |
+| 8 | v1.0.1: project runtime and test devices |
+| 9 | v1.0.1: the milestone round settles every approval, and a delivery shows what it didn't prove |
 
-Nothing ships between stages 1 to 7, so their rows ship in release 1.0; stage 8's rows ship in v1.01, and stage 9's in v1.02. The owner of every requirement is the operator.
+Nothing ships between stages 1 to 7, so their rows ship in release 1.0; the rows of stages 8 and 9 ship in v1.0.1. The owner of every requirement is the operator.
 
 | Requirement | Increment | Threshold | Met by | Verification |
 | --- | --- | --- | --- | --- |
