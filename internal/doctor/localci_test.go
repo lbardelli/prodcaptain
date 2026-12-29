@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,8 +13,9 @@ import (
 	"prodcaptain/internal/steps"
 )
 
-// J1.6, J3.1 (#325): a project on GitHub-hosted CI reads nothing of its
-// repository. In Local CI, doctor, and the preflight of a run that pinned it
+// J1.6, J3.1 (#325): under doctor, a project on GitHub-hosted CI reads
+// nothing of its repository; a run pinned to it reads only the repository's
+// Actions variable list, never its branch rules. In Local CI, doctor, and the preflight of a run that pinned it
 // whatever the settings say now, name each part of the repository's
 // one-time setup that is missing, with what to set up: the Actions variable
 // and a workflow on the base branch that reads the local result. Neither
@@ -56,26 +56,18 @@ func TestLocalCICheckNamesTheMissingSetup(t *testing.T) {
 		return res.Outcome
 	}
 
-	// GitHub-hosted, the default: nothing is read, and nothing refuses.
+	// GitHub-hosted, the default: doctor reads nothing of the repository.
 	hosted := ghtest.New(t)
 	if got := checkLocalCI(ctx, withGH(e, hosted)); got.Status != StatusSkipped {
 		t.Errorf("doctor with every project hosted: %+v; want skipped", got)
 	}
-	if out := preflight(hosted, filepath.Join(t.TempDir(), "run-1")); out.Status != steps.StatusOK {
-		t.Errorf("a hosted run's preflight: %+v; want ok", out)
-	}
-	readsSetup := func(c ghtest.Call) bool {
-		return slices.Contains(c.Args, "variable") || strings.Contains(strings.Join(c.Args, " "), "rules")
-	}
-	if calls := hosted.Calls(t); slices.ContainsFunc(calls, readsSetup) {
-		t.Errorf("hosted CI read the repository's setup: %+v", calls)
+	if calls := hosted.Calls(t); len(calls) != 0 {
+		t.Errorf("doctor with every project hosted ran gh: %+v; want nothing read", calls)
 	}
 
-	// A run pinned to GitHub-hosted CI whose repository's variable says
-	// local: its pull requests' gate would wait for a local result the run
-	// never posts. The run's preflight warns, naming the variable and the
-	// fix, and refuses nothing. With the variable unset, or unreadable, the
-	// run passes.
+	// A run pinned to GitHub-hosted CI reads only the repository's Actions
+	// variable list, never its branch rules: the preflight's other checks
+	// run gh auth status only.
 	hostedRun := filepath.Join(t.TempDir(), "run-1")
 	if err := os.MkdirAll(hostedRun, 0o700); err != nil {
 		t.Fatal(err)
@@ -83,6 +75,26 @@ func TestLocalCICheckNamesTheMissingSetup(t *testing.T) {
 	if err := profile.WritePins(hostedRun, profile.NewPins(profile.Layer{CI: profile.CI{Mode: profile.CIHosted}}, nil)); err != nil {
 		t.Fatal(err)
 	}
+	readsOnlyTheVariables := func(name string, gh *ghtest.Stub) {
+		t.Helper()
+		calls, read := gh.Calls(t), false
+		for _, c := range calls {
+			switch args := strings.Join(c.Args, " "); {
+			case strings.HasPrefix(args, "variable list --repo o/r "):
+				read = true
+			case !strings.HasPrefix(args, "auth status"):
+				t.Errorf("%s ran gh %s; want only the read of the Actions variables", name, args)
+			}
+		}
+		if !read {
+			t.Errorf("%s ran gh %+v; want the Actions variables read", name, calls)
+		}
+	}
+
+	// A hosted run whose repository's variable says local: its pull
+	// requests' gate would wait for a local result the run never posts. The
+	// run's preflight warns, naming the variable and the fix, and refuses
+	// nothing. With the variable unset, or unreadable, the run passes.
 	hostedRunCheck := func(gh *ghtest.Stub) Result {
 		t.Helper()
 		env := withGH(e, gh)
@@ -101,6 +113,7 @@ func TestLocalCICheckNamesTheMissingSetup(t *testing.T) {
 	if out := preflight(contradicts, hostedRun); out.Status != steps.StatusOK {
 		t.Errorf("a hosted run's preflight with the variable local: %+v; want ok, as a warning refuses nothing", out)
 	}
+	readsOnlyTheVariables("a hosted run with the variable local", contradicts)
 	notLocal := ghtest.New(t)
 	notLocal.On(t, "variable list --repo o/r", ghtest.Reply{Stdout: `[{"name": "OTHER", "value": "local"}]`})
 	unreadable := ghtest.New(t)
@@ -116,6 +129,7 @@ func TestLocalCICheckNamesTheMissingSetup(t *testing.T) {
 		if out := preflight(c.gh, hostedRun); out.Status != steps.StatusOK {
 			t.Errorf("a hosted run's preflight with the variable %s: %+v; want ok", c.name, out)
 		}
+		readsOnlyTheVariables("a hosted run with the variable "+c.name, c.gh)
 	}
 
 	// Local CI, with nothing set up: the run that pinned it is refused
