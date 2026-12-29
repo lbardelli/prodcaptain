@@ -113,9 +113,14 @@ func (m *milestoneRun) promote(ctx context.Context) (steps.Result, error) {
 		}
 	}
 	rc, base := m.ledger.RC, m.ledger.RC.Base
-	if p == nil || p.Run == "" {
-		m.ledger.Promotion = &Promotion{Run: m.in.RunID(), State: PromotionOpen}
+	if p == nil {
+		m.ledger.Promotion = &Promotion{State: PromotionOpen}
 		p = m.ledger.Promotion
+	}
+	// Until it is merged, the promotion is this run's: the latest one that
+	// took it over is the one its next action resumes.
+	if p.State != PromotionMerged {
+		p.Run = m.in.RunID()
 	}
 	result := func() steps.Result {
 		captures := map[string]string{"merged": strconv.FormatBool(p.State == PromotionMerged), "pr": "", "url": ""}
@@ -124,7 +129,9 @@ func (m *milestoneRun) promote(ctx context.Context) (steps.Result, error) {
 		}
 		return steps.Result{Outcome: steps.OK(), Output: p, Captures: captures}
 	}
-	if p.State == PromotionMerged {
+	// One recorded merged without the head it merged is read again, to
+	// record it.
+	if p.State == PromotionMerged && (p.MergedHead != "" || p.PR == nil) {
 		return result(), nil
 	}
 	var pr *livePR
@@ -141,6 +148,7 @@ func (m *milestoneRun) promote(ctx context.Context) (steps.Result, error) {
 		switch strings.ToUpper(pr.State) {
 		case "MERGED":
 			p.PR, p.State, p.Conflict = &PR{Number: pr.Number, URL: pr.URL}, PromotionMerged, ""
+			p.MergedHead = pr.HeadRefOid
 			if pr.MergeCommit != nil {
 				p.Commit = pr.MergeCommit.Oid
 			}
@@ -397,38 +405,64 @@ func StateWords(state string) string {
 
 // promotedIssues is milestone.promoted (J3b.11), once the promotion's pull
 // request is merged: it closes, each with a comment, every open issue whose
-// change it promoted, the ones whose pull request is merged into the
-// release-candidate branch, by this run, Approve and merge or an earlier
-// run of the milestone; except one with criteria not confirmed, which stays
-// open (J3.10). It records in the milestone run's ledger the issues it
-// closed, the ones it left open, and the ones the promotion left out, each
-// with why. A resume closes only the ones left. With: run. Captures:
-// closed, left_open and left_out, their numbers.
+// change it promoted, the ones whose pull request, merged into the
+// release-candidate branch by this run, Approve and merge or an earlier run
+// of the milestone, has its merge commit in the head the promotion merged;
+// except one with criteria not confirmed, which stays open (J3.10). It
+// records in the milestone run's ledger the issues it closed, the ones it
+// left open, and the ones the promotion left out, each with why: one merged
+// into the branch after that head, or with no merge commit to tell, is left
+// out too. A resume closes only the ones left. With: run. Captures: closed,
+// left_open and left_out, their numbers.
 func (m *milestoneRun) promotedIssues(ctx context.Context) (steps.Result, error) {
 	info, err := m.promotion()
 	if err != nil {
 		return steps.Result{}, err
 	}
 	p := m.ledger.Promotion
-	if p == nil || p.State != PromotionMerged || p.PR == nil {
-		return steps.Result{}, errors.New("the promotion's pull request is not merged: milestone.promote comes first")
+	if p == nil || p.State != PromotionMerged || p.PR == nil || p.MergedHead == "" {
+		return steps.Result{}, errors.New("the promotion's pull request is not recorded as merged, with the head it merged: milestone.promote comes first")
 	}
 	rc := m.ledger.RC
+	if err := m.fetchPromoted(ctx, p); err != nil {
+		return steps.Result{}, err
+	}
 	inRC, err := m.mergedInto(ctx, rc.Branch)
 	if err != nil {
 		return steps.Result{}, err
 	}
-	items := Settled(m.ledger.Items, m.allRuns(), info.Project)
-	promoted := map[int]int{} // issue → its pull request
+	all := m.allRuns()
+	items := Settled(m.ledger.Items, all, info.Project)
+	merged := map[int]int{}     // issue → its pull request merged into the branch
+	commits := map[int]string{} // issue → that pull request's merge commit
+	titles := map[int]string{}
 	for issue, pr := range inRC {
-		promoted[issue] = pr.Number
+		merged[issue] = pr.Number
+		if pr.MergeCommit != nil {
+			commits[issue] = *pr.MergeCommit
+		}
+	}
+	for _, w := range m.ledger.Waiting {
+		titles[w.Issue] = w.Title
 	}
 	p.Out = []Waiting{}
 	for _, it := range items {
+		titles[it.Issue] = it.Title
 		switch {
 		case it.State == StateMerged && it.PR != nil:
-			promoted[it.Issue] = it.PR.Number
-		case promoted[it.Issue] == 0:
+			commit := ""
+			if it.Merge != nil {
+				commit = it.Merge.Commit
+			}
+			if commit == "" { // merged by Approve and merge
+				_, approved := approvedMerge(all, info.Project, it.PR.Number)
+				commit = approved.Commit
+			}
+			if pr, ok := inRC[it.Issue]; commit == "" && ok && pr.Number == it.PR.Number && pr.MergeCommit != nil {
+				commit = *pr.MergeCommit
+			}
+			merged[it.Issue], commits[it.Issue] = it.PR.Number, commit
+		case merged[it.Issue] == 0:
 			why := StateWords(it.State)
 			if it.Reason != "" {
 				why += ": " + it.Reason
@@ -437,10 +471,30 @@ func (m *milestoneRun) promotedIssues(ctx context.Context) (steps.Result, error)
 		}
 	}
 	for _, w := range m.ledger.Waiting {
-		if m.ledger.item(w.Issue) == nil && promoted[w.Issue] == 0 {
+		if m.ledger.item(w.Issue) == nil && merged[w.Issue] == 0 {
 			p.Out = append(p.Out, w)
 		}
 	}
+	// Promoted are the merged ones whose change the promotion's head holds.
+	promoted := map[int]int{} // issue → its pull request
+	for _, issue := range slices.Sorted(maps.Keys(merged)) {
+		pr, commit := merged[issue], commits[issue]
+		var why string
+		switch in, err := m.holds(ctx, p.MergedHead, commit); {
+		case err != nil:
+			return steps.Result{}, err
+		case commit == "":
+			why = fmt.Sprintf("pull request #%d records no merge commit, so whether pull request #%d promoted its change can't be told", pr, p.PR.Number)
+		case !in:
+			why = fmt.Sprintf("pull request #%d was merged into %s at %s, which the head %s that pull request #%d promoted doesn't hold: its change is not on %s",
+				pr, rc.Branch, short(commit), short(p.MergedHead), p.PR.Number, rc.Base)
+		default:
+			promoted[issue] = pr
+			continue
+		}
+		p.Out = append(p.Out, Waiting{Issue: issue, Title: titles[issue], Reason: why})
+	}
+	slices.SortStableFunc(p.Out, func(a, b Waiting) int { return a.Issue - b.Issue })
 	records, err := criteria.List(m.home, m.run.Project)
 	if err != nil {
 		return steps.Result{}, err
@@ -489,4 +543,41 @@ func (m *milestoneRun) promotedIssues(ctx context.Context) (steps.Result, error)
 	}
 	return steps.Result{Outcome: steps.OK(), Output: p, Captures: map[string]string{
 		"closed": strings.Join(closed, ", "), "left_open": numbers(p.Open), "left_out": numbers(p.Out)}}, nil
+}
+
+// fetchPromoted fetches the head the promotion's pull request merged, with
+// its history, from the pull request's own ref, which GitHub keeps after
+// the release-candidate branch is deleted or moves on.
+func (m *milestoneRun) fetchPromoted(ctx context.Context, p *Promotion) error {
+	if _, err := m.git.Run(ctx, "fetch", "--quiet", "--no-tags", "origin", "refs/pull/"+strconv.Itoa(p.PR.Number)+"/head"); err != nil {
+		return err
+	}
+	if _, err := m.git.Run(ctx, "cat-file", "-e", p.MergedHead+"^{commit}"); err != nil {
+		return &refusal{reason: fmt.Sprintf("the head %s that pull request #%d merged is not on origin", short(p.MergedHead), p.PR.Number),
+			next: "check pull request #" + strconv.Itoa(p.PR.Number) + " on GitHub, then `" + m.resume() + "`"}
+	}
+	return nil
+}
+
+// holds tells whether head's history holds commit; false for no commit, or
+// one git doesn't have, which the fetched head therefore doesn't hold.
+func (m *milestoneRun) holds(ctx context.Context, head, commit string) (bool, error) {
+	if commit == "" {
+		return false, nil
+	}
+	if _, err := m.git.Run(ctx, "cat-file", "-e", commit+"^{commit}"); err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, nil
+	}
+	_, err := m.git.Run(ctx, "merge-base", "--is-ancestor", commit, head)
+	var gitErr *gitx.Error
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &gitErr) && strings.TrimSpace(gitErr.Stderr) == "" && ctx.Err() == nil:
+		return false, nil // exit 1: not an ancestor
+	}
+	return false, err
 }

@@ -134,19 +134,21 @@ type RC struct {
 // the base branch (J3b.11): the promote-milestone run that made it, its pull
 // request, its state (open, merged or closed), the heads of the two
 // branches its description was written for, what keeps it from merging, and
-// once merged, its merge commit, the issues it closed, and the issues it
-// left open or out, each with why.
+// once merged, its merge commit, the release-candidate head it merged, the
+// issues it closed, and the issues it left open or out, each with why. Until
+// it is merged, Run is the latest promote-milestone run that took it over.
 type Promotion struct {
-	Run      string    `json:"run"`
-	PR       *PR       `json:"pr,omitempty"`
-	State    string    `json:"state"`
-	Head     string    `json:"head,omitempty"`
-	BaseHead string    `json:"base_head,omitempty"`
-	Conflict string    `json:"conflict,omitempty"`
-	Commit   string    `json:"commit,omitempty"`
-	Closed   []int     `json:"closed,omitempty"`
-	Open     []Waiting `json:"left_open,omitempty"`
-	Out      []Waiting `json:"left_out,omitempty"`
+	Run        string    `json:"run"`
+	PR         *PR       `json:"pr,omitempty"`
+	State      string    `json:"state"`
+	Head       string    `json:"head,omitempty"`
+	BaseHead   string    `json:"base_head,omitempty"`
+	Conflict   string    `json:"conflict,omitempty"`
+	Commit     string    `json:"commit,omitempty"`
+	MergedHead string    `json:"merged_head,omitempty"`
+	Closed     []int     `json:"closed,omitempty"`
+	Open       []Waiting `json:"left_open,omitempty"`
+	Out        []Waiting `json:"left_out,omitempty"`
 }
 
 // The states of a promotion.
@@ -282,15 +284,21 @@ func ExplainedFor(all []runs.Info, project string, pr int) []contract.Explained 
 // recorded; "" when none did. The milestone run's ledger, which may have
 // ended, still has the issue waiting for approval.
 func MergedBy(all []runs.Info, project string, pr int) string {
+	id, _ := approvedMerge(all, project, pr)
+	return id
+}
+
+// approvedMerge is MergedBy, with the merge its contract.merge recorded.
+func approvedMerge(all []runs.Info, project string, pr int) (string, contract.Merged) {
 	for _, r := range all {
 		if r.Workflow != contract.ApproveWorkflow || r.Project != project || strings.TrimPrefix(strings.TrimSpace(r.Params["pr"]), "#") != strconv.Itoa(pr) {
 			continue
 		}
-		if _, ok, err := contract.ReadMerged(r.Dir); err == nil && ok {
-			return r.ID
+		if merged, ok, err := contract.ReadMerged(r.Dir); err == nil && ok {
+			return r.ID, merged
 		}
 	}
-	return ""
+	return "", contract.Merged{}
 }
 
 // Settled is items as they are now: an issue that waits for approval

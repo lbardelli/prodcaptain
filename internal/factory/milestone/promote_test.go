@@ -2,6 +2,7 @@ package milestone
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -9,19 +10,45 @@ import (
 
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
 
+// pushTo pushes to branch on origin one commit, from its tip there, else
+// from main, that writes text to file, and is that commit. The worktree
+// stays on main.
+func (f *fixture) pushTo(t *testing.T, branch, file, text, subject string) string {
+	t.Helper()
+	start := "main"
+	if sha := f.originBranch(t, branch); sha != "" {
+		gittest.Git(t, f.worktree, "fetch", "-q", "origin", "refs/heads/"+branch)
+		start = sha
+	}
+	gittest.Git(t, f.worktree, "switch", "-q", "-c", "scratch", start)
+	write(t, filepath.Join(f.worktree, file), text)
+	gittest.Git(t, f.worktree, "add", file)
+	gittest.Git(t, f.worktree, "commit", "-q", "-m", subject)
+	at := strings.TrimSpace(gittest.Git(t, f.worktree, "rev-parse", "HEAD"))
+	gittest.Git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/heads/"+branch)
+	gittest.Git(t, f.worktree, "switch", "-q", "main")
+	gittest.Git(t, f.worktree, "branch", "-q", "-D", "scratch")
+	return at
+}
+
 // endedMilestoneRun is the milestone run m-0, completed, which delivered
 // to rcStage6: #3 merged into it, #4 set aside, #5 merged with a criterion
-// not confirmed, and #7 waiting. Its branch holds one commit main lacks.
-func (f *fixture) endedMilestoneRun(t *testing.T) string {
+// not confirmed, #8 waiting for approval, and #7 waiting. Its branch holds
+// the merges of #3 and #5, which main lacks; it returns #3's.
+func (f *fixture) endedMilestoneRun(t *testing.T) (dir, c3 string) {
 	t.Helper()
-	dir := filepath.Join(filepath.Dir(f.dir), "m-0")
+	c3 = f.pushTo(t, rcStage6, "cache.go", "package cache\n", "feat: implement #3 - cache the reads (closes #3)")
+	c5 := f.pushTo(t, rcStage6, "mac.go", "package mac\n", "feat: implement #5 - run on a Mac")
+	dir = filepath.Join(filepath.Dir(f.dir), "m-0")
 	r := runs.Run{ID: "m-0", Workflow: Workflow, Project: "demo", Worktree: f.worktree}
 	writeRun(t, dir, r)
 	state := model.RunState{RunID: r.ID, WorkflowName: r.Workflow, CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{StepID: "release"}}, Completed: true}
@@ -34,9 +61,10 @@ func (f *fixture) endedMilestoneRun(t *testing.T) string {
 	led := Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6, Title: "Stage 6"},
 		RC: &RC{Branch: rcStage6, Base: "main", Compare: CompareURL("o/r", "main", rcStage6), Described: true},
 		Items: []Item{
-			{Issue: 3, Title: "Issue 3", State: StateMerged, PR: &PR{Number: 40, URL: "https://github.com/o/r/pull/40"}},
+			{Issue: 3, Title: "Issue 3", State: StateMerged, PR: &PR{Number: 40, URL: "https://github.com/o/r/pull/40"}, Merge: &Merge{Head: head, Commit: c3, By: "runner"}},
 			{Issue: 4, Title: "Issue 4", State: StateSetAside, Reason: "its run failed", Next: "fix it"},
-			{Issue: 5, Title: "Issue 5", State: StateMerged, PR: &PR{Number: 41, URL: "https://github.com/o/r/pull/41"}},
+			{Issue: 5, Title: "Issue 5", State: StateMerged, PR: &PR{Number: 41, URL: "https://github.com/o/r/pull/41"}, Merge: &Merge{Head: head, Commit: c5, By: "runner"}},
+			{Issue: 8, Title: "Issue 8", State: StateWaitingApproval, PR: &PR{Number: 43, URL: "https://github.com/o/r/pull/43"}, Reason: "it changes docs/brief.md", Next: "Approve and merge"},
 		},
 		Waiting: []Waiting{{Issue: 7, Title: "Issue 7", Reason: "blocked by #9"}}}
 	if err := stateio.WriteJSONDurable(filepath.Join(dir, LedgerFile), led); err != nil {
@@ -45,28 +73,52 @@ func (f *fixture) endedMilestoneRun(t *testing.T) string {
 	if _, err := criteria.Save(f.home, "demo", "o/r", 5, 41, "child-5", []string{"Runs on a real Mac"}); err != nil {
 		t.Fatal(err)
 	}
-	gittest.Git(t, f.worktree, "switch", "-q", "-c", "rc")
-	write(t, filepath.Join(f.worktree, "cache.go"), "package cache\n")
-	gittest.Git(t, f.worktree, "add", "cache.go")
-	gittest.Git(t, f.worktree, "commit", "-q", "-m", "feat: implement #3 - cache the reads (closes #3)")
-	gittest.Git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/heads/"+rcStage6)
-	gittest.Git(t, f.worktree, "switch", "-q", "main")
-	gittest.Git(t, f.worktree, "branch", "-q", "-D", "rc")
-	return dir
+	return dir, c3
+}
+
+// callIn runs the built-in name with with in the run folder dir, of a run
+// of promote-milestone it makes when there is none.
+func (f *fixture) callIn(t *testing.T, dir, name string, with map[string]string) (steps.Result, error) {
+	t.Helper()
+	if _, err := runs.ReadRun(dir); err != nil {
+		writeRun(t, dir, runs.Run{ID: filepath.Base(dir), Workflow: PromoteWorkflow, Project: "demo", Worktree: f.worktree})
+		if err := profile.WritePins(dir, profile.Pins{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f.runner.builtins()[name](context.Background(), steps.Input{StepID: name, With: with, WorkingDir: f.worktree, ProjectRoot: f.worktree, RunDir: dir})
+}
+
+// prEdits are the stub's writes of pull request #77's description, each as
+// what it wrote.
+func (f *fixture) prEdits(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for _, c := range f.gh.Calls(t) {
+		if strings.HasPrefix(strings.Join(c.Args, " "), "pr edit 77 ") {
+			out = append(out, c.Stdin)
+		}
+	}
+	return out
 }
 
 // TestPromote (J3b.11, ADR-028): Promote RC to main opens one pull request
 // from the release-candidate branch to main, with the overview and the
 // changes it promotes, naming no issue with a closing keyword, and parks the
-// run until the operator merges it; a resume reuses it. Once it is merged,
-// the run records it, closes each promoted issue with a comment, except one
-// with a criterion not confirmed, and names the issues it left out. A
-// resume closes nothing twice.
+// run until the operator merges it; a resume, or a second promote run,
+// reuses it, and the second one becomes the run to resume. When the branch
+// moves, the description is written again with the new commit; when main
+// conflicts with it, the run names the conflict. Once it is merged, the run
+// records the head it merged, closes each issue whose merge that head holds
+// with a comment, except one with a criterion not confirmed, and names the
+// issues it left out, one merged into the branch after that head and one
+// with no merge commit included. A resume closes nothing twice.
 func TestPromote(t *testing.T) {
 	f := newFixture(t, "", nil)
-	msDir := f.endedMilestoneRun(t)
+	msDir, c3 := f.endedMilestoneRun(t)
 	with := map[string]string{"run": "m-0"}
 	const view = "pr view 77 --repo o/r"
+	open := ghtest.Reply{Stdout: `{"number": 77, "url": "https://github.com/o/r/pull/77", "state": "OPEN", "baseRefName": "main"}`}
 	f.gh.Once(t, "pr list --repo o/r --head "+rcStage6, ghtest.Reply{Stdout: "[]"})
 	f.gh.On(t, "pr create", ghtest.Reply{Stdout: "https://github.com/o/r/pull/77\n"})
 	res, err := f.call(t, context.Background(), PromoteName, with)
@@ -99,30 +151,81 @@ func TestPromote(t *testing.T) {
 
 	// A resume while it is open reuses it, and changes nothing when neither
 	// branch moved.
-	f.gh.Once(t, view, ghtest.Reply{Stdout: `{"number": 77, "url": "https://github.com/o/r/pull/77", "state": "OPEN", "baseRefName": "main"}`})
+	f.gh.Once(t, view, open)
 	if res, err := f.call(t, context.Background(), PromoteName, with); err != nil || res.Outcome.Status != steps.StatusBlocked {
 		t.Fatalf("resumed promote = %+v, %v; want parked again", res.Outcome, err)
 	}
-	for _, c := range f.ghCalls(t) {
-		if strings.HasPrefix(c, "pr edit") {
-			t.Errorf("gh %s; want the description left as it is", c)
-		}
+	if edits := f.prEdits(t); len(edits) != 0 {
+		t.Errorf("gh pr edit ran %d times; want the description left as it is", len(edits))
+	}
+
+	// A second promote run, as after the first was abandoned, reuses it too,
+	// and is the run its next action resumes from now on.
+	m2 := filepath.Join(filepath.Dir(f.dir), "m-2")
+	f.gh.Once(t, view, open)
+	if res, err := f.callIn(t, m2, PromoteName, with); err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Next, "prodcaptain resume m-2") {
+		t.Fatalf("promote in a second run = %+v, %v; want parked, resumed as m-2", res.Outcome, err)
+	}
+	if led, _ := ReadLedger(msDir); led.Promotion == nil || led.Promotion.Run != "m-2" || led.Promotion.PR == nil || led.Promotion.PR.Number != 77 {
+		t.Errorf("the milestone run's promotion = %+v; want #77, taken over by m-2", led.Promotion)
 	}
 	if n := len(slices.DeleteFunc(f.ghCalls(t), func(c string) bool { return !strings.HasPrefix(c, "pr create") })); n != 1 {
 		t.Errorf("gh pr create ran %d times, want once", n)
 	}
 
-	// The operator merges it.
-	f.gh.On(t, view, ghtest.Reply{Stdout: `{"number": 77, "url": "https://github.com/o/r/pull/77", "state": "MERGED", "baseRefName": "main", "mergeCommit": {"oid": "dddd"}}`})
-	if res, err := f.call(t, context.Background(), PromoteName, with); err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["merged"] != "true" {
+	// The release-candidate branch moves: Approve and merge merged #8 into
+	// it. The resume writes the description again, with the new commit.
+	c8 := f.pushTo(t, rcStage6, "brief.md", "brief\n", "feat: implement #8 - write the brief")
+	writeRun(t, filepath.Join(filepath.Dir(f.dir), "a-8"), runs.Run{ID: "a-8", Workflow: contract.ApproveWorkflow, Project: "demo", Params: map[string]string{"pr": "43"}})
+	write(t, filepath.Join(filepath.Dir(f.dir), "a-8", contract.MergedFile), fmt.Sprintf(`{"pr": 43, "head": %q, "commit": %q, "at": "2026-12-29T09:00:00Z"}`, head, c8))
+	f.gh.Once(t, view, open)
+	if res, err := f.callIn(t, m2, PromoteName, with); err != nil || res.Outcome.Status != steps.StatusBlocked {
+		t.Fatalf("promote once the branch moved = %+v, %v; want parked again", res.Outcome, err)
+	}
+	edits := f.prEdits(t)
+	if len(edits) != 1 || !strings.Contains(edits[0], "write the brief") || !strings.Contains(edits[0], "At `"+short(c8)+"`") {
+		t.Fatalf("gh pr edit wrote %q; want one description, with %s and its commit", edits, short(c8))
+	}
+
+	// main moves with a change that conflicts with the branch: the resume
+	// names the conflict, in its reason, the ledger and the description.
+	f.pushTo(t, "main", "cache.go", "package other\n", "feat: another cache")
+	f.gh.Once(t, view, open)
+	res, err = f.callIn(t, m2, PromoteName, with)
+	if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, rcStage6+" conflicts with main") ||
+		!strings.Contains(res.Outcome.Next, "resolve the conflict on "+rcStage6) {
+		t.Fatalf("promote once main conflicts = %+v, %v; want parked, naming the conflict", res.Outcome, err)
+	}
+	if led, _ := ReadLedger(msDir); led.Promotion == nil || !strings.Contains(led.Promotion.Conflict, rcStage6+" conflicts with main") {
+		t.Errorf("the milestone run's promotion = %+v; want the conflict recorded", led.Promotion)
+	}
+	if edits := f.prEdits(t); len(edits) != 2 || !strings.Contains(edits[1], "**Conflict:** "+rcStage6+" conflicts with main") {
+		t.Errorf("gh pr edit wrote %q; want a second description, naming the conflict", edits)
+	}
+
+	// The operator merges it at the branch's head, which GitHub keeps as the
+	// pull request's head.
+	merged := f.originBranch(t, rcStage6)
+	gittest.Git(t, f.worktree, "push", "-q", "origin", merged+":refs/pull/77/head")
+	f.gh.On(t, view, ghtest.Reply{Stdout: fmt.Sprintf(`{"number": 77, "url": "https://github.com/o/r/pull/77", "state": "MERGED", "baseRefName": "main", "headRefOid": %q, "mergeCommit": {"oid": "dddd"}}`, merged)})
+	if res, err := f.callIn(t, m2, PromoteName, with); err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["merged"] != "true" {
 		t.Fatalf("promote after the merge = %+v %v, %v; want merged", res.Outcome, res.Captures, err)
 	}
-	f.gh.On(t, "api --include --paginate repos/o/r/pulls?state=closed&base=RC%2Fstage-6", ok(`[{"number": 40, "merged_at": "2026-12-29T10:00:00Z", "head": {"ref": "feat/issue-3-cache", "repo": {"full_name": "o/r"}}}]`))
-	f.gh.On(t, "api --include repos/o/r/issues/3", ok(`{"state": "open"}`))
+
+	// Then #6 is merged into the branch, after the head the promotion
+	// merged; #9's pull request records no merge commit.
+	c6 := f.pushTo(t, rcStage6, "late.go", "package late\n", "feat: implement #6 - late")
+	f.gh.On(t, "api --include --paginate repos/o/r/pulls?state=closed&base=RC%2Fstage-6", ok(fmt.Sprintf(`[
+		{"number": 40, "merged_at": "2026-12-29T10:00:00Z", "merge_commit_sha": %q, "head": {"ref": "feat/issue-3-cache", "repo": {"full_name": "o/r"}}},
+		{"number": 42, "merged_at": "2026-12-29T12:00:00Z", "merge_commit_sha": %q, "head": {"ref": "feat/issue-6-late", "repo": {"full_name": "o/r"}}},
+		{"number": 44, "merged_at": "2026-12-29T12:00:00Z", "merge_commit_sha": null, "head": {"ref": "feat/issue-9-none", "repo": {"full_name": "o/r"}}}]`, c3, c6)))
+	for _, n := range []string{"3", "6", "8", "9"} {
+		f.gh.On(t, "api --include repos/o/r/issues/"+n, ok(`{"state": "open"}`))
+	}
 	for range 2 { // the second is a resume: it closes nothing again
-		res, err := f.call(t, context.Background(), PromotedName, with)
-		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["closed"] != "#3" || res.Captures["left_open"] != "#5" || res.Captures["left_out"] != "#4, #7" {
-			t.Fatalf("promoted = %+v %v, %v; want #3 closed, #5 left open, #4 and #7 left out", res.Outcome, res.Captures, err)
+		res, err := f.callIn(t, m2, PromotedName, with)
+		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["closed"] != "#3, #8" || res.Captures["left_open"] != "#5" || res.Captures["left_out"] != "#4, #6, #7, #9" {
+			t.Fatalf("promoted = %+v %v, %v; want #3 and #8 closed, #5 left open, #4, #6, #7 and #9 left out", res.Outcome, res.Captures, err)
 		}
 	}
 	var closes []string
@@ -131,12 +234,24 @@ func TestPromote(t *testing.T) {
 			closes = append(closes, c)
 		}
 	}
-	if len(closes) != 1 || !strings.HasPrefix(closes[0], "issue close 3 --repo o/r --comment Promoted to main in pull request #77") {
-		t.Errorf("issue closes = %q, want #3 alone, once, with a comment", closes)
+	if len(closes) != 2 || !strings.HasPrefix(closes[0], "issue close 3 --repo o/r --comment Promoted to main in pull request #77") ||
+		!strings.HasPrefix(closes[1], "issue close 8 --repo o/r --comment Promoted to main in pull request #77") {
+		t.Errorf("issue closes = %q, want #3 and #8, once each, with a comment", closes)
 	}
 	led, _ = ReadLedger(msDir)
-	if p := led.Promotion; p == nil || p.State != PromotionMerged || p.Commit != "dddd" || !slices.Equal(p.Closed, []int{3}) || len(p.Open) != 1 || len(p.Out) != 2 {
-		t.Errorf("the milestone run's promotion = %+v, want merged at dddd, with #3 closed, #5 open and two left out", p)
+	p := led.Promotion
+	if p == nil || p.State != PromotionMerged || p.Commit != "dddd" || p.MergedHead != merged || !slices.Equal(p.Closed, []int{3, 8}) || len(p.Open) != 1 || len(p.Out) != 4 {
+		t.Fatalf("the milestone run's promotion = %+v, want merged at dddd from %s, with #3 and #8 closed, #5 open and four left out", p, merged)
+	}
+	why := map[int]string{}
+	for _, w := range p.Out {
+		why[w.Issue] = w.Reason
+	}
+	if w := why[6]; !strings.Contains(w, "pull request #42 was merged into "+rcStage6+" at "+short(c6)) || !strings.Contains(w, "its change is not on main") {
+		t.Errorf("#6 is left out because %q; want merged after the promoted head", w)
+	}
+	if w := why[9]; !strings.Contains(w, "pull request #44 records no merge commit") {
+		t.Errorf("#9 is left out because %q; want no merge commit to tell", w)
 	}
 	info, err := runs.Status(msDir)
 	if err != nil {

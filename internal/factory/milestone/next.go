@@ -476,12 +476,14 @@ func (m *milestoneRun) earlierWork(ctx context.Context) (earlierWork, error) {
 	return w, nil
 }
 
-// openPR is an open pull request on an issue's delivery branch.
+// openPR is a pull request on an issue's delivery branch: open, or merged
+// with its merge commit.
 type openPR struct {
-	Number   int     `json:"number"`
-	URL      string  `json:"html_url"`
-	MergedAt *string `json:"merged_at"`
-	Head     struct {
+	Number      int     `json:"number"`
+	URL         string  `json:"html_url"`
+	MergedAt    *string `json:"merged_at"`
+	MergeCommit *string `json:"merge_commit_sha"`
+	Head        struct {
 		Ref  string `json:"ref"`
 		Repo *struct {
 			FullName string `json:"full_name"`
