@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -24,45 +25,67 @@ import (
 	"prodcaptain/internal/steps"
 )
 
-// The round (J3b.8, ADR-023): before the first issue, the run drafts the
-// contract changes the milestone's eligible issues need, asks the operator
-// about each journey they serve in one interactive step, approves them at the
-// contracts gate, and merges them to the base branch in one pull request.
-// Every issue then works from the approved contracts. milestone.round decides
-// whether there is one, milestone.round_save keeps its approval in the run
-// folder, and milestone.round_merge merges its pull request; between them run
-// the workflow's own steps: the designer's interactive step, contract.manifest,
+// The round (J3b.8, ADR-023, ADR-027): before the first issue, the run drafts
+// the contract changes the milestone's eligible issues need, asks the
+// operator about each journey they serve in one interactive step, with what
+// must be installed or proved by hand first, approves them at the contracts
+// gate, and merges them to the base branch in one pull request. With no
+// change, the operator accepts the round's lists: no gate opens and no pull
+// request is made. Every issue then works from the approved contracts.
+// milestone.round decides whether
+// there is one, milestone.round_lists records the designer's lists,
+// milestone.round_save keeps its approval in the run folder, and
+// milestone.round_merge merges its pull request; between them run the
+// workflow's own steps: the designer's interactive step, contract.manifest,
 // gate.contracts and the deliver steps.
 const (
 	RoundName      = "milestone.round"
+	RoundListsName = "milestone.round_lists"
 	RoundSaveName  = "milestone.round_save"
 	RoundMergeName = "milestone.round_merge"
 )
 
 // RoundFile is the round, in the run folder; RoundTemplates is the folder,
 // in the run folder, that keeps the text of each document it approved;
-// RoundInput is what the round's designer reads, in the agents' run folder
-// of the worktree, which git ignores.
+// RoundInput is what the round's designer reads, and RoundLists where it
+// writes its lists, in the agents' run folder of the worktree, which git
+// ignores.
 const (
 	RoundFile      = "round.json"
 	RoundTemplates = "round"
 	RoundInput     = "milestone-round.json"
+	RoundLists     = "milestone-round-lists.json"
 )
 
-// The report's results that put an issue in the round.
-var roundResults = []string{"contract_approval", "unclear"}
+// The answers to an install or a proof by hand.
+const (
+	ByHandDone   = "done"
+	ByHandNotYet = "not_yet"
+)
 
 // Round is RoundFile: whether the run has a round, and why not; the issues
-// in it; once approved, the documents it changed, each with its approved
-// text kept in the run folder; and its pull request and merge.
+// in it; once its designer answered, its lists; once approved, the documents
+// it changed, each with its approved text kept in the run folder; and its
+// pull request and merge.
 type Round struct {
 	V int `json:"v"`
-	// Needed is false when no eligible issue needs a contract change or is
-	// unclear, or the report is missing: Why then says so, and the run
-	// starts delivering with no round.
+	// Needed is false when the milestone has no issue the run may deliver:
+	// Why then says so, and the run has nothing to deliver.
 	Needed bool         `json:"needed"`
 	Why    string       `json:"why,omitempty"`
 	Issues []RoundIssue `json:"issues"`
+	// Listed is true once milestone.round_lists recorded the designer's lists:
+	// NoChange, the issues that need no contract change, and ByHand, each
+	// install or proof by hand an issue needs before its delivery, with the
+	// operator's answer. ListsSHA256 is the sha256 of the lists the
+	// operator accepted, and Unchanged is true when the designer changed no
+	// file since Base: no contracts gate opens then, and accepting the lists
+	// approves the round (J3b.8).
+	Listed      bool     `json:"listed,omitempty"`
+	NoChange    []int    `json:"no_change,omitempty"`
+	ByHand      []ByHand `json:"by_hand,omitempty"`
+	ListsSHA256 string   `json:"lists_sha256,omitempty"`
+	Unchanged   bool     `json:"unchanged,omitempty"`
 	// Base is origin/<base>'s commit the round drafted at, Branch its pull
 	// request's branch, Slug its manifest's name and Input the designer's
 	// input, a worktree path.
@@ -71,7 +94,9 @@ type Round struct {
 	Slug   string `json:"slug,omitempty"`
 	Input  string `json:"input,omitempty"`
 	// Approved is true once the contracts gate approved the round's
-	// manifest, Manifest at ManifestSHA256.
+	// manifest, Manifest at ManifestSHA256, or, for a round Unchanged, once
+	// milestone.round_save recorded the lists the operator accepted, with no
+	// manifest.
 	Approved       bool       `json:"approved"`
 	Manifest       string     `json:"manifest,omitempty"`
 	ManifestSHA256 string     `json:"manifest_sha256,omitempty"`
@@ -91,6 +116,29 @@ type RoundIssue struct {
 	Title  string `json:"title"`
 	Result string `json:"result"`
 	Why    string `json:"why"`
+}
+
+// ByHand is what must be installed or proved by hand before an issue of the
+// round is delivered, which an agent's step can't do (J3b.8, #288): Kind is
+// install or proof, and Answer the operator's, done or not_yet. An issue
+// with one not done yet isn't delivered in this run.
+type ByHand struct {
+	Issue  int    `json:"issue"`
+	Kind   string `json:"kind"`
+	What   string `json:"what"`
+	Answer string `json:"answer"`
+}
+
+// NotYet are the installs and proofs by hand of issue that the operator
+// answered are not done yet.
+func (r Round) NotYet(issue int) []ByHand {
+	var out []ByHand
+	for _, b := range r.ByHand {
+		if b.Issue == issue && b.Answer != ByHandDone {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // RoundDoc is a contract document the round changed: its approved revision,
@@ -192,6 +240,9 @@ type roundInput struct {
 	Issues     []roundInputIssue `json:"issues"`
 	// LaterMarkers are the two marker lines of a part to be filled in later.
 	LaterMarkers []string `json:"later_markers"`
+	// Lists is where the designer writes its lists (RoundLists), a worktree
+	// path.
+	Lists string `json:"lists"`
 }
 
 type roundInputIssue struct {
@@ -203,18 +254,20 @@ type roundInputIssue struct {
 // notSlug is what a manifest's slug can't hold.
 var notSlug = regexp.MustCompile(`[^a-z0-9-]+`)
 
-// round is milestone.round (J3b.8), after the report: it decides whether the
-// run opens a round before the first issue, from the report's results. Its
-// issues are the open issues the report says will need a contract approval
-// or are unclear, among those the run may deliver: not labelled to be
-// excluded, at a ready Project Status, and with no open pull request from an
-// earlier run. An issue blocked by another one of them is in it: it becomes
-// eligible in the same run. With none, or with no valid report, there is no
-// round, and RoundFile says why. Otherwise it puts the worktree at
-// origin/<base>, detached, where each issue starts, and writes RoundInput for
-// the designer. A resume reads the decision RoundFile recorded. Captures:
-// needed, ask (true until the gate approved the round), input,
-// base_git_sha, branch, slug and issues.
+// round is milestone.round (J3b.8, ADR-027), after the report: it decides
+// the round before the first issue. Its issues are every open issue the run
+// may deliver, whatever the report's result: not labelled to be excluded, at
+// a ready Project Status, and with no open pull request from an earlier run
+// (outOfRun). An issue blocked by
+// another one is in it: it becomes eligible in the same run. With none, there
+// is no round, RoundFile says why, and the run has nothing to deliver. With
+// no valid report, the step fails, and no issue starts: its next action runs
+// the report again. Otherwise it puts the worktree at origin/<base>,
+// detached, where each issue starts, and writes RoundInput for the designer.
+// A resume reads the decision RoundFile recorded. With: report (optional),
+// the report's agent step, which a resume --from runs again. Captures: needed,
+// ask (true until the round is approved), input, lists, base_git_sha,
+// branch, slug and issues.
 func (m *milestoneRun) round(ctx context.Context) (steps.Result, error) {
 	r, ok, err := ReadRound(m.in.RunDir)
 	if err != nil {
@@ -230,42 +283,57 @@ func (m *milestoneRun) round(ctx context.Context) (steps.Result, error) {
 		issues = append(issues, "#"+strconv.Itoa(i.Issue))
 	}
 	captures := map[string]string{"needed": strconv.FormatBool(r.Needed), "ask": strconv.FormatBool(r.Needed && !r.Approved),
-		"input": r.Input, "base_git_sha": r.Base, "branch": r.Branch, "slug": r.Slug, "issues": strings.Join(issues, ", ")}
+		"input": r.Input, "lists": r.lists(), "base_git_sha": r.Base, "branch": r.Branch, "slug": r.Slug, "issues": strings.Join(issues, ", ")}
 	return steps.Result{Outcome: steps.OK(), Output: r, Captures: captures}, nil
 }
 
-// newRound decides the round, and records it.
+// lists is where the round's designer writes its lists: RoundLists, beside
+// its input.
+func (r Round) lists() string {
+	if r.Input == "" {
+		return ""
+	}
+	return path.Join(path.Dir(r.Input), RoundLists)
+}
+
+// reportAgain is the next action of a run whose report on the issues is
+// missing or not valid: the report runs again from its agent step, with.report,
+// and no issue starts before then (ADR-027).
+func (m *milestoneRun) reportAgain() string {
+	if step := m.in.With["report"]; step != "" {
+		return "`prodcaptain resume " + m.in.RunID() + " --from " + step + "` runs the report again; no issue starts before it is valid"
+	}
+	return m.in.AbandonThenRerun()
+}
+
+// newRound decides the round, and records it. A report it can't read fails
+// the step: no issue starts without a valid report and its round (ADR-027).
 func (m *milestoneRun) newRound(ctx context.Context) (Round, error) {
 	none := func(why string) (Round, error) {
 		r := Round{V: 1, Why: why}
 		return r, m.saveRound(r)
 	}
-	noReport := ", so the run can't tell which issues need a contract change: it starts with no round, and a pull request that changes a contract document waits for Approve and merge (J3b.4)"
+	noReport := func(why string) (Round, error) {
+		return Round{}, &refusal{reason: why + ", so no issue starts: each one starts only after the round, which needs the report", next: m.reportAgain()}
+	}
 	report, ok, err := ReadReport(m.in.RunDir)
 	switch {
 	case err != nil:
-		return none("the report on the issues can't be read (" + err.Error() + ")" + noReport)
+		return noReport("the report on the issues can't be read (" + err.Error() + ")")
 	case !ok:
-		return none("there is no report on the issues" + noReport)
+		return noReport("there is no report on the issues")
 	case report.Warning != "":
-		return none("there is no report on the issues (" + report.Warning + ")" + noReport)
+		return noReport("there is no valid report on the issues (" + report.Warning + ")")
+	case len(report.Issues) == 0:
+		return none("the milestone has no open issue")
 	}
 	data, err := os.ReadFile(filepath.Join(m.in.ProjectRoot, filepath.FromSlash(m.inputPath()))) // #nosec G304 -- the run's agents' folder
 	if err != nil {
-		return none("the issues the report read can't be read again (" + err.Error() + ")" + noReport)
+		return noReport("the issues the report read can't be read again (" + err.Error() + ")")
 	}
 	var in reportInput
 	if err := json.Unmarshal(data, &in); err != nil {
-		return none("the issues the report read can't be read again (" + err.Error() + ")" + noReport)
-	}
-	var wanted []ReportIssue
-	for _, i := range report.Issues {
-		if slices.Contains(roundResults, i.Result) {
-			wanted = append(wanted, i)
-		}
-	}
-	if len(wanted) == 0 {
-		return none("no open issue of the milestone needs a contract change or is unclear")
+		return noReport("the issues the report read can't be read again (" + err.Error() + ")")
 	}
 	statuses, err := m.boardStatuses(ctx)
 	if err != nil {
@@ -277,7 +345,7 @@ func (m *milestoneRun) newRound(ctx context.Context) (Round, error) {
 	}
 	r := Round{V: 1, Needed: true}
 	var inputs []roundInputIssue
-	for _, w := range wanted {
+	for _, w := range report.Issues {
 		idx := slices.IndexFunc(in.Issues, func(i inputIssue) bool { return i.Number == w.Issue })
 		if idx < 0 {
 			continue
@@ -296,7 +364,7 @@ func (m *milestoneRun) newRound(ctx context.Context) (Round, error) {
 		inputs = append(inputs, roundInputIssue{inputIssue: read, Result: w.Result, Why: w.Why})
 	}
 	if len(r.Issues) == 0 {
-		return none("no issue the run may deliver needs a contract change or is unclear")
+		return none("no open issue of the milestone is one the run may deliver")
 	}
 	if r.Base, err = m.toBase(ctx, "the round drafts the contract changes at origin/"+m.settings.GitHub.BaseBranch); err != nil {
 		return Round{}, err
@@ -309,7 +377,7 @@ func (m *milestoneRun) newRound(ctx context.Context) (Round, error) {
 	r.Branch = "docs/milestone-" + m.in.RunID()
 	r.Input = filepath.ToSlash(filepath.Join(filepath.Dir(handoff.Rel(m.in.RunID())), RoundInput))
 	input := roundInput{Repo: m.ledger.Repo, Milestone: m.ledger.Milestone, BaseBranch: m.settings.GitHub.BaseBranch, BaseSHA: r.Base,
-		Issues: inputs, LaterMarkers: []string{LaterOpen, LaterEnd}}
+		Issues: inputs, LaterMarkers: []string{LaterOpen, LaterEnd}, Lists: r.lists()}
 	if err := stateio.WriteJSONDurable(filepath.Join(m.in.ProjectRoot, filepath.FromSlash(r.Input)), input); err != nil {
 		return Round{}, err
 	}
@@ -346,7 +414,10 @@ func (m *milestoneRun) toBase(ctx context.Context, why string) (string, error) {
 // its parts marked to be filled in later, and copies its approved text to
 // RoundTemplates. A document that changed since the approval is refused:
 // the gate opens again on resume. A round that changed no document is
-// settled: its manifest leaves the worktree, and no pull request opens.
+// settled: its manifest leaves the worktree, and no pull request opens. A
+// round whose designer changed no file (Unchanged) has no gate: the operator
+// accepted its lists in the interactive step, and that approves it, with no
+// manifest and no pull request.
 // Captures: pr (true while the round's pull request is to be opened and
 // merged), carry (the files its branch takes: the changed documents and the
 // manifest), changed (their number), subject and title.
@@ -355,7 +426,14 @@ func (m *milestoneRun) roundSave(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	if r.Needed && !r.Approved {
+	switch {
+	case !r.Needed || r.Approved:
+	case r.Listed && r.Unchanged:
+		r.Approved, r.Docs = true, []RoundDoc{}
+		if err := m.saveRound(r); err != nil {
+			return steps.Result{}, err
+		}
+	default:
 		if err := m.approveRound(&r); err != nil {
 			return steps.Result{}, err
 		}
@@ -675,59 +753,149 @@ func (m *milestoneRun) treeFile(ctx context.Context, tree, path string) (text, b
 	return text, fields[2], true, nil
 }
 
-// fillsRound tells whether each contract document of docs, as the merge of
-// pull request number at head would leave it on the base branch, only fills
-// in parts the round marked to be filled in later (J3b.8, Fills): the
-// round's approval, kept in the run folder, then covers them, and is
-// recorded for their new revisions (contract.RecordFilled), so later runs
-// that cite them find them approved. Otherwise why says what it doesn't
-// cover, starting with "; ".
-func (m *milestoneRun) fillsRound(ctx context.Context, number int, head string, docs []string) (ok bool, why string, err error) {
+// covered tells whether each contract document of docs, as the merge of
+// pull request number at head would leave it on the base branch, meets one
+// of the two rules that merge it with no approval of its own (J3b.4):
+//
+//   - it only fills in parts the round marked to be filled in later (J3b.8,
+//     Fills): the round's approval, kept in the run folder, covers it;
+//   - it is the profile's architecture, whose text on the base branch is
+//     approved, and the merge only adds lines that describe the issue
+//     (ADR-027, Describes): the rule the operator set once covers it.
+//
+// Each document's approval is then recorded at its new revision
+// (contract.RecordFilled), with the rule that covers it, so later runs that
+// cite it find it approved; filled and described are the documents of each
+// rule. Otherwise why says, for each document, what keeps it from both,
+// starting with "; ". A check it can't make, such as an approval it can't
+// record, is err: the pull request then waits too.
+func (m *milestoneRun) covered(ctx context.Context, number int, head string, docs []string) (filled, described []string, why string, err error) {
 	r, found, err := ReadRound(m.in.RunDir)
-	if err != nil || !found || !r.Merged() {
-		return false, "", err
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if !found || !r.Approved {
+		return nil, nil, "; the run's round approved nothing, so neither its approval nor ADR-027's rule covers it", nil
+	}
+	// What the round's approval is of: its manifest, or, for a round that
+	// changed nothing and so had no gate, the lists the operator accepted.
+	round, round256 := r.Manifest, r.ManifestSHA256
+	if round == "" {
+		round, round256 = r.lists(), r.ListsSHA256
 	}
 	tree, base, err := m.mergeTree(ctx, number, head)
 	if err != nil {
-		return false, "; its merge can't be computed, so whether it only fills in what the round approved for later can't be told: " + err.Error(), nil
-	}
-	var filled []contract.FilledDoc
-	for _, path := range docs {
-		d := r.doc(path)
-		if d == nil {
-			return false, "; the round did not approve " + path, nil
-		}
-		text, blob, present, err := m.treeFile(ctx, tree, path)
-		if err != nil {
-			return false, "", err
-		}
-		if !present {
-			return false, "; it deletes " + path, nil
-		}
-		template, err := os.ReadFile(filepath.Join(m.in.RunDir, filepath.FromSlash(d.Template))) // #nosec G304 -- the run's own folder
-		if err != nil {
-			return false, "; the round's approved text of " + path + " can't be read: " + err.Error(), nil
-		}
-		if contract.SHA256(template) != d.SHA256 {
-			return false, "; the round's approved text of " + path + " is not the one it approved", nil
-		}
-		if err := Fills(string(template), text); err != nil {
-			return false, "; " + path + " is not only filled in at the parts the round approved for later: " + err.Error(), nil
-		}
-		filled = append(filled, contract.FilledDoc{Role: d.Role, Path: path, SHA256: contract.SHA256([]byte(text)), GitBlob: blob})
-	}
-	schemas, err := handoff.Content(m.in.RunDir)
-	if err != nil {
-		return false, "", err
+		return nil, nil, "; its merge can't be computed, so whether the round's approval or ADR-027's rule covers it can't be told: " + err.Error(), nil
 	}
 	home, found := runs.HomeOf(m.in.RunDir)
 	if !found {
-		return false, "", fmt.Errorf("the run folder %s is not in a ProdCaptain home", m.in.RunDir)
+		return nil, nil, "", fmt.Errorf("the run folder %s is not in a ProdCaptain home", m.in.RunDir)
 	}
-	if _, err := contract.RecordFilled(ctx, m.git, schemas, home, m.run.Project, contract.Filled{
-		Round: r.Manifest, Round256: r.ManifestSHA256, RunID: m.in.RunID(), Base: base, Head: head, Docs: filled,
-	}); err != nil {
-		return false, "", err
+	schemas, err := handoff.Content(m.in.RunDir)
+	if err != nil {
+		return nil, nil, "", err
 	}
-	return true, "", nil
+	var approved contract.Approved
+	var fills, descs []contract.FilledDoc
+	var whys []string
+	for _, path := range docs {
+		text, blob, present, err := m.treeFile(ctx, tree, path)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if !present {
+			whys = append(whys, "it deletes "+path)
+			continue
+		}
+		role, _ := contract.RoleOf(m.project, path)
+		doc := contract.FilledDoc{Role: role, Path: path, SHA256: contract.SHA256([]byte(text)), GitBlob: blob}
+		fill := m.fillsRound(r, path, text)
+		if fill == "" {
+			fills = append(fills, doc)
+			continue
+		}
+		if approved == nil && role == "architecture" {
+			if approved, err = contract.ReadApproved(ctx, m.git, schemas, contract.ApprovalsDir(home, m.run.Project)); err != nil {
+				return nil, nil, "", err
+			}
+		}
+		desc, err := m.describes(ctx, base, role, path, text, approved)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if desc == "" {
+			descs = append(descs, doc)
+			continue
+		}
+		whys = append(whys, fill+", and "+desc)
+	}
+	if len(whys) > 0 {
+		return nil, nil, "; " + strings.Join(whys, "; "), nil
+	}
+	for _, set := range []struct {
+		docs      []contract.FilledDoc
+		described bool
+		out       *[]string
+	}{{fills, false, &filled}, {descs, true, &described}} {
+		if len(set.docs) == 0 {
+			continue
+		}
+		if _, err := contract.RecordFilled(ctx, m.git, schemas, home, m.run.Project, contract.Filled{
+			Round: round, Round256: round256, RunID: m.in.RunID(), Base: base, Head: head, Docs: set.docs, Described: set.described,
+		}); err != nil {
+			return nil, nil, "", err
+		}
+		for _, d := range set.docs {
+			*set.out = append(*set.out, d.Path)
+		}
+	}
+	return filled, described, "", nil
+}
+
+// fillsRound says why text, the document at path as a merge would leave it,
+// doesn't only fill in parts the round r marked to be filled in later
+// (J3b.8, Fills): "" when it does.
+func (m *milestoneRun) fillsRound(r Round, path, text string) string {
+	d := r.doc(path)
+	switch {
+	case d == nil:
+		return "the round did not approve " + path
+	case !r.Merged():
+		return "the round's pull request, which approved " + path + ", is not merged"
+	}
+	template, err := os.ReadFile(filepath.Join(m.in.RunDir, filepath.FromSlash(d.Template))) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return "the round's approved text of " + path + " can't be read: " + err.Error()
+	}
+	if contract.SHA256(template) != d.SHA256 {
+		return "the round's approved text of " + path + " is not the one it approved"
+	}
+	if err := Fills(string(template), text); err != nil {
+		return path + " is not only filled in at the parts the round approved for later: " + err.Error()
+	}
+	return ""
+}
+
+// describes says why text, the document at path as the merge would leave it
+// on the base branch at commit base, isn't an edit that only describes its
+// issue (ADR-027, Describes): "" when it is. Only the profile's architecture
+// document can be one, with its text at base approved, which approved says.
+func (m *milestoneRun) describes(ctx context.Context, base, role, path, text string, approved contract.Approved) (string, error) {
+	if role != "architecture" {
+		return path + " is not the architecture, the one document to which ADR-027 lets an edit that only describes its issue be merged with no approval", nil
+	}
+	was, _, present, err := m.treeFile(ctx, base, path)
+	if err != nil {
+		return "", err
+	}
+	if !present {
+		return path + " is not on " + m.settings.GitHub.BaseBranch + ", so ADR-027's rule, which compares it with its approved text there, can't cover it", nil
+	}
+	if approved.Record(path, contract.SHA256([]byte(was))) == "" {
+		return path + " on " + m.settings.GitHub.BaseBranch + " is not at a revision the project approved, so ADR-027's rule can't cover it", nil
+	}
+	if err := Describes(was, text); err != nil {
+		return path + " is not only described under ADR-027's rule: " + err.Error(), nil
+	}
+	return "", nil
 }

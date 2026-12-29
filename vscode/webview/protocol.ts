@@ -672,6 +672,10 @@ export interface MilestoneRound {
   needed: boolean;
   why?: string;
   issues: { issue: number; title: string; result: string; why: string }[];
+  /** The issues that need no contract change, once the round's designer listed them (issue 288). */
+  no_change?: number[];
+  /** Each install or proof by hand an issue needs before its delivery, with the operator's answer: an issue with one not done yet waits (issue 288). */
+  by_hand?: { issue: number; kind: 'install' | 'proof'; what: string; answer: 'done' | 'not_yet' }[];
   approved: boolean;
   docs: { path: string; later: string[] }[];
   pr?: { number: number; url: string };
@@ -689,6 +693,10 @@ export interface MilestoneIssue {
   reason?: string;
   next?: string;
   patch?: string;
+  /** The contract documents its pull request changed, merged without a separate approval: it only filled in what the round marked to be filled in later (issue 276). */
+  filled?: string[];
+  /** The contract documents its pull request changed, merged without a separate approval: it only added lines that describe the issue to the architecture, under ADR-027 (issue 288). */
+  described?: string[];
 }
 
 /** What an approve-contracts run's contract.continue did for the run it was started for (J11.3). */

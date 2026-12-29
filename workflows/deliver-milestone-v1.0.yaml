@@ -4,14 +4,20 @@ description: >-
   the worktree, then picks the milestone's first eligible open issue and
   delivers it with a child develop-issue run, in its own run folder, under
   this run's claim; then the next, at most budgets.milestone_issues issues.
-  Before the first, a read-only agent reports on each open issue (J3b.5),
-  and the Mac is kept awake while the run works (J3b.6); neither stops the
-  run. Then, when the report says an issue the run may deliver will need a
-  contract approval or is unclear, the round (J3b.8): a designer drafts the
-  contract changes and asks the operator about each journey they serve,
-  the contracts gate approves them, and one pull request merges them to
-  the base branch before the first issue starts; the run keeps the
-  approval for the parts it marked to be filled in later. A child that
+  Before the first, a read-only agent reports on each open issue (J3b.5);
+  with no valid report, the run stops before the first issue, and a resume
+  from the report runs it again. The Mac is kept awake while the run works
+  (J3b.6), which never stops the run. Then the round, for every issue the
+  run may deliver (J3b.8): a designer drafts the contract changes, a new
+  member of the technology set included, asks the operator about each
+  journey they serve, and lists each issue that needs no change and each
+  install or proof by hand an issue needs first, which the operator answers
+  is done or not yet; the contracts gate approves the changes, and one pull
+  request merges them to the base branch before the first issue starts; the
+  run keeps the approval for the parts it marked to be filled in later.
+  When the designer changed nothing, the operator's accepting its lists
+  approves the round: no gate opens and no pull request is made. An
+  issue with an install or a proof not done yet waits. A child that
   fails, blocks or asks is set aside with its reason and
   next action, its uncommitted changes saved in its run folder, and the
   worktree is left clean at origin/<base> for the next issue; the run
@@ -24,9 +30,10 @@ description: >-
   and Stop cancels the wait. Merging stays manual, unless auto_merge=true:
   each pull request that changes no contract document is then merged at
   the head its readiness approved, and so is one that only fills in the
-  parts the round marked to be filled in later; one that changes a
-  contract document otherwise waits for Approve and merge (J3b.7), and one
-  whose head moved is left ready to merge.
+  parts the round marked to be filled in later, or only adds lines that
+  describe its issue to the architecture (ADR-027), which the run's result
+  lists; one that changes a contract document otherwise waits for Approve
+  and merge (J3b.7), and one whose head moved is left ready to merge.
 # Checked by run start from doctor's registry, before the run has a folder.
 prerequisites: [platform, tool.git, tool.gh, profiles]
 params:
@@ -68,13 +75,13 @@ steps:
     warn_on_failure: true
 
   # J3b.5: a read-only report on each open issue, before the first starts.
-  # A failure, quota included, doesn't stop the run: it has no round then.
+  # No issue starts without a valid one (ADR-027): a failure, quota
+  # included, stops the run here, and its next action runs the report again.
   - id: report-issues
     builtin: milestone.issues
     with:
       milestone: "{{milestone}}"
     capture: reportin
-    warn_on_failure: true
 
   - id: report-prompt
     skip_if: "{{reportin.ok}} != true"
@@ -90,10 +97,9 @@ steps:
         Report on each of the {{reportin.issues}} open issues of the
         milestone in the inputs, as one schemas/issue-report.json document:
         ready, contract_approval, unclear or hidden_dependency, with why.
-        Change nothing: the run's round asks the operator about the
-        issues you call contract_approval or unclear.
+        Change nothing: the run's round asks the operator about every
+        issue it may deliver, with what you said of each.
     capture: reportprompt
-    warn_on_failure: true
 
   - id: report
     skip_if: "{{reportin.ok}} != true"
@@ -105,24 +111,27 @@ steps:
     read_only:
       schema: "{{reportprompt.schema}}"
       answer: "{{reportprompt.answer}}"
-    warn_on_failure: true
-    warn_on_quota: true
 
+  # A missing or invalid answer fails the run here; its next action is a
+  # resume from the report step, which reports again.
   - id: report-check
     builtin: milestone.report
-    warn_on_failure: true
+    with:
+      report: report
 
-  # J3b.8: the round, before the first issue. The issues the report says
-  # will need a contract approval, or are unclear, among those the run may
-  # deliver, get their contract changes drafted, asked about journey by
-  # journey, approved at the contracts gate and merged to the base branch
-  # in one pull request. With none, or with no report, there is no round.
-  # It is never skipped: milestone.next starts no issue before it is done.
+  # J3b.8: the round, before the first issue, for every issue the run may
+  # deliver, whatever the report says of it: their contract changes are
+  # drafted, asked about journey by journey, approved at the contracts gate
+  # and merged to the base branch in one pull request. With no issue the run
+  # may deliver, there is no round, and nothing to deliver. It is never
+  # skipped: milestone.next starts no issue before it is done.
   - id: round
     builtin: milestone.round
+    with:
+      report: report
     capture: round
 
-  # Until the gate approves the round: a resume never asks again.
+  # Until the round is approved: a resume never asks again.
   - id: draft
     skip_if: "{{round.ask}} != true"
     steps:
@@ -162,9 +171,22 @@ steps:
           path: "{{roundp.handoff}}"
           rerun: "true"
 
+      # The issues that need no change, and each install or proof by hand
+      # with the operator's answer; lists that aren't valid go back to the
+      # designer, as an invalid handoff does. With no file changed, the
+      # operator accepted the lists in the interactive step: no gate opens,
+      # and milestone.round_save approves the round on them (J3b.8).
+      - id: lists
+        builtin: milestone.round_lists
+        with:
+          agent: designer
+          handoff: "{{roundp.handoff}}"
+        capture: roundlists
+
       # Every contract document with its sha256, and each new ADR; any
       # other file changed since origin/<base> fails it.
       - id: manifest
+        skip_if: "{{roundlists.changed}} != true"
         builtin: contract.manifest
         with:
           base_git_sha: "{{round.base_git_sha}}"
@@ -173,6 +195,7 @@ steps:
         capture: roundmanifest
 
       - id: gate
+        skip_if: "{{roundlists.changed}} != true"
         builtin: gate.contracts
         with:
           manifest: "{{roundmanifest.manifest}}"

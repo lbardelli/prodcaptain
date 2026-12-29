@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "no_change",
+    "by_hand"
+  ],
+  "properties": {
+    "no_change": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "by_hand": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "issue",
+          "kind",
+          "what",
+          "answer"
+        ],
+        "properties": {
+          "issue": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "install",
+              "proof"
+            ]
+          },
+          "what": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string",
+            "enum": [
+              "done",
+              "not_yet"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

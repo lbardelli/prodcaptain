@@ -65,9 +65,14 @@ type milestoneOutput struct {
 // merged; and each issue whose contract changes are merged, and that the run
 // didn't deliver, so the contracts describe something that isn't built.
 type roundOutput struct {
-	Needed      bool                   `json:"needed"`
-	Why         string                 `json:"why,omitempty"`
-	Issues      []milestone.RoundIssue `json:"issues"`
+	Needed bool                   `json:"needed"`
+	Why    string                 `json:"why,omitempty"`
+	Issues []milestone.RoundIssue `json:"issues"`
+	// NoChange are the issues that need no contract change, and ByHand each
+	// install or proof by hand an issue needs first, with the operator's
+	// answer, once the designer listed them (#288).
+	NoChange    []int                  `json:"no_change,omitempty"`
+	ByHand      []milestone.ByHand     `json:"by_hand,omitempty"`
 	Approved    bool                   `json:"approved"`
 	Docs        []roundDoc             `json:"docs"`
 	PR          *milestone.PR          `json:"pr,omitempty"`
@@ -90,7 +95,7 @@ func roundOf(info runs.Info, led milestone.Ledger) *roundOutput {
 		return nil
 	}
 	ended := info.Status == runs.Completed || info.Status == runs.Failed || info.Status == runs.Abandoned
-	o := &roundOutput{Needed: r.Needed, Why: r.Why, Issues: r.Issues, Approved: r.Approved, Docs: []roundDoc{}, PR: r.PR,
+	o := &roundOutput{Needed: r.Needed, Why: r.Why, Issues: r.Issues, NoChange: r.NoChange, ByHand: r.ByHand, Approved: r.Approved, Docs: []roundDoc{}, PR: r.PR,
 		Merged: r.Merged(), Undelivered: milestone.Undelivered(led, r, ended)}
 	if o.Issues == nil {
 		o.Issues = []milestone.RoundIssue{}
@@ -267,6 +272,11 @@ func milestoneDone(info runs.Info, m *milestoneOutput, main *mainAction) nextSte
 	if undelivered != "" {
 		line = append(line, undelivered)
 	}
+	// Each contract edit merged with no approval of its own (#288), for the
+	// operator to read after the run.
+	if n := len(mergedEdits(m.Issues)); n > 0 {
+		line = append(line, plural(n, "contract edit was", "contract edits were")+" merged without a separate approval: each issue's line lists them.")
+	}
 	// An issue that waits may need you, such as one whose pull request from
 	// an earlier run is still open: only a run with none says nothing is left.
 	if ready == 0 && approval == 0 && setAside == 0 && len(m.Waiting) == 0 && undelivered == "" {
@@ -274,6 +284,30 @@ func milestoneDone(info runs.Info, m *milestoneOutput, main *mainAction) nextSte
 	}
 	head := fmt.Sprintf("Done. %s delivered, %d merged", plural(delivered, "issue", "issues"), merged)
 	return nextStep{Headline: head, Line: strings.Join(line, " "), Tone: toneDone, Main: main}
+}
+
+// mergedEdit is a contract edit milestone.merge merged with no approval of
+// its own: its document, and the rule that covers it.
+type mergedEdit struct {
+	Path, Rule string
+}
+
+// mergedEdits are the contract edits of the merged pull requests of items
+// that milestone.merge merged with no approval of their own (J3b.8, #288).
+func mergedEdits(items []milestone.Item) []mergedEdit {
+	var out []mergedEdit
+	for _, it := range items {
+		if it.State != milestone.StateMerged {
+			continue
+		}
+		for _, p := range it.Filled {
+			out = append(out, mergedEdit{Path: p, Rule: "it only fills in what the round marked to be filled in later"})
+		}
+		for _, p := range it.Described {
+			out = append(out, mergedEdit{Path: p, Rule: "it only adds lines that describe the issue, under ADR-027"})
+		}
+	}
+	return out
 }
 
 // outputOf reads the run's output from its folder. A file that can't be
@@ -546,6 +580,9 @@ func (a *app) printMilestone(m *milestoneOutput) {
 		if it.Reason != "" {
 			a.text("    why: %s", it.Reason)
 		}
+		for _, e := range mergedEdits([]milestone.Item{it}) {
+			a.text("    merged without a separate approval: %s, as %s", e.Path, e.Rule)
+		}
 		if it.Patch != "" {
 			a.text("    uncommitted changes: %s", it.Patch)
 		}
@@ -581,7 +618,18 @@ func (a *app) printRound(r *roundOutput) {
 	}
 	a.text("  round: %s, before the first issue", state)
 	for _, i := range r.Issues {
-		a.text("  round #%d %s: %s", i.Issue, i.Title, reportResults[i.Result])
+		line := fmt.Sprintf("  round #%d %s: %s", i.Issue, i.Title, reportResults[i.Result])
+		if slices.Contains(r.NoChange, i.Issue) {
+			line += ", needs no contract change"
+		}
+		a.text("%s", line)
+	}
+	for _, b := range r.ByHand {
+		answer := "not done yet: it waits"
+		if b.Answer == milestone.ByHandDone {
+			answer = "done"
+		}
+		a.text("  round #%d needs %s by hand: %s (%s)", b.Issue, b.Kind, b.What, answer)
 	}
 	for _, d := range r.Docs {
 		line := "  round changed: " + d.Path

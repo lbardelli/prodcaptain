@@ -1,0 +1,7 @@
+{
+  "no_change": [3, 5],
+  "by_hand": [
+    {"issue": 4, "kind": "install", "what": "Install Lima 1.0 on the Mac that runs the checks.", "answer": "done"},
+    {"issue": 4, "kind": "proof", "what": "Run ADR-024's proof on a real Mac and record its results.", "answer": "not_yet"}
+  ]
+}

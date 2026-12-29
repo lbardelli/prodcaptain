@@ -1,0 +1,6 @@
+{
+  "no_change": [],
+  "by_hand": [
+    {"issue": 4, "kind": "proof", "what": "Run the proof on a real Mac.", "answer": "maybe"}
+  ]
+}

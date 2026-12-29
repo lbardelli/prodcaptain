@@ -34,6 +34,7 @@ var kinds = map[string]kind{
 	"onboarding-approval": {rules: onboardingApproval},
 	"plan-review":         {rules: planReview},
 	"remediation":         {rules: remediation},
+	"round-lists":         {rules: roundLists},
 	"summary":             {rules: summary},
 	"test-audit":          {rules: testAudit},
 	"test-audit-review":   {rules: testAuditReview},
@@ -387,6 +388,23 @@ func issueReport(c *checker, n node) {
 		c.oneLine(i.at("why"), 1000)
 	}
 	c.distinct(issues, "issue")
+}
+
+// roundLists are a milestone round's lists (J3b.8, #288): the issues that
+// need no contract change, each once, and each install or proof by hand an
+// issue needs before its delivery, on one line, once per issue.
+func roundLists(c *checker, n node) {
+	none := n.at("no_change").items()
+	for _, i := range none {
+		c.integer(i, 1)
+	}
+	c.distinct(none)
+	byHand := n.at("by_hand").items()
+	for _, b := range byHand {
+		c.integer(b.at("issue"), 1)
+		c.oneLine(b.at("what"), 1000)
+	}
+	c.distinct(byHand, "issue", "what")
 }
 
 func ledger(c *checker, n node) {

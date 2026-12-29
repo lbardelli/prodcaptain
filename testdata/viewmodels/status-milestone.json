@@ -79,11 +79,11 @@
       "changes": []
     },
     "snapshot": {
-      "workflows/README.md": "cd9cb0c9d17d67eaa748e7017c7da03acd849f65d3af13d170fcaff3b0047f2e",
+      "workflows/README.md": "0322e1f5e49e70059bb18ee0efa67208efe87ae37cec20d8df83e8411a737e39",
       "workflows/approve-contracts-v1.0.yaml": "85887d3441b149a94a74d7d9718d708dc84d47101980bf4bb86bf76bcda8f7f4",
       "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
       "workflows/audit-tests-v1.0.yaml": "1c8f682517127afcd00199f96b106962a0f6965676d81d55ebe2ea0996a18deb",
-      "workflows/deliver-milestone-v1.0.yaml": "71c9750c807d9165ba0f58b48a83efa34e33645a81c3562db9e1890b53d50fe4",
+      "workflows/deliver-milestone-v1.0.yaml": "c4133ff18b8764a7adf92334797d870e3f45e8f641aeb4e3056e86c69c019458",
       "workflows/develop-issue-v1.0.yaml": "e60137ac5f70f3fde0e59ba72573f00c66efed8833cf6bacbc7a21a869f876be",
       "workflows/doc-triage-v1.0.yaml": "0b5c461d24f7131e0e5015aafdcfdae9495b1973986a1e4b6738cf457d46b5d5",
       "workflows/feature-intake-v1.0.yaml": "324140520ce0d5fc1a30b5fdb13246a5fdab89f461832968f7f318795df2c3fa",
@@ -501,6 +501,27 @@
           }
         },
         {
+          "id": "draft/lists",
+          "step": "lists",
+          "parent": "draft",
+          "kind": "builtin",
+          "label": "lists",
+          "state": "done",
+          "badges": [
+            "milestone.round_lists"
+          ],
+          "actions": [],
+          "number": 15,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
           "id": "draft/manifest",
           "step": "manifest",
           "parent": "draft",
@@ -511,7 +532,7 @@
             "contract.manifest"
           ],
           "actions": [],
-          "number": 15,
+          "number": 16,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -532,7 +553,7 @@
             "gate.contracts"
           ],
           "actions": [],
-          "number": 16,
+          "number": 17,
           "card": {
             "who": "You",
             "status": "✓ Done",
@@ -552,7 +573,7 @@
             "milestone.round_save"
           ],
           "actions": [],
-          "number": 17,
+          "number": 18,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -590,7 +611,7 @@
             "deliver.branch"
           ],
           "actions": [],
-          "number": 18,
+          "number": 19,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -611,7 +632,7 @@
             "checks.run"
           ],
           "actions": [],
-          "number": 19,
+          "number": 20,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -632,7 +653,7 @@
             "deliver.commit"
           ],
           "actions": [],
-          "number": 20,
+          "number": 21,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -653,7 +674,7 @@
             "deliver.push"
           ],
           "actions": [],
-          "number": 21,
+          "number": 22,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -674,7 +695,7 @@
             "deliver.pr"
           ],
           "actions": [],
-          "number": 22,
+          "number": 23,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -694,7 +715,7 @@
             "milestone.round_merge"
           ],
           "actions": [],
-          "number": 23,
+          "number": 24,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -791,7 +812,7 @@
             "claim.release"
           ],
           "actions": [],
-          "number": 24,
+          "number": 25,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -857,6 +878,10 @@
         },
         {
           "from": "draft/handoff",
+          "to": "draft/lists"
+        },
+        {
+          "from": "draft/lists",
           "to": "draft/manifest"
         },
         {

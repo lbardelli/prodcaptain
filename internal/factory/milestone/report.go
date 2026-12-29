@@ -36,9 +36,10 @@ const (
 var ReportResults = []string{"ready", "contract_approval", "unclear", "hidden_dependency"}
 
 // Report is ReportFile: for each open issue of the milestone, what the
-// report step found, or, with Warning, why the report is missing or partial.
-// Only the round reads it (milestone.round, J3b.8): its contract_approval and
-// unclear issues make the round.
+// report step found, or, with Warning, why it is not valid, which stops the
+// run before the first issue (ADR-027). Only the round reads it
+// (milestone.round, J3b.8): its issues the run may deliver make the round,
+// each with what the report said of it.
 type Report struct {
 	V         int           `json:"v"`
 	At        string        `json:"at"`
@@ -102,27 +103,26 @@ func (m *milestoneRun) writeReport(r Report) error {
 
 // issues is milestone.issues (J3b.5): it reads the milestone's open issues
 // for the report step, a read-only drafter, into ReportInput, which the
-// step's prompt lists. It never fails the run: when they can't be read, the
-// report records why, and ok is false, which skips the report step. With:
+// step's prompt lists. When they can't be read, the step fails before the
+// first issue, with its next action, and a resume reads them again: no issue
+// starts without the report (ADR-027). A milestone with no open issue has an
+// empty report, and ok is false, which skips the report step. With:
 // milestone. Captures: ok (true when the report step has issues to read),
 // input (ReportInput's path in the worktree) and issues, their number.
 func (m *milestoneRun) issues(ctx context.Context) (steps.Result, error) {
-	none := func(warning string) (steps.Result, error) {
-		if err := m.writeReport(Report{Warning: warning}); err != nil {
-			return steps.Result{}, err
-		}
-		return steps.Result{Outcome: steps.OK(), Captures: map[string]string{"ok": "false", "input": "", "issues": "0"}}, nil
-	}
 	number, err := m.milestoneNumber(ctx)
 	if err != nil {
-		return none("the milestone can't be read: " + err.Error())
+		return steps.Result{}, err
 	}
 	open, err := m.openIssues(ctx, number)
 	if err != nil {
-		return none("the milestone's open issues can't be read: " + err.Error())
+		return steps.Result{}, err
 	}
 	if len(open) == 0 {
-		return none("")
+		if err := m.writeReport(Report{}); err != nil {
+			return steps.Result{}, err
+		}
+		return steps.Result{Outcome: steps.OK(), Captures: map[string]string{"ok": "false", "input": "", "issues": "0"}}, nil
 	}
 	in := reportInput{Repo: m.ledger.Repo, Milestone: m.ledger.Milestone, Issues: []inputIssue{}}
 	for _, i := range open {
@@ -133,14 +133,14 @@ func (m *milestoneRun) issues(ctx context.Context) (steps.Result, error) {
 		in.Issues = append(in.Issues, inputIssue{Number: i.Number, Title: i.Title, URL: i.URL, Labels: labels, Body: i.Body})
 	}
 	if o, err := prompt.CheckWorkDir(ctx, m.in.ProjectRoot, m.in.RunID(), ""); err != nil || o != nil {
-		if err == nil {
-			err = errors.New(o.Reason)
+		if err != nil {
+			return steps.Result{}, err
 		}
-		return none("the report's input can't be written in the worktree: " + err.Error())
+		return steps.Result{Outcome: *o}, nil
 	}
 	rel := m.inputPath()
 	if err := stateio.WriteJSONDurable(filepath.Join(m.in.ProjectRoot, filepath.FromSlash(rel)), in); err != nil {
-		return none("the report's input can't be written: " + err.Error())
+		return steps.Result{}, err
 	}
 	return steps.Result{Outcome: steps.OK(), Output: map[string]any{"input": rel, "issues": len(in.Issues)},
 		Captures: map[string]string{"ok": "true", "input": rel, "issues": strconv.Itoa(len(in.Issues))}}, nil
@@ -148,10 +148,11 @@ func (m *milestoneRun) issues(ctx context.Context) (steps.Result, error) {
 
 // report is milestone.report (J3b.5): it checks the report step's answer,
 // each open issue of the input once, with one of ReportResults and why, and
-// writes ReportFile. Any failure, a missing answer or an invalid one
-// included, is recorded there as a warning, and the run goes on: the report
-// never decides anything. Captures: issues, the number reported, and
-// warning, true or false.
+// writes ReportFile. A missing answer or an invalid one is recorded there as
+// a warning, and fails the step before the first issue: no issue starts
+// without a valid report and its round (ADR-027). Its next action runs the
+// report again, from with.report, the report's agent step. Captures: issues,
+// the number reported, and warning, false once it is valid.
 func (m *milestoneRun) report(_ context.Context) (steps.Result, error) {
 	r, ok, err := ReadReport(m.in.RunDir)
 	if err != nil {
@@ -159,18 +160,27 @@ func (m *milestoneRun) report(_ context.Context) (steps.Result, error) {
 	}
 	data, inErr := os.ReadFile(filepath.Join(m.in.ProjectRoot, filepath.FromSlash(m.inputPath()))) // #nosec G304 -- the run's agents' folder
 	switch {
-	case ok && inErr != nil:
-		// milestone.issues recorded why there is nothing to report.
+	case ok && inErr != nil && errors.Is(inErr, fs.ErrNotExist) && r.Warning == "" && len(r.Issues) == 0:
+		// milestone.issues found no open issue: there is nothing to report.
 	case inErr != nil:
-		r = Report{Warning: "the milestone's open issues were not read for the report"}
+		return steps.Result{}, &refusal{
+			reason: "the milestone's open issues were not read for the report (" + inErr.Error() + "), so no issue starts: each one starts only after the round, which needs the report",
+			next:   "fix what it reports, then " + m.in.AbandonThenRerun(),
+		}
 	default:
 		r = m.checkAnswer(data)
 	}
 	if err := m.writeReport(r); err != nil {
 		return steps.Result{}, err
 	}
+	if r.Warning != "" {
+		return steps.Result{}, &refusal{
+			reason: "there is no valid report on the issues: " + r.Warning + ", so no issue starts: each one starts only after the round, which needs the report",
+			next:   m.reportAgain(),
+		}
+	}
 	return steps.Result{Outcome: steps.OK(), Output: r,
-		Captures: map[string]string{"issues": strconv.Itoa(len(r.Issues)), "warning": strconv.FormatBool(r.Warning != "")}}, nil
+		Captures: map[string]string{"issues": strconv.Itoa(len(r.Issues)), "warning": "false"}}, nil
 }
 
 // checkAnswer is the report of the input data, from the report step's

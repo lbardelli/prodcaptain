@@ -946,6 +946,8 @@ function Round({ round }: { round: MilestoneRound }) {
     );
   }
   const undelivered = round.undelivered ?? [];
+  const noChange = round.no_change ?? [];
+  const byHand = round.by_hand ?? [];
   return (
     <>
       <h3>Contract changes before the first issue</h3>
@@ -967,10 +969,28 @@ function Round({ round }: { round: MilestoneRound }) {
                 #{i.issue} {i.title}
               </strong>
               <span className="pill">{REPORT_RESULTS[i.result] ?? i.result}</span>
+              {noChange.includes(i.issue) ? <span className="quiet no-change">Needs no contract change</span> : null}
             </span>
           </li>
         ))}
       </ul>
+      {byHand.length > 0 ? (
+        <>
+          <h4>By hand, before delivery</h4>
+          <ul className="milestone-round-by-hand">
+            {byHand.map((b, k) => (
+              <li key={k} data-issue={b.issue} data-answer={b.answer}>
+                <span className="row-main">
+                  <strong>#{b.issue}</strong>
+                  <span className="pill">{b.kind === 'install' ? 'Install' : 'Proof'}</span>
+                  <span>{b.what}</span>
+                  <span className={b.answer === 'done' ? 'quiet' : 'warning'}>{b.answer === 'done' ? 'Done' : 'Not done yet: the issue waits'}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
       {round.docs.length > 0 ? (
         <ul className="milestone-round-docs">
           {round.docs.map((d) => (
@@ -1037,6 +1057,13 @@ function Milestone({ milestone, navigate }: { milestone: MilestoneOutput; naviga
                   </strong>
                   <span className="pill">{MILESTONE_STATES[i.state] ?? i.state}</span>
                   {i.reason ? <span className="quiet">{i.reason}</span> : null}
+                  {i.state === 'merged'
+                    ? [...(i.filled ?? []).map((p) => [p, 'it only fills in what the round marked to be filled in later']), ...(i.described ?? []).map((p) => [p, 'it only adds lines that describe the issue, under ADR-027'])].map(([p, rule]) => (
+                        <span key={p} className="quiet merged-edit" data-path={p}>
+                          Merged without a separate approval: <code>{p}</code>, as {rule}
+                        </span>
+                      ))
+                    : null}
                   {i.patch ? (
                     <span className="quiet">
                       Uncommitted changes: <code>{i.patch}</code>
