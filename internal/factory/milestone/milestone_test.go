@@ -1540,7 +1540,7 @@ func TestNeverTwiceWithCriteriaNotConfirmed(t *testing.T) {
 	if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["issue"] != "2" {
 		t.Fatalf("next = %+v %v, %v; want #2", res.Outcome, res.Captures, err)
 	}
-	want := "#1: merged pull request #50 left criteria not confirmed (1. The app launches on a real Mac: not confirmed): record each outcome with `prodcaptain criteria child-old <n> confirmed|not-met`"
+	want := "#1: merged pull request #50 left criteria not confirmed (1. The app launches on a real Mac: not confirmed): record each outcome with `prodcaptain criteria child-old <n> confirmed|not-met`: once every criterion has an outcome, #1 is closed when all are confirmed, and a new run delivers it again when one is not met"
 	if got := waitReasons(f.ledger(t)); len(got) != 2 || !strings.HasPrefix(got[0], want) || got[1] != "#3: eligible, after #2" {
 		t.Errorf("waiting = %q, want #1 waiting for its criteria' outcomes, and #3 eligible", got)
 	}

@@ -389,7 +389,7 @@ func (m *milestoneRun) outOfRun(i issue, statuses map[string]string, earlier ear
 		for k, x := range open {
 			lines[k] = x.Line()
 		}
-		return fmt.Sprintf("merged pull request #%d left criteria not confirmed (%s): record each outcome with `prodcaptain criteria %s <n> %s|%s`, and a new run delivers #%d only once a criterion is not met",
+		return fmt.Sprintf("merged pull request #%d left criteria not confirmed (%s): record each outcome with `prodcaptain criteria %s <n> %s|%s`: once every criterion has an outcome, #%d is closed when all are confirmed, and a new run delivers it again when one is not met",
 			r.PR, strings.Join(lines, "; "), r.Run, criteria.Confirmed, criteria.NotMet, i.Number)
 	}
 	return ""
