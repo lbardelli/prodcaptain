@@ -82,6 +82,10 @@ type Spec struct {
 	Parent          string
 	// Within is the run the new one runs under (Run.Within).
 	Within string
+	// Target is the branch the new run delivers to when it isn't the
+	// profile's base branch (TargetFile): it is in the run's folder from the
+	// start, so no driver ever finds the run without it. Nil is none.
+	Target *Target
 	// Prerequisites runs the checks the workflow's prerequisites field lists
 	// in the worktree the run starts in, before anything is written: an error
 	// refuses the start, and no run folder is made. It is called even when
@@ -194,6 +198,7 @@ func create(s Spec, file string, warnings []Warning) (dir string, run Run, err e
 		profile.WritePins(building, s.Pins),
 		stateio.UpdateLifecycle(building, func(l *model.Lifecycle) { l.Status = model.StatusRunning }),
 		recordWarnings(building, warnings),
+		recordTarget(building, s.Target),
 	)
 	if err != nil {
 		return "", Run{}, err

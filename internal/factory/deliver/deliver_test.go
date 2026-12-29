@@ -1194,6 +1194,9 @@ func TestCrashAfterCommit(t *testing.T) {
 	f.certify(t)
 	f.refused(t, CommitName, f.commitInput(), "already carries Factory-Step run-1/commit/1")
 	second := f.input("commit", "pr", "9", "subject", "fix: address\nFactory-Run: forged", "attempt", "2")
+	// A fix round's commit reads the description after it, for the verifier
+	// (#326).
+	f.gh.On(t, "pr view 9 --repo o/r --json body,state", ghtest.Reply{Stdout: `{"body": "Their change.", "state": "OPEN"}`})
 	f.ok(t, CommitName, second, "committed")
 	want = "fix: address Factory-Run: forged\n\nFactory-Run: run-1\nFactory-Step: run-1/commit/2\nFactory-PR: #9"
 	if msg := git(t, f.worktree, "log", "-1", "--format=%B"); msg != want {
@@ -1823,6 +1826,40 @@ func TestPRReuse(t *testing.T) {
 	}
 	if n := f.count(t, "pr create"); n != 3 {
 		t.Errorf("gh pr create ran %d times; want a new pull request beside the fork's, the closed and the merged one", n)
+	}
+}
+
+// A milestone's child delivers to the milestone's release-candidate branch,
+// its run's target (J3b.9): its branch starts at that branch's head on
+// origin, with what is merged there and not on main, and its pull request
+// targets it, never main.
+func TestPRTargetsTheRunsTarget(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	const rc = "RC/stage-6"
+	gittest.Git(t, f.worktree, "switch", "-q", "-c", "rc")
+	writeFile(t, filepath.Join(f.worktree, "merged.txt"), "an issue merged into the release-candidate branch\n")
+	gittest.Git(t, f.worktree, "add", "merged.txt")
+	gittest.Git(t, f.worktree, "commit", "-q", "-m", "merged before")
+	onRC := strings.TrimSpace(gittest.Git(t, f.worktree, "rev-parse", "HEAD"))
+	gittest.Git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/heads/"+rc)
+	// The worktree is back on main, which lacks it.
+	gittest.Git(t, f.worktree, "switch", "-q", "main")
+	gittest.Git(t, f.worktree, "branch", "-q", "-D", "rc")
+	if err := runs.WriteTarget(f.runDir, rc, "m-1"); err != nil {
+		t.Fatal(err)
+	}
+	f.ok(t, BranchName, f.branchInput(), "created")
+	repo := gitx.Repo{Dir: f.worktree}
+	if _, err := repo.Run(context.Background(), "merge-base", "--is-ancestor", onRC, "HEAD"); err != nil {
+		t.Errorf("the issue's branch doesn't hold %s, the head of %s it should start from: %v", onRC, rc, err)
+	}
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: "[]"})
+	f.gh.On(t, "pr create", ghtest.Reply{Stdout: created})
+	f.ok(t, PRName, f.input("pr", "issue", "7", "title", "Add a thing!"), "created")
+	calls := f.gh.Calls(t)
+	if args := strings.Join(calls[len(calls)-1].Args, " "); args != "pr create --repo o/r --base "+rc+" --head "+issueBranch+" --title Add a thing! --body-file -" {
+		t.Errorf("gh %s; want the pull request into %s", args, rc)
 	}
 }
 

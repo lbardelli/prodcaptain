@@ -16,7 +16,7 @@ import { App } from '../../webview/App';
 import { Sidebar } from '../../webview/Sidebar';
 import { place } from '../../webview/layout';
 import { runTime } from '../../webview/Run';
-import type { Action, ConfigView, ContractsView, Envelope, HomeView, JourneyMain, MainAction, NextAction, PanelMessage, Route, RunRow, RunView, SidebarMessage, ViewState, WebviewMessage } from '../../webview/protocol';
+import type { Action, ConfigView, ContractsView, Envelope, HomeView, JourneyMain, MainAction, NextAction, PanelMessage, Route, RunRow, RunView, SecretFinding, SidebarMessage, ViewState, WebviewMessage } from '../../webview/protocol';
 
 // The recorded view models, from out/test/unit.
 const viewModels = join(__dirname, '..', '..', '..', '..', 'testdata', 'viewmodels');
@@ -1376,6 +1376,67 @@ describe('webview', function () {
       assert.deepEqual(actions(m).slice(1), [{ type: 'action', argv: remove.argv }], 'confirmed, it removes that registration only');
     });
 
+    // J3.11 (issue 322): a run parked on secret-scan findings shows them in a
+    // red panel, by place and state; each finding's Positive threat and False
+    // positive send exactly the command Go gives, Open file asks the shim to
+    // open it, and Rescan and resume is the bar's main action.
+    it('reviews secret-scan findings in a red panel', () => {
+      const m = mount();
+      const envelope = fixture('status-blocked');
+      const view = structuredClone(envelope.result as RunView);
+      const decide = (decision: string, place: string) => ['secret-scan', 'review', view.run_id, decision, '--', place];
+      const finding = (place: string, state: SecretFinding['state'], open: SecretFinding['open'], decision?: SecretFinding['decision']): SecretFinding => ({
+        path: place.split(':')[0],
+        line: Number(place.split(':')[1]),
+        place,
+        state,
+        decision,
+        status: state,
+        open,
+        open_note: open === 'tree' ? `only the scanned tree holds ${place}` : undefined,
+        actions: [
+          { id: 'threat', argv: decide('threat', place) },
+          { id: 'false_positive', argv: decide('false-positive', place) },
+        ],
+      });
+      view.secret_review = {
+        title: 'Review secret-scan findings',
+        line: 'The secret scan found 2 possible secrets.',
+        tree: 't1',
+        base: 'main',
+        footer: 'Only each finding’s path and line show here.',
+        findings: [finding('a.yaml:1', 'undecided', 'file'), finding('b.yaml:2', 'pending', 'tree', 'false-positive')],
+      };
+      const resume = view.allowed.find((a) => a.id === 'resume')!;
+      view.next_step = { headline: 'This run is blocked: the secret scan found 2 possible secrets', line: 'Decide each finding below.', tone: 'problem', main: { id: 'resume', label: 'Rescan and resume', short: 'Rescan' } };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+
+      const panel = m.container.querySelector('section.secret-review')!;
+      assert.equal(panel !== null, true, 'the review shows');
+      assert.deepEqual(
+        all(m, '.secret-findings > li').map((li) => `${li.getAttribute('data-place')} ${li.getAttribute('data-state')}`),
+        ['a.yaml:1 undecided', 'b.yaml:2 pending'],
+      );
+      const b = panel.querySelector('[data-place="b.yaml:2"]')!;
+      assert.equal(b.querySelector('[data-action="false_positive"]')?.getAttribute('aria-pressed'), 'true', "the finding's decision shows pressed");
+      assert.equal(b.querySelector('.finding-note')?.textContent, 'only the scanned tree holds b.yaml:2');
+
+      click(panel.querySelector('[data-place="a.yaml:1"] [data-action="threat"]')!);
+      deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+      click(b.querySelector('[data-action="false_positive"]')!);
+      deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+      click(m.container.querySelector('.next-step [data-main="resume"]')!);
+      assert.deepEqual(actions(m), [
+        { type: 'action', argv: decide('threat', 'a.yaml:1') },
+        { type: 'action', argv: decide('false-positive', 'b.yaml:2') },
+        { type: 'action', argv: resume.argv },
+      ]);
+      assert.equal(m.container.querySelector('.next-step [data-main="resume"]')?.textContent?.includes('Rescan and resume'), true);
+
+      click(panel.querySelector('[data-place="a.yaml:1"] button.open-finding')!);
+      assert.deepEqual(m.posted.at(-1), { type: 'open-finding', runId: view.run_id, place: 'a.yaml:1' });
+    });
+
     it('closes More actions on Escape and on a click outside it', () => {
       const { m } = showRun('stopped');
       more(m);
@@ -1848,6 +1909,60 @@ describe('webview', function () {
       assert.equal(text('.milestone-issues [data-issue="248"] .merged-edit[data-path="docs/architecture.md"]').includes('only adds lines that describe the issue, under ADR-027'), true, 'a described edit is listed');
       assert.equal(text('.milestone-issues [data-issue="249"] .merged-edit[data-path="docs/adr/ADR-024-runtime.md"]').includes('only fills in what the round marked'), true, 'a fill is listed');
       assert.equal(m.container.querySelector('.milestone-issues [data-issue="250"] .merged-edit') === null, true, 'nothing is listed for a pull request not merged');
+    });
+
+    it("shows a milestone run's release-candidate branch and its promotion, and Promote RC to main starts it (J3b.10, J3b.11, issue 324)", () => {
+      const m = mount();
+      const envelope = fixture('status-completed');
+      const view = structuredClone(envelope.result as RunView);
+      view.workflow = 'deliver-milestone';
+      view.has_output = true;
+      const rc = { branch: 'RC/stage-10', base: 'main', compare: 'https://github.com/o/r/compare/main...RC/stage-10' };
+      view.milestone = {
+        milestone: { number: 10, title: 'Stage 10', url: '' },
+        warnings: [],
+        issues: [{ issue: 324, title: 'Stage milestones', state: 'merged', pr: { number: 340, url: 'https://github.com/o/r/pull/340' } }],
+        rc,
+      };
+      view.next_actions = [{ id: 'promote_rc', label: 'Promote RC to main', workflow: 'promote-milestone', values: { run: view.run_id }, why: 'opens the pull request' }];
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      tab(m, 'Output');
+      const text = (sel: string) => m.container.querySelector(sel)?.textContent ?? '';
+      assert.equal(text('.milestone-rc code'), 'RC/stage-10', 'the branch shows');
+      assert.equal(m.container.querySelector('.milestone-rc a')?.getAttribute('href'), rc.compare, 'its compare link');
+      assert.equal(text('.milestone-rc .pill'), 'Not promoted to main yet');
+      click(m.container.querySelector('.next-actions [data-next="promote_rc"] button.promote-rc')!);
+      assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'promote-milestone'], params: { run: view.run_id } }], 'it starts the promotion of this run');
+
+      // Merged at other revisions than the ones the run showed: it waits for the operator's check.
+      const moved = structuredClone(view);
+      moved.milestone!.promotion = { run: 'run-p1', pr: { number: 350, url: 'https://github.com/o/r/pull/350' }, state: 'open', moved: 'c'.repeat(40) };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: moved } });
+      assert.equal(text('.milestone-rc .pill'), 'Merged at other revisions: check, then resume');
+
+      // Once merged: the issues it closed, left open and left out.
+      const promoted = structuredClone(view);
+      promoted.next_actions = [];
+      promoted.milestone!.promotion = {
+        run: 'run-p1',
+        pr: { number: 350, url: 'https://github.com/o/r/pull/350' },
+        state: 'merged',
+        closed: [324],
+        left_open: [{ issue: 325, title: '', reason: 'criteria not confirmed' }],
+        left_out: [{ issue: 326, title: 'Findings', reason: 'set aside' }],
+      };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: promoted } });
+      assert.equal(text('.milestone-rc .pill'), 'Promoted to main');
+      assert.equal(m.container.querySelectorAll('.milestone-rc a')[1]?.getAttribute('href'), 'https://github.com/o/r/pull/350', 'its pull request');
+      assert.equal(text('.milestone-rc-closed'), 'Closed: #324');
+      assert.deepEqual(
+        all(m, '.milestone-rc-left').map((p) => [p.getAttribute('data-issue'), p.getAttribute('data-kind')]),
+        [
+          ['325', 'open'],
+          ['326', 'out'],
+        ],
+        'each issue left open or out, with why',
+      );
     });
 
     it('says why a milestone run has no round (J3b.8)', () => {

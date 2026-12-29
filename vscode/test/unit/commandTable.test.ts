@@ -58,9 +58,16 @@ describe('command table', () => {
 
   it('holds none of the commands an agent or the driver runs', () => {
     const names = COMMANDS.map((c) => (c.parts[0].kind === 'literal' ? c.parts[0].value : ''));
-    for (const c of ['internal', 'step', 'check', 'handoff', 'secret-scan', 'install-cli']) {
+    for (const c of ['internal', 'step', 'check', 'handoff', 'install-cli']) {
       assert.ok(!names.includes(c), `the table holds ${c}`);
     }
+    // Of secret-scan, only the review of a run's findings, which only the
+    // operator runs (issue 322): never the scan or allow, which agents run.
+    const scans = COMMANDS.filter((c) => c.parts[0].kind === 'literal' && c.parts[0].value === 'secret-scan');
+    assert.deepEqual(
+      scans.map((c) => (c.parts[1]?.kind === 'literal' ? c.parts[1].value : '')),
+      ['review'],
+    );
   });
 
   it('accepts each action argv a view model gives, and rebuilds it with --json', () => {
@@ -152,6 +159,16 @@ describe('command table', () => {
     assert.deepEqual(toArgv(match(['criteria', 'r1', '1', 'confirmed'])), ['criteria', 'r1', '1', 'confirmed', '--json']);
     assert.throws(() => match(['criteria', 'r1', '1', 'done']), Refusal, 'an outcome other than confirmed or not-met');
     assert.throws(() => match(['criteria', 'r1', '1', 'confirmed'], { reason: 'x' }), Refusal, 'an option other than note');
+  });
+
+  // Issue 322 (J3.11): the decision on one secret-scan finding, its place a
+  // value after --, whatever it starts with; only threat or false-positive.
+  it('sends the decision on a secret-scan finding with its place after --, and refuses any other decision', () => {
+    assert.deepEqual(toArgv(match(['secret-scan', 'review', 'r1', 'threat', '--', 'conf/a.yaml:2'])), ['secret-scan', 'review', 'r1', 'threat', '--json', '--', 'conf/a.yaml:2']);
+    assert.deepEqual(toArgv(match(['secret-scan', 'review', 'r1', 'false-positive', '--', '-x.yaml:1'])), ['secret-scan', 'review', 'r1', 'false-positive', '--json', '--', '-x.yaml:1']);
+    assert.throws(() => match(['secret-scan', 'review', 'r1', 'ignore', '--', 'a.yaml:1']), Refusal, 'a decision other than threat or false-positive');
+    assert.throws(() => match(['secret-scan', 'review', 'r1', 'threat', 'a.yaml:1']), Refusal, 'a place not after --');
+    assert.throws(() => match(['secret-scan', 'allow', 'a.yaml:1']), Refusal, 'allow, which the extension never runs');
   });
 
   it("sends a resume's changes as --<name>=<value>, each one element", () => {

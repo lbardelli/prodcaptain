@@ -15,7 +15,8 @@
     "production_evidence",
     "release_checks_due",
     "unfixed_problems",
-    "criteria_not_confirmed"
+    "criteria_not_confirmed",
+    "review"
   ],
   "properties": {
     "status": {
@@ -159,6 +160,92 @@
       "type": "array",
       "items": {
         "type": "string"
+      }
+    },
+    "review": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "description",
+        "proof",
+        "missing_evidence",
+        "operator_needed"
+      ],
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proof": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "finding_id",
+              "evidence"
+            ],
+            "properties": {
+              "finding_id": {
+                "type": "string"
+              },
+              "evidence": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "missing_evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "finding_id",
+              "criterion",
+              "missing",
+              "why"
+            ],
+            "properties": {
+              "finding_id": {
+                "type": "string"
+              },
+              "criterion": {
+                "type": "string"
+              },
+              "missing": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "operator_needed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "finding_id",
+              "action"
+            ],
+            "properties": {
+              "finding_id": {
+                "type": "string"
+              },
+              "action": {
+                "type": "string"
+              }
+            }
+          }
+        }
       }
     }
   }

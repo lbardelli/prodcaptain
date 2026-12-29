@@ -282,8 +282,10 @@ var notSlug = regexp.MustCompile(`[^a-z0-9-]+`)
 // another one is in it: it becomes eligible in the same run. With none, there
 // is no round, RoundFile says why, and the run has nothing to deliver. With
 // no valid report, the step fails, and no issue starts: its next action runs
-// the report again. Otherwise it puts the worktree at origin/<base>,
-// detached, where each issue starts, and writes RoundInput for the designer.
+// the report again. Otherwise it creates or reuses the milestone's
+// release-candidate branch (stageRC, J3b.9), puts the worktree at its head on
+// origin, detached, where each issue starts, and writes RoundInput for the
+// designer.
 // A resume reads the decision RoundFile recorded. With: report (optional),
 // the report's agent step, which a resume --from runs again. Captures: needed,
 // ask (true until the round is approved), input, lists, base_git_sha,
@@ -386,7 +388,26 @@ func (m *milestoneRun) newRound(ctx context.Context) (Round, error) {
 	if len(r.Issues) == 0 {
 		return none("no open issue of the milestone is one the run may deliver")
 	}
-	if r.Base, err = m.toBase(ctx, "the round drafts the contract changes at origin/"+m.settings.GitHub.BaseBranch); err != nil {
+	// The milestone's release-candidate branch, which the round's pull
+	// request and every issue's target (J3b.9). An issue an earlier run of
+	// the milestone merged there is delivered: it is not in the round.
+	if err := m.stageRC(ctx); err != nil {
+		return Round{}, err
+	}
+	inRC, err := m.deliveredInto(ctx, m.target())
+	if err != nil {
+		return Round{}, err
+	}
+	merged := func(issue int) bool {
+		_, ok := inRC[issue]
+		return ok
+	}
+	r.Issues = slices.DeleteFunc(r.Issues, func(i RoundIssue) bool { return merged(i.Issue) })
+	inputs = slices.DeleteFunc(inputs, func(i roundInputIssue) bool { return merged(i.Number) })
+	if len(r.Issues) == 0 {
+		return none("every open issue of the milestone the run may deliver is merged into " + m.target() + " already, and closes once it is promoted")
+	}
+	if r.Base, err = m.toBase(ctx, "the round drafts the contract changes at origin/"+m.target()); err != nil {
 		return Round{}, err
 	}
 	id := strings.ToLower(m.in.RunID())
@@ -396,7 +417,7 @@ func (m *milestoneRun) newRound(ctx context.Context) (Round, error) {
 	}
 	r.Branch = "docs/milestone-" + m.in.RunID()
 	r.Input = filepath.ToSlash(filepath.Join(filepath.Dir(handoff.Rel(m.in.RunID())), RoundInput))
-	input := roundInput{Repo: m.ledger.Repo, Milestone: m.ledger.Milestone, BaseBranch: m.settings.GitHub.BaseBranch, BaseSHA: r.Base,
+	input := roundInput{Repo: m.ledger.Repo, Milestone: m.ledger.Milestone, BaseBranch: m.target(), BaseSHA: r.Base,
 		Issues: inputs, LaterMarkers: []string{LaterOpen, LaterEnd}, Lists: r.lists()}
 	if err := stateio.WriteJSONDurable(filepath.Join(m.in.ProjectRoot, filepath.FromSlash(r.Input)), input); err != nil {
 		return Round{}, err
@@ -415,7 +436,7 @@ func (m *milestoneRun) toBase(ctx context.Context, why string) (string, error) {
 		return "", m.refuse("make the worktree "+m.in.ProjectRoot+" clean, keeping what you need of its changes",
 			"the worktree has uncommitted changes, and %s:\n%s", why, strings.TrimRight(status, "\n"))
 	}
-	base := m.settings.GitHub.BaseBranch
+	base := m.target()
 	tracking := "refs/remotes/origin/" + base
 	if _, err := m.git.Run(ctx, "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/"+base+":"+tracking); err != nil {
 		return "", err
@@ -614,10 +635,10 @@ func (m *milestoneRun) roundMerge(ctx context.Context) (steps.Result, error) {
 			reason: fmt.Sprintf("pull request #%d, with the round's contract changes, is at %s, not at %s, the head the run pushed after their approval", pr.Number, short(pr.HeadRefOid), short(r.Head)),
 			next:   fmt.Sprintf("put its branch %s back at %s, %s", r.Branch, short(r.Head), resume),
 		}
-	case pr.BaseRefName != m.settings.GitHub.BaseBranch:
+	case pr.BaseRefName != m.target():
 		return steps.Result{}, &refusal{
-			reason: fmt.Sprintf("pull request #%d, with the round's contract changes, targets %s, not %s", pr.Number, pr.BaseRefName, m.settings.GitHub.BaseBranch),
-			next:   "retarget it to " + m.settings.GitHub.BaseBranch + ", " + resume,
+			reason: fmt.Sprintf("pull request #%d, with the round's contract changes, targets %s, not %s", pr.Number, pr.BaseRefName, m.target()),
+			next:   "retarget it to " + m.target() + ", " + resume,
 		}
 	case pr.IsCrossRepository:
 		return steps.Result{}, fmt.Errorf("pull request #%d comes from another repository, not the round's branch %s", pr.Number, r.Branch)
@@ -663,7 +684,7 @@ func (m *milestoneRun) roundAsApproved(ctx context.Context, r Round) error {
 	if err != nil {
 		return &refusal{
 			reason: fmt.Sprintf("the merge of pull request #%d, with the round's contract changes, can't be computed: %v", r.PR.Number, err),
-			next:   "resolve its conflicts with " + m.settings.GitHub.BaseBranch + " on GitHub, then end this run with `prodcaptain abandon " + m.in.RunID() + "` and start a new one, whose round shows the documents as they are then",
+			next:   "resolve its conflicts with " + m.target() + " on GitHub, then end this run with `prodcaptain abandon " + m.in.RunID() + "` and start a new one, whose round shows the documents as they are then",
 		}
 	}
 	var changed []string
@@ -678,7 +699,7 @@ func (m *milestoneRun) roundAsApproved(ctx context.Context, r Round) error {
 	}
 	if len(changed) > 0 {
 		return &refusal{
-			reason: fmt.Sprintf("%s changed on %s since the round's approval, so merging pull request #%d would leave other text than the operator approved", strings.Join(changed, ", "), m.settings.GitHub.BaseBranch, r.PR.Number),
+			reason: fmt.Sprintf("%s changed on %s since the round's approval, so merging pull request #%d would leave other text than the operator approved", strings.Join(changed, ", "), m.target(), r.PR.Number),
 			next:   "close pull request #" + strconv.Itoa(r.PR.Number) + ", end this run with `prodcaptain abandon " + m.in.RunID() + "`, and start a new one, whose round shows the documents as they are then",
 		}
 	}
@@ -712,10 +733,10 @@ func (m *milestoneRun) leaveRound(ctx context.Context, r *Round) error {
 	if r.Left {
 		return nil
 	}
-	if err := contract.WriteSettled(m.in.RunDir, fmt.Sprintf("merged to %s in pull request #%d", m.settings.GitHub.BaseBranch, r.PR.Number)); err != nil {
+	if err := contract.WriteSettled(m.in.RunDir, fmt.Sprintf("merged to %s in pull request #%d", m.target(), r.PR.Number)); err != nil {
 		return err
 	}
-	if _, err := m.toBase(ctx, "the first issue starts at origin/"+m.settings.GitHub.BaseBranch); err != nil {
+	if _, err := m.toBase(ctx, "the first issue starts at origin/"+m.target()); err != nil {
 		return err
 	}
 	r.Left = true
@@ -729,7 +750,7 @@ var errConflicts = errors.New("it has conflicts")
 // origin/<base> would leave, computed in git without touching the worktree,
 // with the base branch's commit it was computed from.
 func (m *milestoneRun) mergeTree(ctx context.Context, number int, head string) (tree, base string, err error) {
-	branch := m.settings.GitHub.BaseBranch
+	branch := m.target()
 	tracking := "refs/remotes/origin/" + branch
 	fetch := []string{"fetch", "--quiet", "--no-tags", "origin", "+refs/heads/" + branch + ":" + tracking}
 	if _, err := m.git.Run(ctx, "cat-file", "-e", head+"^{commit}"); err != nil {
@@ -909,10 +930,10 @@ func (m *milestoneRun) describes(ctx context.Context, base, role, path, text str
 		return "", err
 	}
 	if !present {
-		return path + " is not on " + m.settings.GitHub.BaseBranch + ", so ADR-027's rule, which compares it with its approved text there, can't cover it", nil
+		return path + " is not on " + m.target() + ", so ADR-027's rule, which compares it with its approved text there, can't cover it", nil
 	}
 	if approved.Record(path, contract.SHA256([]byte(was))) == "" {
-		return path + " on " + m.settings.GitHub.BaseBranch + " is not at a revision the project approved, so ADR-027's rule can't cover it", nil
+		return path + " on " + m.target() + " is not at a revision the project approved, so ADR-027's rule can't cover it", nil
 	}
 	if err := Describes(was, text); err != nil {
 		return path + " is not only described under ADR-027's rule: " + err.Error(), nil

@@ -434,6 +434,10 @@ func (r *run) atStaged(ctx context.Context) (func(string) (string, error), error
 	if base == "" {
 		return nil, r.refuse("set github.base_branch in "+r.profile.Path, "the profile has no github.base_branch")
 	}
+	// A milestone's child branches from its release-candidate branch (J3b.9).
+	if base, err = runs.TargetBranch(r.in.RunDir, base); err != nil {
+		return nil, err
+	}
 	point, err := r.git.Run(ctx, "merge-base", "HEAD", "refs/remotes/origin/"+base)
 	if err != nil {
 		return nil, err

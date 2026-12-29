@@ -13,14 +13,18 @@ description: >-
   journey they serve, and lists each issue that needs no change and each
   install or proof by hand an issue needs first, which the operator answers
   is done or not yet; the contracts gate approves the changes, and one pull
-  request merges them to the base branch before the first issue starts; the
-  run keeps the approval for the parts it marked to be filled in later.
+  request merges them to the milestone's release-candidate branch, RC/<slug>,
+  which milestone.round creates from the base branch or reuses (J3b.9),
+  before the first issue starts; the run keeps the approval for the parts it
+  marked to be filled in later. Every issue's branch starts from that
+  branch, and its pull request targets it; promote-milestone brings it to
+  the base branch when the operator chooses (J3b.11).
   When the designer changed nothing, the operator's accepting its lists
   approves the round: no gate opens and no pull request is made. An
   issue with an install or a proof not done yet waits. A child that
   fails, blocks or asks is set aside with its reason and
   next action, its uncommitted changes saved in its run folder, and the
-  worktree is left clean at origin/<base> for the next issue; the run
+  worktree is left clean at the release-candidate branch's head for the next issue; the run
   stops only when going on is pointless: three set aside in a row, a
   worktree that can't be cleaned, or a cause that affects every issue.
   An issue labelled release, or with one of milestone_runner.exclude_labels,

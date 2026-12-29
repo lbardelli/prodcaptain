@@ -13,7 +13,7 @@ import { AskPanel, isAskPark } from './Ask';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
 import { AddCheckForm, ChecksPanel, isChecksPark } from './Checks';
-import type { Action, Explained, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestoneRound, Publication, PublishedIssue, RunContract, RunForm, RunView, UnconfirmedCriterion } from './protocol';
+import type { Action, Explained, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestonePromotion, MilestoneRound, Publication, PublishedIssue, RunContract, RunForm, RunView, SecretReview, UnconfirmedCriterion } from './protocol';
 import type { Host } from './App';
 import { criterionText, skippedText } from './protocol';
 
@@ -162,6 +162,7 @@ export function Run({
           </button>
         ) : null}
       </NextStepBar>
+      {view.secret_review ? <SecretReviewPanel runId={view.run_id} review={view.secret_review} pending={pending} send={send} host={host} /> : null}
       {adding ? <AddCheckForm main={adding} pending={pending} send={send} onDone={() => setAdding(undefined)} /> : null}
       {confirming ? (
         <ConfirmDialog
@@ -718,6 +719,63 @@ export function ParkPanel({ view, main, pending, send, host, done }: { view: Run
   return null;
 }
 
+/** The labels of a finding's decisions, by the action Go gives for each. */
+const DECISIONS: [string, string, string][] = [
+  ['threat', 'threat', 'Positive threat'],
+  ['false_positive', 'false-positive', 'False positive'],
+];
+
+/**
+ * The review of the secret-scan findings the run waits on, or was set aside
+ * on (J3.11, issue 322), in red: each finding by its path and line, never
+ * what it matched, with its state; Positive threat and False positive, each
+ * the command Go gives, pressed for the finding's decision; and Open file,
+ * which opens its line in the editor, or says only the scanned tree holds it.
+ * Rescan and resume is the run's main action.
+ */
+export function SecretReviewPanel({ runId, review, pending, send, host }: { runId: string; review: SecretReview; pending: boolean; send: Send; host?: Host }) {
+  return (
+    <section className="secret-review" aria-label={review.title}>
+      <h3>{review.title}</h3>
+      <p>{review.line}</p>
+      <ul className="secret-findings">
+        {review.findings.map((f) => (
+          <li key={f.place} data-place={f.place} data-state={f.state}>
+            <span className="row-main">
+              <code>{f.place}</code>
+              <span className={`finding-state finding-${f.state}`}>{f.status}</span>
+            </span>
+            <span className="finding-actions">
+              {DECISIONS.map(([id, decision, label]) => {
+                const action = f.actions.find((a) => a.id === id);
+                return action ? (
+                  <button
+                    key={id}
+                    className={id === 'threat' ? 'danger' : undefined}
+                    data-action={id}
+                    aria-pressed={f.decision === decision}
+                    disabled={pending}
+                    onClick={() => send(action.argv)}
+                  >
+                    {label}
+                  </button>
+                ) : null;
+              })}
+              {host ? (
+                <button className="open-finding" data-open={f.open} onClick={() => host.openFinding(runId, f.place)}>
+                  Open file
+                </button>
+              ) : null}
+            </span>
+            {f.open === 'tree' && f.open_note ? <p className="finding-note helper">{f.open_note}</p> : null}
+          </li>
+        ))}
+      </ul>
+      <p className="helper">{review.footer}</p>
+    </section>
+  );
+}
+
 /** What each document's change reads as. */
 const CHANGES: Record<string, string> = { changed: 'Changed', new: 'New', unchanged: 'Unchanged' };
 
@@ -1046,6 +1104,14 @@ function Output({ view, host, send, onAddCheck }: { view: RunView; host: Host; s
                 ) : a.workflow === 'save-contracts' ? (
                   // Hidden from Start a run: one confirmation opens the pull request (issue 191).
                   <button onClick={() => send(['run', 'save-contracts'], a.values)}>{a.label}</button>
+                ) : a.workflow === 'promote-milestone' ? (
+                  // Promote RC to the base branch (J3b.11, issue 324): hidden from Start a run.
+                  <>
+                    <button className="promote-rc" onClick={() => send(['run', 'promote-milestone'], a.values)}>
+                      {a.label}
+                    </button>
+                    {a.url ? <a href={a.url}>View pull request</a> : null}
+                  </>
                 ) : !a.workflow ? (
                   a.url ? (
                     <a href={a.url}>View pull request</a>
@@ -1168,6 +1234,46 @@ function Round({ round }: { round: MilestoneRound }) {
 }
 
 /**
+ * A milestone run's release-candidate branch (J3b.9, J3b.10, issue 324): its
+ * name, the link that compares it with the base branch, and its promotion
+ * (J3b.11): not yet, its pull request waiting for the operator's merge on
+ * GitHub, with the conflict that keeps it from merging, or merged, with the
+ * issues it closed, left open and left out. The run's next actions offer
+ * Promote RC to the base branch.
+ */
+function ReleaseCandidate({ rc, promotion }: { rc: NonNullable<MilestoneOutput['rc']>; promotion?: MilestonePromotion }) {
+  const state = !promotion?.pr
+    ? `Not promoted to ${rc.base} yet`
+    : promotion.state === 'merged'
+      ? `Promoted to ${rc.base}`
+      : promotion.state === 'closed'
+        ? 'Promotion closed without a merge'
+        : promotion.moved
+          ? 'Merged at other revisions: check, then resume'
+          : 'Promotion waits for your merge on GitHub';
+  return (
+    <>
+      <h3>Release-candidate branch</h3>
+      <p className="milestone-rc">
+        <code>{rc.branch}</code> <a href={rc.compare}>Compare with {rc.base}</a> <span className="pill">{state}</span>
+        {promotion?.pr ? <a href={promotion.pr.url}>Pull request #{promotion.pr.number}</a> : null}
+      </p>
+      {promotion?.conflict ? <p className="warning milestone-rc-conflict">{promotion.conflict}</p> : null}
+      {promotion?.state === 'merged' && (promotion.closed ?? []).length > 0 ? (
+        <p className="quiet milestone-rc-closed">Closed: {(promotion.closed ?? []).map((n) => `#${n}`).join(', ')}</p>
+      ) : null}
+      {promotion?.state === 'merged'
+        ? [...(promotion.left_open ?? []).map((w) => ['open', w] as const), ...(promotion.left_out ?? []).map((w) => ['out', w] as const)].map(([kind, w]) => (
+            <p key={`${kind}-${w.issue}`} className="quiet milestone-rc-left" data-issue={w.issue} data-kind={kind}>
+              {kind === 'open' ? 'Left open' : 'Left out'}: #{w.issue} {w.title} {w.reason}
+            </p>
+          ))
+        : null}
+    </>
+  );
+}
+
+/**
  * A milestone run's output (J3b): what it warns of, its report on each open
  * issue, its round, each issue it picked, with its state, pull request, reason, saved
  * changes and next action, and each other open issue that waits, with why
@@ -1178,6 +1284,7 @@ function Milestone({ milestone, navigate }: { milestone: MilestoneOutput; naviga
   const waiting = milestone.waiting ?? [];
   return (
     <>
+      {milestone.rc ? <ReleaseCandidate rc={milestone.rc} promotion={milestone.promotion} /> : null}
       {warnings.length > 0 ? (
         <ul className="milestone-warnings">
           {warnings.map((w, i) => (
@@ -1231,6 +1338,17 @@ function Milestone({ milestone, navigate }: { milestone: MilestoneOutput; naviga
                       Uncommitted changes: <code>{i.patch}</code>
                     </span>
                   ) : null}
+                  {i.secrets && i.secrets.length > 0 ? (
+                    <span className="milestone-secrets">
+                      Secret-scan findings, by place:{' '}
+                      {i.secrets.map((s, k) => (
+                        <span key={k}>
+                          {k > 0 ? ', ' : null}
+                          <code>{s.line ? `${s.path}:${s.line}` : s.path}</code>
+                        </span>
+                      ))}
+                    </span>
+                  ) : null}
                   {i.next ? (
                     <span className="quiet">
                       Next: <code>{i.next}</code>
@@ -1238,7 +1356,11 @@ function Milestone({ milestone, navigate }: { milestone: MilestoneOutput; naviga
                   ) : null}
                 </span>
                 {i.pr ? <a href={i.pr.url}>Pull request #{i.pr.number}</a> : null}
-                {i.child ? <button onClick={() => navigate({ screen: 'run', runId: i.child })}>Open run</button> : null}
+                {i.child ? (
+                  <button className={i.secrets && i.secrets.length > 0 ? 'danger review-secrets' : undefined} onClick={() => navigate({ screen: 'run', runId: i.child })}>
+                    {i.secrets && i.secrets.length > 0 ? 'Review secret-scan findings' : 'Open run'}
+                  </button>
+                ) : null}
               </li>
             ))}
           </ul>

@@ -29,7 +29,7 @@ Each works as a filter: `prodcaptain runs --status blocked,failed`.
 | Reason | Meaning | See |
 | --- | --- | --- |
 | `check_repair_exhausted` | A required check still fails after the repairs | [Checks and Repairs](Checks-and-Repairs.md) |
-| `secret_in_base` | The secret scan found only what was already on the base branch | [Check Sandbox and Secret Scan](Check-Sandbox-and-Secret-Scan.md) |
+| `secret_scan_findings` | The secret scan found possible secrets: the run is blocked for your review | [Check Sandbox and Secret Scan](Check-Sandbox-and-Secret-Scan.md) |
 | `remediation_budget_exhausted` | Accepted findings are still open | [Independent Review](Independent-Review.md) |
 | `research_budget_exhausted` | Open questions still block the design | [Plan a New Feature](Plan-a-New-Feature.md) |
 | `plan_review_budget_exhausted` | The plan still has Blockers | [Plans and Plan Review](Plans-and-Plan-Review.md) |

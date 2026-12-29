@@ -91,7 +91,7 @@ func TestSetOutcome(t *testing.T) {
 	if r, err = SetOutcome(home, "demo", 7, "run-1", 1, Confirmed, "seen on a Mac"); err != nil || r.Marker(r.Criteria[0]) == first || !r.AllConfirmed() {
 		t.Errorf("a new outcome gives the marker %q, the first one's %q (%v); want a new one, all confirmed", r.Marker(r.Criteria[0]), first, err)
 	}
-	if body := r.Comment(r.Criteria[0]); !strings.HasPrefix(body, r.Marker(r.Criteria[0])+"\n") || !strings.Contains(body, "the issue closes") {
+	if body := r.Comment(r.Criteria[0], ""); !strings.HasPrefix(body, r.Marker(r.Criteria[0])+"\n") || !strings.Contains(body, "the issue closes") {
 		t.Errorf("Comment = %q; want the marker first, and that the issue closes", body)
 	}
 }

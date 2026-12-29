@@ -888,7 +888,7 @@ func pendingStepRole(pins profile.Pins, state *model.RunState) (path, role strin
 }
 
 // Rerun starts a new run of the run in dir's workflow, with its parameters,
-// project and worktree, from the content and pins in spec. Once it has checked
+// project, worktree and target branch, from the content and pins in spec. Once it has checked
 // what the new run starts from and run its prerequisites, it ends the process
 // groups the old run still records, and creates no run when one can't be
 // ended: it would share the worktree with the new run's steps. A stopped or
@@ -907,6 +907,11 @@ func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 		return Info{}, err
 	}
 	spec.Workflow, spec.Params, spec.Project, spec.Worktree, spec.Parent = info.Workflow, info.Params, info.Project, info.Worktree, info.ID
+	// A run of a milestone's issue still delivers to its release-candidate
+	// branch, never to the base branch (J3b.9).
+	if spec.Target, err = ReadTarget(dir); err != nil {
+		return Info{}, err
+	}
 	file, warnings, err := spec.start()
 	if err != nil {
 		return Info{}, err

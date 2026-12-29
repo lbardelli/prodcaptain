@@ -28,11 +28,17 @@ concurrency:
 jobs:
   # ProdCaptain builds and runs only on macOS arm64. macOS minutes are paid for
   # in a private repository, so a push to main runs these jobs only in a public one.
+  # A pull request into a milestone's release-candidate branch (RC/...) from one
+  # of the repository's own branches runs neither: the Mac certified its exact
+  # tree, and the promotion pull request into main runs both (ADR-028), except
+  # in Local CI, where it needs a local result as any other does (ADR-029). One
+  # from a fork runs both, whatever its target.
   go:
     name: Go tests and secret scan
     if: >-
       (github.event_name != 'push' || !github.event.repository.private) &&
-      !(vars.PRODCAPTAIN_CI == 'local' && github.event_name == 'pull_request' &&
+      !((vars.PRODCAPTAIN_CI == 'local' || startsWith(github.base_ref, 'RC/')) &&
+      github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: macos-26
     timeout-minutes: 45
@@ -54,7 +60,8 @@ jobs:
     name: VS Code extension
     if: >-
       (github.event_name != 'push' || !github.event.repository.private) &&
-      !(vars.PRODCAPTAIN_CI == 'local' && github.event_name == 'pull_request' &&
+      !((vars.PRODCAPTAIN_CI == 'local' || startsWith(github.base_ref, 'RC/')) &&
+      github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: macos-26
     timeout-minutes: 30
@@ -94,8 +101,10 @@ jobs:
 
   # The one check the ruleset for main requires, so jobs can change without
   # changing it. A job that failed, was cancelled or was skipped fails it,
-  # except, in Local CI, the two macOS jobs, whose place the local result
-  # takes: missing, failed or on another commit, it fails CI result too.
+  # except the two macOS jobs, which the repository's own branches skip in two
+  # cases: a pull request into a release-candidate branch (ADR-028), and, in
+  # Local CI, any pull request, where the local result takes their place:
+  # missing, failed or on another commit, it fails CI result too (ADR-029).
   result:
     name: CI result
     if: always() && (github.event_name != 'push' || !github.event.repository.private)
@@ -107,18 +116,23 @@ jobs:
       statuses: read
     steps:
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          # Each job by its name: needs.*.result gives them in no fixed order.
+          GO: ${{ needs.go.result }}
+          EXTENSION: ${{ needs.extension.result }}
+          SUPPLY_CHAIN: ${{ needs.supply-chain.result }}
+          MACOS_WANT: ${{ ((vars.PRODCAPTAIN_CI == 'local' || startsWith(github.base_ref, 'RC/')) && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'skipped' || 'success' }}
           LOCAL: ${{ vars.PRODCAPTAIN_CI == 'local' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          echo "$RESULTS"
+          echo "go: $GO, extension: $EXTENSION, supply-chain: $SUPPLY_CHAIN; the macOS jobs must be: $MACOS_WANT"
+          test "$GO" = "$MACOS_WANT"
+          test "$EXTENSION" = "$MACOS_WANT"
+          test "$SUPPLY_CHAIN" = success
           if [ "$LOCAL" != true ]; then
-            test "$RESULTS" = "success success success"
             exit
           fi
-          test "$RESULTS" = "skipped skipped success"
           state=$(gh api "repos/$REPO/commits/$HEAD/status" --jq '.statuses[] | select(.context == "prodcaptain/local-ci") | .state')
           echo "prodcaptain/local-ci on $HEAD: ${state:-missing}"
           if [ "$state" != success ]; then

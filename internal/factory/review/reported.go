@@ -13,6 +13,7 @@ import (
 
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/criteria"
+	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -108,13 +109,19 @@ func gatherReported(runDir string) (Reports, error) {
 	var run struct {
 		Parent string `json:"parent"`
 	}
+	previous := ""
 	if readJSON(runDirPath(runDir, "run.json"), &run) && run.Parent != "" && filepath.Base(run.Parent) == run.Parent {
-		earlier, _, err := collectReported(filepath.Join(filepath.Dir(runDir), run.Parent))
+		previous = run.Parent
+	} else if previous, err = earlierOnPR(runDir); err != nil {
+		return s, err
+	}
+	if previous != "" {
+		earlier, _, err := collectReported(filepath.Join(filepath.Dir(runDir), previous))
 		if err != nil {
 			return s, err
 		}
 		for _, p := range earlier.pending() {
-			added = s.add("run "+run.Parent+", "+p.From, p.Problem) || added
+			added = s.add("run "+previous+", "+p.From, p.Problem) || added
 		}
 	}
 	if added {
@@ -123,6 +130,36 @@ func gatherReported(runDir string) (Reports, error) {
 		}
 	}
 	return s, nil
+}
+
+// earlierOnPR is the latest run of the project before the run in runDir that
+// delivered to the same pull request, "" for none or when the run records no
+// pull request yet: a run on it that isn't a re-run, such as review-pr's
+// after a run was abandoned, is the next review of the problems that run left
+// with no outcome (#326). That run's record holds those it took from the runs
+// before it too.
+func earlierOnPR(runDir string) (string, error) {
+	l, err := deliver.ReadLedger(runDir)
+	if err != nil || l.PR == nil || l.PR.Number == 0 {
+		return "", err
+	}
+	entries, err := os.ReadDir(filepath.Dir(runDir))
+	if err != nil {
+		return "", err
+	}
+	self, latest := filepath.Base(runDir), ""
+	for _, e := range entries {
+		// Run IDs start with their creation time, so their order is the
+		// runs' order.
+		if !e.IsDir() || e.Name() >= self || e.Name() <= latest {
+			continue
+		}
+		other, err := deliver.ReadLedger(filepath.Join(filepath.Dir(runDir), e.Name()))
+		if err == nil && other.PR != nil && other.PR.Number == l.PR.Number {
+			latest = e.Name()
+		}
+	}
+	return latest, nil
 }
 
 // collectReported is runDir's reported-problems.json, with each problem its
@@ -276,14 +313,38 @@ func whatWasNotDone(s Reports, c criteria.Record) string {
 // handoff lists as not confirmed, in the issue's record under the ProdCaptain
 // home (criteria.Save), as deliver.pr did: a run whose deliver.pr ran before
 // the record existed gets it here. It keeps each outcome already recorded for
-// the same criterion of the same pull request.
-func (r *reviewRun) recordCriteria(issue, pr int) (criteria.Record, error) {
-	h, err := handoff.Read(r.in.RunDir)
-	if errors.Is(err, fs.ErrNotExist) || issue <= 0 {
+// the same criterion of the same pull request. The fix rounds' criteria not
+// confirmed join them, and so does each accepted finding the cycle c left as
+// one, with its finding's ID (#326).
+func (r *reviewRun) recordCriteria(issue, pr int, c *Cycle) (criteria.Record, error) {
+	if issue <= 0 {
 		return criteria.Record{}, nil
 	}
-	if err != nil {
+	h, err := handoff.Read(r.in.RunDir)
+	implemented := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return criteria.Record{}, err
+	}
+	var items []criteria.Item
+	for _, text := range h.CriteriaNotConfirmed {
+		items = append(items, criteria.Item{Criterion: text})
+	}
+	for n := 1; n <= schema.Budgets["remediation"].Ceiling; n++ {
+		round, ok, err := handoff.ReadRound(r.in.RunDir, n)
+		if err != nil {
+			return criteria.Record{}, err
+		}
+		if ok {
+			for _, text := range round.CriteriaNotConfirmed {
+				items = append(items, criteria.Item{Criterion: text})
+			}
+		}
+	}
+	for _, u := range c.Unconfirmed {
+		items = append(items, criteria.Item{Criterion: u.Criterion, Finding: u.FindingID})
+	}
+	if !implemented && len(items) == 0 {
+		return criteria.Record{}, nil
 	}
 	run, err := runs.ReadRun(r.in.RunDir)
 	if err != nil {
@@ -301,5 +362,5 @@ func (r *reviewRun) recordCriteria(issue, pr int) (criteria.Record, error) {
 	if err != nil {
 		return criteria.Record{}, err
 	}
-	return criteria.Save(home, run.Project, repo, issue, pr, r.in.RunID(), h.CriteriaNotConfirmed)
+	return criteria.SaveItems(home, run.Project, repo, issue, pr, r.in.RunID(), items)
 }

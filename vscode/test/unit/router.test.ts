@@ -122,7 +122,13 @@ describe('router', () => {
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'contracts', for: 'r1' })), ['contracts', '--for=r1', '--json']);
     // A contract document to open is named by its path alone; the shim checks it against contracts.
     assert.deepEqual(parseMessage({ type: 'open-contract', path: 'docs/adr/ADR-001.md', runId: 'r1' }), { type: 'open-contract', path: 'docs/adr/ADR-001.md' });
+    // A secret-scan finding to open is named by its run and place; the shim checks both against the run's review (issue 322).
+    assert.deepEqual(parseMessage({ type: 'open-finding', runId: 'r1', place: 'a.yaml:2', path: '/etc/passwd' }), { type: 'open-finding', runId: 'r1', place: 'a.yaml:2' });
     for (const m of [
+      { type: 'open-finding', place: 'a.yaml:2' },
+      { type: 'open-finding', runId: '--json', place: 'a.yaml:2' },
+      { type: 'open-finding', runId: 'r1', place: '' },
+      { type: 'open-finding', runId: 'r1', place: 7 },
       { type: 'navigate', route: { screen: 'contracts', runId: '--json' } },
       { type: 'open-contract' },
       { type: 'open-contract', path: '' },

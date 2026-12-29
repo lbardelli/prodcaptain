@@ -196,6 +196,21 @@ func milestoneNext(info runs.Info) []nextAction {
 			Workflow: approveContracts, Values: map[string]string{"pr": strconv.Itoa(it.PR.Number)},
 			Why: fmt.Sprintf("#%d %s: %s", it.Issue, it.Title, it.Reason), URL: it.PR.URL})
 	}
+	// Promote RC to <base> (J3b.11), on a run that has ended, until its
+	// promotion is merged.
+	if led, err := milestone.ReadLedger(info.Dir); err == nil && milestone.Promotable(info, led) == "" {
+		why := fmt.Sprintf("opens the pull request that promotes %s to %s, with this overview; you merge it on GitHub", led.RC.Branch, led.RC.Base)
+		url := ""
+		if p := led.Promotion; p != nil && p.PR != nil {
+			why = fmt.Sprintf("pull request #%d promotes %s to %s: merge it on GitHub, then resume run %s", p.PR.Number, led.RC.Branch, led.RC.Base, p.Run)
+			if p.Moved != "" {
+				why = fmt.Sprintf("pull request #%d was merged at other revisions than the ones shown: check %s, then resume run %s", p.PR.Number, led.RC.Base, p.Run)
+			}
+			url = p.PR.URL
+		}
+		out = append(out, nextAction{ID: "promote_rc", Label: milestone.PromoteLabel(led.RC.Base), Workflow: milestone.PromoteWorkflow,
+			Values: map[string]string{"run": info.ID}, Why: why, URL: url})
+	}
 	return out
 }
 
@@ -368,6 +383,10 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		return nextStep{Headline: "This step waits for you", Line: f.position() + "Continue to work on " + f.step() + " with the agent: its questions show here.",
 			Tone: toneAttention, Main: main(runs.ActionResume, "Continue here", "Continue")}
 	case string(model.ParkBlocked):
+		// Secret-scan findings wait for the operator's review (J3.11).
+		if p, ok := checks.SecretsPark(info.Dir, parkData(info.Park)); ok {
+			return secretsStep(p, main)
+		}
 		// Documents to approve lead, and Add a check shows beside the
 		// review while no check is required (J1.4).
 		var also *mainAction
@@ -1019,6 +1038,7 @@ var workflowTitles = map[string][2]string{
 	"plan-to-issues":    {"Turn a plan into issues", "Publishes a reviewed plan's issues on GitHub."},
 	"develop-issue":     {"Develop an issue", "Implements one GitHub issue, checks it, has it reviewed and opens a pull request."},
 	"deliver-milestone": {"Deliver milestone", "Delivers a milestone's eligible issues one at a time, waits out quota limits, and merges only with auto-merge on."},
+	"promote-milestone": {"Promote a milestone", "Opens the pull request that promotes a milestone's release-candidate branch to the base branch, then closes the promoted issues once you merge it."},
 	"review-pr":         {"Review a pull request", "Reviews an open pull request, challenges the findings and posts the review."},
 	"journey-builder":   {"Map user journeys", "Writes the project's user journeys through guided questions."},
 	"approve-contracts": {"Approve contract documents", "Approves chosen contract documents at the contracts gate, from the Journeys or Contracts screen or for a blocked run."},

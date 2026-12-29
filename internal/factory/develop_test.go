@@ -23,6 +23,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/deliver"
+	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/selection"
@@ -84,7 +85,7 @@ if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
     n=$(ls -d "$run"verify-* | sed 's/.*verify-//' | sort -n | tail -1)
     id=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/verify-$n/accepted.json" | head -1)
     shas=$(printf '%%s\n' "$args" | sed -n 's/.*Return baseline_sha \([0-9a-f]*\), head_sha \([0-9a-f]*\),.*/\1 \2/p' | head -1)
-    answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$id'","verdict":"resolved","evidence":"a.txt holds on every path"}],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}' ;;
+    answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$id'","verdict":"resolved","evidence":"a.txt holds on every path","criterion":null}],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}' ;;
   *"Skill: implementation-plan-review"*) answer=$(cat "$stub/plan-review.json") ;;
   *) answer=$(cat "$stub/drafter.json") ;;
   esac
@@ -197,7 +198,11 @@ func newDelivery(t *testing.T) delivery {
 	write(t, filepath.Join(bin, "gh"), fmt.Sprintf(recorder, "gh", quote(calls), quote(d.gh.Path)), 0o755)
 
 	view, _ := json.Marshal(map[string]string{"url": remote, "sshUrl": "git@example.invalid:o/r.git"})
+	// Each fix round reads the description as GitHub has it (#326); openPR's
+	// pull request has the same.
+	described, _ := json.Marshal(map[string]string{"body": "Their change.", "state": "OPEN"})
 	for _, rule := range []struct{ prefix, stdout string }{
+		{"pr view 12 --repo o/r --json body,state", string(described)},
 		{"--version", "gh version 2.107.0 (2026-12-01)\n"},
 		{"auth status", "  - Token scopes: 'project', 'repo'\n"},
 		{"repo view o/r --json url,sshUrl", string(view)},
@@ -344,6 +349,98 @@ func TestDevelopIssue(t *testing.T) {
 		if !slices.ContainsFunc(writes, func(s string) bool { return strings.HasPrefix(s, w) }) {
 			t.Errorf("no write %q was recorded; writes:\n%s", w, strings.Join(writes, "\n"))
 		}
+	}
+}
+
+// #326, J3.8: a fix round of the review cycle that hands off blocked, with
+// its checks passing or failing, parks the run with a resume that runs the
+// fix step again and keeps the earlier steps: never abandon and re-run, as
+// the pull request is open. The resumed fix round fixes the finding, and the
+// run completes with no second implementation.
+func TestBlockedFixRoundResumesTheFixStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, first string }{
+		{"checks pass", ""},
+		{"checks fail", "echo broken > a.txt\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDelivery(t)
+			d.phase(t, "implement", implementBroken+handoffDone("Made a.txt say it.", "[]"))
+			d.phase(t, "repair", repairFixed+handoffDone("Repaired the check.", "[]"))
+			d.phase(t, "remediate", `if [ ! -e "$stub/blocked-once" ]; then
+  touch "$stub/blocked-once"
+  `+tc.first+`  printf '%s' '{"status":"blocked","reason":"needs read access to the staging bucket","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],`+evidence+`}' > "$handoff"
+else
+`+remediate+`fi
+`)
+
+			r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
+			t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+			want(t, r, blocked, "review/remediation/handoff", "needs read access to the staging bucket", "`prodcaptain resume "+r.ID+"`: step review/remediation/remediate runs again")
+			next := r.Next
+			if r.Park != nil {
+				next = r.Park.Next
+			}
+			if strings.Contains(next, "abandon") || strings.Contains(next, "rerun") {
+				t.Errorf("next = %q; want no abandon and no re-run while the pull request is open", next)
+			}
+
+			r = d.result(t, "resume", r.ID, "--wait")
+			want(t, r, runs.Completed, "", "", "")
+			if got := d.recorded(t, "phases"); got != "implement\nrepair\nremediate\nremediate\n" {
+				t.Errorf("agent phases = %q; want the fix step run again, and nothing before it", got)
+			}
+		})
+	}
+}
+
+// #326: the re-run of an issue whose last run spent its remediation budget
+// with an accepted finding unresolved gives the new run's implementer that
+// finding, with its problem and remedy; the first run's implementer was given
+// none. The first run's rounds changed no file, and their remediation comments
+// say no commit addresses the findings.
+func TestRerunGivesTheImplementerTheUnresolvedFindings(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	// The implementer keeps what it is given of the run it re-runs.
+	d.phase(t, "implement", `cp "${run}`+fetch.UnresolvedFile+`" "$stub/given.json" 2>/dev/null || :
+`+implementBroken+handoffDone("Made a.txt say it.", "[]"))
+	d.phase(t, "repair", repairFixed+handoffDone("Repaired the check.", "[]"))
+	// Each fix round changes nothing, so it resolves nothing.
+	d.phase(t, "remediate", handoffDone("Looked at it.", "[]"))
+
+	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Failed, "", review.BudgetExhausted, "")
+	if given := d.recorded(t, "given.json"); given != "" {
+		t.Fatalf("the first run's implementer was given %s; want no findings", given)
+	}
+	// Its fix rounds made no commit, and their comments on the pull request
+	// never say that a commit addresses the findings.
+	rounds := 0
+	for _, c := range d.gh.Calls(t) {
+		if strings.HasPrefix(strings.Join(c.Args, " "), "api --include --method POST") && strings.Contains(c.Stdin, "Remediation cycle") {
+			rounds++
+			if strings.Contains(c.Stdin, "commit") || !strings.Contains(c.Stdin, "addressed the accepted review findings") {
+				t.Errorf("a no-change round's comment = %q; want no commit named as addressing the findings", c.Stdin)
+			}
+		}
+	}
+	if rounds != 2 {
+		t.Errorf("%d remediation comments; want one for each of the 2 rounds", rounds)
+	}
+
+	again := d.result(t, "rerun", r.ID, "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", again.ID) })
+	given := d.recorded(t, "given.json")
+	for _, want := range []string{`"run": "` + r.ID + `"`, `"id": "F-`, `"problem": "it is broken"`, `"remedy": "say fixed twice"`} {
+		if !strings.Contains(given, want) {
+			t.Errorf("the re-run's implementer was given %q; want it to hold %q", given, want)
+		}
+	}
+	if launches := d.recorded(t, "launches"); !strings.Contains(launches, ".prodcaptain/runs/"+again.ID+"/"+fetch.UnresolvedFile) {
+		t.Errorf("the re-run's implementation prompt doesn't list %s among its inputs:\n%s", fetch.UnresolvedFile, launches)
 	}
 }
 

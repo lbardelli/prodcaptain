@@ -12,6 +12,7 @@ import (
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/fetch"
+	"prodcaptain/internal/factory/milestone"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/runs"
 )
@@ -53,8 +54,8 @@ type criteriaResult struct {
 // the run couldn't confirm, which status then shows in place of not
 // confirmed. It then posts each outcome recorded on the issue, as a comment
 // found again by its marker, so a retry never posts one twice, and closes the
-// issue once every criterion is confirmed. A criterion not met leaves the
-// issue open, for a new delivery. An outcome is input, never an approval.
+// issue once every criterion is confirmed, and its change promoted when a
+// milestone staged it (stagedIn). A criterion not met leaves the issue open, for a new delivery. An outcome is input, never an approval.
 func (a *app) recordCriterion(home string, args []string) (any, error) {
 	f, err := parseRunFlags("criteria", args, "--note")
 	if err != nil {
@@ -91,10 +92,14 @@ func (a *app) recordCriterion(home string, args []string) (any, error) {
 	if open := len(r.Open()); open > 0 {
 		a.text("%d criteria still not confirmed", open)
 	}
+	staged, err := a.stagedIn(home, dir, run.Project, r)
+	if err != nil {
+		return nil, err
+	}
 	result := criteriaResult{Record: r, Posted: []string{}}
 	gh := &ghx.Client{Path: ghx.Executable(a.env.getenv), Dir: run.Worktree,
 		Pacer: &ghx.Pacer{Gap: ghx.WriteGap, Clock: ghx.RealClock, Lock: ghx.WritesLock(a.env.getenv)}}
-	if err := a.postOutcomes(context.Background(), gh, &result); err != nil {
+	if err := a.postOutcomes(context.Background(), gh, &result, staged); err != nil {
 		words := []string{"prodcaptain", "criteria", a.runID, strconv.Itoa(n), f.words[2]}
 		if strings.TrimSpace(note) != "" {
 			words = append(words, contract.ShellWord("--note="+strings.TrimSpace(note)))
@@ -106,11 +111,30 @@ func (a *app) recordCriterion(home string, args []string) (any, error) {
 	return result, nil
 }
 
+// stagedIn is the release-candidate branch that holds the change of r, the
+// record of the run in dir, until its promotion (J3b.9); "" when the run
+// delivered to the base branch, or the change was promoted there.
+func (a *app) stagedIn(home, dir, project string, r criteria.Record) (string, error) {
+	target, err := runs.ReadTarget(dir)
+	if err != nil || target == nil {
+		return "", err
+	}
+	all, err := runs.List(home)
+	if err != nil {
+		return "", err
+	}
+	if milestone.PromotedPR(all, project, target.Branch, r.Issue, r.PR) {
+		return "", nil
+	}
+	return target.Branch, nil
+}
+
 // postOutcomes posts, on the record's issue, each outcome recorded that no
 // comment carries yet, by its marker; then, once every criterion is
-// confirmed, closes the issue when GitHub shows it open. Without a readable
-// list of the issue's comments nothing is posted.
-func (a *app) postOutcomes(ctx context.Context, gh *ghx.Client, result *criteriaResult) error {
+// confirmed, closes the issue when GitHub shows it open, unless its change is
+// only on staged, a release-candidate branch: promotion then closes it
+// (J3b.11). Without a readable list of the issue's comments nothing is posted.
+func (a *app) postOutcomes(ctx context.Context, gh *ghx.Client, result *criteriaResult, staged string) error {
 	r := result.Record
 	if r.Repo == "" || r.Issue <= 0 {
 		return fmt.Errorf("the record of the criteria names no repository or issue")
@@ -145,7 +169,7 @@ func (a *app) postOutcomes(ctx context.Context, gh *ghx.Client, result *criteria
 		if x.Outcome == nil || posted[r.Marker(x)] {
 			continue
 		}
-		body, err := json.Marshal(map[string]string{"body": r.Comment(x)})
+		body, err := json.Marshal(map[string]string{"body": r.Comment(x, staged)})
 		if err != nil {
 			return err
 		}
@@ -156,6 +180,10 @@ func (a *app) postOutcomes(ctx context.Context, gh *ghx.Client, result *criteria
 		a.text("posted the outcome of criterion %d on issue #%d", x.N, r.Issue)
 	}
 	if !r.AllConfirmed() {
+		return nil
+	}
+	if staged != "" {
+		a.text("every criterion is confirmed; issue #%d closes once %s is promoted", r.Issue, staged)
 		return nil
 	}
 	out, err = gh.Read(ctx, "api", fmt.Sprintf("repos/%s/issues/%d", r.Repo, r.Issue))

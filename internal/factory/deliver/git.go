@@ -1032,9 +1032,37 @@ func readPR(runDir string, n int) (*fetch.PR, error) {
 // commit keeps its trailers. So is the commit an earlier run left, as before a
 // rerun, when the worktree has nothing to add to it. The commit's tree is the
 // certified one, object for object: it is made from that tree, not from the
-// files again, and no hook or filter runs. Captures: sha, tree_sha and result
-// (committed or skipped).
+// files again, and no hook or filter runs. A commit for a pull request
+// (with.pr), a fix round of the review, with nothing to add commits nothing:
+// HEAD, still certified, is recorded as the step's commit, with the result
+// unchanged (#326). A fix round's commit then brings ProdCaptain's block of
+// the pull request's description into agreement with the round's handoff
+// (syncDescription), with.attempt as the round. Captures: sha, tree_sha and
+// result (committed, skipped or unchanged).
 func (d *delivery) commit(ctx context.Context) (steps.Result, error) {
+	res, err := d.commitTree(ctx)
+	if err != nil || res.Outcome.Status != steps.StatusOK {
+		return res, err
+	}
+	// A fix round of the review (with.pr, with.attempt its round): what its
+	// handoff says of the description goes into ProdCaptain's block before
+	// the verifier reads it (#326).
+	pr, err := d.number("pr")
+	if err != nil || pr == 0 {
+		return res, err
+	}
+	round, err := d.number("attempt")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if _, err := d.syncDescription(ctx, pr, 0, max(round, 1)); err != nil {
+		return steps.Result{}, err
+	}
+	return res, nil
+}
+
+// commitTree is deliver.commit's commit, or its decision to keep HEAD.
+func (d *delivery) commitTree(ctx context.Context) (steps.Result, error) {
 	message, step, err := d.message()
 	if err != nil {
 		return steps.Result{}, err
@@ -1067,7 +1095,20 @@ func (d *delivery) commit(ctx context.Context) (steps.Result, error) {
 		if made, err = d.earlierRuns(ctx, head, carried, step); err != nil {
 			return steps.Result{}, err
 		}
-		if !made {
+		pr, err := d.number("pr")
+		if err != nil {
+			return steps.Result{}, err
+		}
+		switch {
+		case !made && pr != 0:
+			// A fix round of the review that changed no file, as one that only
+			// corrects the description or proves a finding (#326): no commit,
+			// and the head stays the one the checks passed on.
+			if required, err := d.certified(ctx, tree); err != nil || required.Outcome.Status != steps.StatusOK {
+				return required, err
+			}
+			return d.committed(Commit{Step: step, SHA: head, Tree: tree}, Unchanged)
+		case !made:
 			return steps.Result{}, d.refuse("make the change the step should deliver", "nothing to commit: the worktree has no change")
 		}
 	}

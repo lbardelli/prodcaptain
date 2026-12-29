@@ -33,6 +33,8 @@ export interface PanelHost {
   openDoc?(runId: string, path: string): Promise<void>;
   /** Opens a contract document the Contracts screen lists (J11.1). */
   openContract?(path: string): Promise<void>;
+  /** Opens a finding of the run's secret-scan review at its line, or says only the scanned tree holds it (J3.11). */
+  openFinding?(runId: string, place: string): Promise<void>;
   /** Opens the project that holds the contracts, in a window of its own (#182). */
   openProject?(worktree: string, start?: StartRoute): Promise<void>;
   /** Carries out one of the shim's own commands. */
@@ -254,6 +256,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         return;
       case 'open-doc':
       case 'open-contract':
+      case 'open-finding':
       case 'open-project':
       case 'host':
       case 'bulk':
@@ -264,11 +267,13 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
               ? h.openDoc?.(msg.runId, msg.path)
               : msg.type === 'open-contract'
                 ? h.openContract?.(msg.path)
-                : msg.type === 'open-project'
-                  ? h.openProject?.(msg.worktree, msg.start)
-                  : msg.type === 'host'
-                    ? h.hostCommand?.(msg.command)
-                    : h.bulk?.(msg.action, msg.runs);
+                : msg.type === 'open-finding'
+                  ? h.openFinding?.(msg.runId, msg.place)
+                  : msg.type === 'open-project'
+                    ? h.openProject?.(msg.worktree, msg.start)
+                    : msg.type === 'host'
+                      ? h.hostCommand?.(msg.command)
+                      : h.bulk?.(msg.action, msg.runs);
           if (done === undefined) {
             throw new Refusal(`this panel has no ${msg.type}`);
           }

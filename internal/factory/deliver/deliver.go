@@ -42,7 +42,14 @@ const (
 	PushName    = "deliver.push"
 	PRName      = "deliver.pr"
 	CommentName = "comment.post"
+	// DescriptionName brings ProdCaptain's block of a pull request's
+	// description into agreement with the review cycle's fix rounds (#326).
+	DescriptionName = "deliver.description"
 )
+
+// Unchanged is deliver.commit's result for a fix round that changed no file:
+// nothing is committed, and HEAD stays the certified head.
+const Unchanged = "unchanged"
 
 var registerOnce sync.Once
 
@@ -76,6 +83,8 @@ func (d Deliverer) builtins() map[string]steps.Func {
 		PRName:      d.step((*delivery).pr),
 		PR2Name:     d.step((*delivery).pr2),
 		CommentName: d.step((*delivery).comment),
+
+		DescriptionName: d.step((*delivery).description),
 	}
 }
 
@@ -157,7 +166,7 @@ type delivery struct {
 	in         steps.Input
 	git        gitx.Repo
 	gh         ghx.Client
-	repo, base string // the profile's github.repo and github.base_branch
+	repo, base string // the profile's github.repo, and the branch the run delivers to: github.base_branch, or its target (runs.TargetBranch)
 	home       string // the ProdCaptain home
 	project    string // the run's project
 	ledger     Ledger
@@ -237,6 +246,11 @@ func (d Deliverer) open(in steps.Input) (*delivery, error) {
 	}
 	if repo == "" || base == "" {
 		return nil, fmt.Errorf("the profile %s has no github.repo or no github.base_branch: set both", p.Path)
+	}
+	// A milestone run, and each of its children, delivers to the milestone's
+	// release-candidate branch (J3b.9, ADR-028).
+	if base, err = runs.TargetBranch(in.RunDir, base); err != nil {
+		return nil, err
 	}
 	ledger, err := ReadLedger(in.RunDir)
 	if err != nil {

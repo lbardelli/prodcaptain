@@ -69,8 +69,16 @@ const (
 const (
 	FindingsFile  = "findings.json"
 	DecisionsFile = prompt.AnswersDir + "/decisions.json"
-	CycleFile     = "review-cycle.json"
+	CycleFile     = deliver.ReviewCycleFile
 	ReadinessFile = "readiness.json"
+)
+
+// The verdicts of a verification. NotConfirmable is the verifier's agreement
+// that all that is left of a finding is evidence no step of the run can
+// produce for the acceptance criterion it names (#326).
+const (
+	Resolved       = "resolved"
+	NotConfirmable = "not_confirmable"
 )
 
 // VerificationFile is cycle n's verification (schema verification), the
@@ -83,9 +91,7 @@ func RemediationFile(n int) string { return fmt.Sprintf("remediation-%d.json", n
 
 // RemediationHandoffFile is the name of cycle n's remediation handoff in the
 // run folder.
-func RemediationHandoffFile(n int) string {
-	return filepath.Join(fmt.Sprintf("remediate-%d", n), handoff.File)
-}
+func RemediationHandoffFile(n int) string { return handoff.RoundRecord(n) }
 
 // InputRel is where review.prompt writes cycle n's remediation input, relative
 // to the worktree: the remediating agent reads it there.
@@ -156,6 +162,9 @@ type Verification struct {
 		FindingID string `json:"finding_id"`
 		Verdict   string `json:"verdict"`
 		Evidence  string `json:"evidence"`
+		// The acceptance criterion a not_confirmable finding leaves
+		// unproven; a snapshot from before #326 has none.
+		Criterion *string `json:"criterion"`
 	} `json:"results"`
 	RejectedActedOn   []string `json:"rejected_acted_on"`
 	UnexpectedChanges []struct {
@@ -191,6 +200,30 @@ type Cycle struct {
 	Budget          int           `json:"budget"`
 	Cycles          []CycleRecord `json:"cycles"`
 	Outcome         *string       `json:"outcome"`
+	// The accepted findings left as criteria not confirmed (#326), which no
+	// later cycle fixes or verifies again.
+	Unconfirmed []deliver.Unconfirmed `json:"unconfirmed,omitempty"`
+	// Parked is the cycle that parked the run for the operator, 0 when none
+	// did; Extra, the cycles added to the budget by a resume after such a
+	// park, so the operator's work is checked again (#326).
+	Parked int `json:"parked,omitempty"`
+	Extra  int `json:"extra,omitempty"`
+}
+
+// budgetOf is the cycles c allows: the pinned budget, and those a resume
+// after a park for the operator added.
+func budgetOf(c *Cycle) int { return c.Budget + c.Extra }
+
+// moved tells whether the accepted finding id was left as a criterion not
+// confirmed.
+func moved(c *Cycle, id string) bool {
+	return slices.ContainsFunc(c.Unconfirmed, func(u deliver.Unconfirmed) bool { return u.FindingID == id })
+}
+
+// open is the accepted findings a cycle still fixes and verifies: all but
+// those left as criteria not confirmed.
+func open(c *Cycle) []string {
+	return slices.DeleteFunc(slices.Clone(c.Accepted), func(id string) bool { return moved(c, id) })
 }
 
 // secRequirement is a Security requirement's ID, as the architecture's
@@ -536,6 +569,7 @@ func (r *reviewRun) selectFindings() (steps.Result, error) {
 	if data, err := os.ReadFile(r.path(CycleFile)); err == nil && json.Unmarshal(data, &old) == nil && // #nosec G304 -- the run's own folder
 		old.Reviewed == c.Reviewed && old.FindingsSHA256 == c.FindingsSHA256 && old.DecisionsSHA256 == c.DecisionsSHA256 {
 		c.Budget, c.Cycles, c.Outcome = old.Budget, old.Cycles, old.Outcome
+		c.Unconfirmed, c.Parked, c.Extra = old.Unconfirmed, old.Parked, old.Extra
 	} else {
 		if c.Budget, err = r.budget(); err != nil {
 			return steps.Result{}, err
@@ -624,7 +658,7 @@ func (r *reviewRun) prompt() (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	if n > c.Budget {
+	if n > budgetOf(c) {
 		return steps.Result{}, r.exhausted(c, unresolvedSoFar(c))
 	}
 	f, d, err := r.load()
@@ -663,7 +697,7 @@ func (r *reviewRun) prompt() (steps.Result, error) {
 	}
 	input := []RemediationInput{}
 	for _, x := range f.Findings {
-		if x.ID == nil || !slices.Contains(c.Accepted, *x.ID) {
+		if x.ID == nil || !slices.Contains(open(c), *x.ID) {
 			continue
 		}
 		e := RemediationInput{ID: *x.ID, Path: x.Path, Line: x.Line, Severity: x.Severity, Problem: x.Problem, Remedy: x.Remedy, Invariant: invariant[*x.ID]}
@@ -706,15 +740,15 @@ func (r *reviewRun) check(f *Findings, c *Cycle, head, name string, v *Verificat
 		problems = append(problems, fmt.Sprintf("%s is for %s, not HEAD %s", name, v.HeadSHA, head))
 	}
 	if len(problems) > 0 {
-		return slices.Clone(c.Accepted), problems, nil
+		return open(c), problems, nil
 	}
 	verdicts := map[string]string{}
 	for _, x := range v.Results {
 		verdicts[x.FindingID] = x.Verdict
 	}
 	unresolved = []string{}
-	for _, id := range c.Accepted {
-		if verdicts[id] != "resolved" {
+	for _, id := range open(c) {
+		if verdicts[id] != Resolved {
 			unresolved = append(unresolved, id)
 		}
 	}
@@ -785,9 +819,14 @@ func (r *reviewRun) next() (steps.Result, error) {
 		captures := map[string]string{"cycle": strconv.Itoa(n), "done": "true", "unresolved": "", "unresolved_count": "0"}
 		return steps.Result{Outcome: steps.OK(), Output: map[string]any{"cycle": n, "done": true}, Captures: captures}, nil
 	}
-	if n > c.Budget {
-		return steps.Result{}, r.refuse(r.resumeAfter(fmt.Sprintf("run review.next for a cycle from 1 to %d", c.Budget)),
-			"cycle %d is beyond the remediation budget of %d cycles", n, c.Budget)
+	if n > budgetOf(c) {
+		return steps.Result{}, r.refuse(r.resumeAfter(fmt.Sprintf("run review.next for a cycle from 1 to %d", budgetOf(c))),
+			"cycle %d is beyond the remediation budget of %d cycles", n, budgetOf(c))
+	}
+	// A resume of the cycle that parked for the operator: the next fix round
+	// and its verifier check the finding again.
+	if c.Parked == n {
+		return r.afterOperator(c, n)
 	}
 	f, _, err := r.load()
 	if err != nil {
@@ -797,10 +836,11 @@ func (r *reviewRun) next() (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	unresolved, problems := slices.Clone(c.Accepted), []string(nil)
+	unresolved, problems := open(c), []string(nil)
 	var v Verification
 	name := VerificationFile(n)
 	err = r.read(name, "verification", &v, r.resumeAfter(fmt.Sprintf("run the verify step for cycle %d again", n)))
+	verified := err == nil
 	switch {
 	case err == nil:
 		if unresolved, problems, err = r.check(f, c, head, name, &v); err != nil {
@@ -809,14 +849,39 @@ func (r *reviewRun) next() (steps.Result, error) {
 	case !errors.Is(err, fs.ErrNotExist):
 		return steps.Result{}, err
 	}
+	h, _, err := handoff.ReadRound(r.in.RunDir, n)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	start, err := r.cycleStart(c, n)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if start == head && !h.Review.Answers() {
+		// A round with no file change, no proof and no description resolves
+		// nothing (#326): what it started with stays unresolved, whatever the
+		// verifier said.
+		for _, id := range r.unresolvedAt(c, n) {
+			if !slices.Contains(unresolved, id) && !moved(c, id) {
+				unresolved = append(unresolved, id)
+			}
+		}
+	} else if verified && len(problems) == 0 {
+		unresolved = r.leaveUnconfirmed(f, c, &v, h.Review, unresolved)
+	}
 	rec := CycleRecord{Cycle: n, Head: head, Unresolved: unresolved}
 	c.Cycles = append(slices.DeleteFunc(c.Cycles, func(x CycleRecord) bool { return x.Cycle >= n }), rec)
 	if len(problems) > 0 {
-		next := "read " + VerificationFile(n) + " and " + SummaryFile + " in the run folder; fix the PR by hand, or end the run with `prodcaptain abandon " + r.in.RunID() + "`"
+		next := "read " + VerificationFile(n) + " and " + r.byHand()
 		return steps.Result{}, r.fail(c, CycleFailed+": "+strings.Join(problems, "; "), unresolved, next)
 	}
 	done := len(unresolved) == 0
-	if !done && n >= c.Budget {
+	if !done {
+		if res, parked, err := r.parkForOperator(c, n, h.Review, unresolved); err != nil || parked {
+			return res, err
+		}
+	}
+	if !done && n >= budgetOf(c) {
 		return steps.Result{}, r.exhausted(c, unresolved)
 	}
 	c.Outcome = nil
@@ -835,10 +900,131 @@ func (r *reviewRun) next() (steps.Result, error) {
 	return steps.Result{Outcome: steps.OK(), Output: rec, Captures: captures}, nil
 }
 
+// unresolvedAt is what cycle n started with: what cycle n-1 left unresolved,
+// or every open finding for cycle 1.
+func (r *reviewRun) unresolvedAt(c *Cycle, n int) []string {
+	for _, x := range c.Cycles {
+		if x.Cycle == n-1 {
+			return x.Unresolved
+		}
+	}
+	return open(c)
+}
+
+// leaveUnconfirmed takes out of unresolved each finding the cycle leaves as a
+// criterion not confirmed (J3.10, #326), and records it in c. It must be all
+// three: the fix step said what evidence is missing and why no step can
+// produce it (review.missing_evidence); the verifier agreed (not_confirmable)
+// and named the acceptance criterion it leaves unproven; and the run delivers
+// an issue, whose record keeps the criterion. Neither alone decides it. A
+// finding that cites the technology set or a SEC-<n> is never left so: it
+// stays blocking (OldFactory #127).
+func (r *reviewRun) leaveUnconfirmed(f *Findings, c *Cycle, v *Verification, review *handoff.Review, unresolved []string) []string {
+	if review == nil || len(review.MissingEvidence) == 0 || r.issue() == 0 {
+		return unresolved
+	}
+	claims := map[string]handoff.MissingEvidence{}
+	for _, x := range review.MissingEvidence {
+		claims[x.FindingID] = x
+	}
+	why := blocking(f)
+	for _, x := range v.Results {
+		claim, said := claims[x.FindingID]
+		if x.Verdict != NotConfirmable || !said || x.Criterion == nil || strings.TrimSpace(*x.Criterion) == "" ||
+			why[x.FindingID] != "" || !slices.Contains(unresolved, x.FindingID) || moved(c, x.FindingID) {
+			continue
+		}
+		c.Unconfirmed = append(c.Unconfirmed, deliver.Unconfirmed{FindingID: x.FindingID, Criterion: strings.TrimSpace(*x.Criterion), Missing: claim.Missing})
+		unresolved = slices.DeleteFunc(unresolved, func(id string) bool { return id == x.FindingID })
+	}
+	return unresolved
+}
+
+// issue is the issue the run delivers, 0 for none, as in a review of a pull
+// request.
+func (r *reviewRun) issue() int {
+	if x, err := fetch.ReadIssue(r.in.RunDir); err == nil {
+		return x.Number
+	}
+	return 0
+}
+
+// parkForOperator parks the run when every finding cycle n left unresolved is
+// one its fix step said no step of the run can fix, with what the operator
+// has to do (#326): the other findings were fixed, and another fix round
+// can't do it. The next action is that work, then a resume, whose next fix
+// round and verifier check the findings again (afterOperator).
+func (r *reviewRun) parkForOperator(c *Cycle, n int, review *handoff.Review, unresolved []string) (steps.Result, bool, error) {
+	if review == nil || len(review.OperatorNeeded) == 0 {
+		return steps.Result{}, false, nil
+	}
+	actions := map[string]string{}
+	for _, x := range review.OperatorNeeded {
+		actions[x.FindingID] = oneLine(x.Action)
+	}
+	var named, todo []string
+	for _, id := range unresolved {
+		if actions[id] == "" {
+			return steps.Result{}, false, nil
+		}
+		named = append(named, id+": "+actions[id])
+		todo = append(todo, actions[id])
+	}
+	c.Parked, c.Outcome = n, nil
+	if err := r.writeState(c); err != nil {
+		return steps.Result{}, false, err
+	}
+	reason := "no step of the run can fix " + strings.Join(unresolved, " ") + ", which needs the operator: " + strings.Join(named, "; ")
+	next := strings.Join(todo, "; ") + "; then `prodcaptain resume " + r.in.RunID() + "`: the next fix round and its verifier check " + strings.Join(unresolved, " ") + " again, and the run goes on"
+	captures := map[string]string{"cycle": strconv.Itoa(n), "done": "false", "unresolved": strings.Join(unresolved, " "), "unresolved_count": strconv.Itoa(len(unresolved))}
+	return steps.Result{Outcome: steps.Blocked(reason, next), Output: CycleRecord{Cycle: n, Unresolved: unresolved}, Captures: captures}, true, nil
+}
+
+// afterOperator is review.next resumed after cycle n parked for the operator:
+// cycle n+1 starts, beyond the budget if need be, up to its ceiling, so the
+// operator's work is checked again and the run never needs to start over.
+func (r *reviewRun) afterOperator(c *Cycle, n int) (steps.Result, error) {
+	var rec CycleRecord
+	for _, x := range c.Cycles {
+		if x.Cycle == n {
+			rec = x
+		}
+	}
+	c.Parked = 0
+	if n >= budgetOf(c) {
+		if budgetOf(c) >= schema.Budgets["remediation"].Ceiling {
+			return steps.Result{}, r.exhausted(c, rec.Unresolved)
+		}
+		c.Extra++
+	}
+	if err := r.writeState(c); err != nil {
+		return steps.Result{}, err
+	}
+	captures := map[string]string{
+		"cycle": strconv.Itoa(n), "done": "false", "next_cycle": strconv.Itoa(n + 1),
+		"unresolved": strings.Join(rec.Unresolved, " "), "unresolved_count": strconv.Itoa(len(rec.Unresolved)),
+	}
+	return steps.Result{Outcome: steps.OK(), Output: rec, Captures: captures}, nil
+}
+
+// byHand is the rest of the next action of a review cycle that can't go on
+// by itself. The pull request stays open with its checks: the operator
+// corrects it by hand and has it reviewed again, which repeats only its
+// checks and review, never the whole delivery (#326).
+func (r *reviewRun) byHand() string {
+	what, review := "the pull request", "`prodcaptain run review-pr pr=<number>`"
+	if l, err := deliver.ReadLedger(r.in.RunDir); err == nil && l.PR != nil && l.PR.Number > 0 {
+		n := strconv.Itoa(l.PR.Number)
+		what, review = "pull request #"+n, "`prodcaptain run review-pr pr="+n+"`"
+	}
+	return SummaryFile + " in the run folder; correct " + what + " by hand, then end this run with `prodcaptain abandon " + r.in.RunID() +
+		"` and review it again with " + review + ", which runs only its checks and review again"
+}
+
 // exhausted fails the run: the budget is spent with findings unresolved.
 func (r *reviewRun) exhausted(c *Cycle, unresolved []string) error {
-	next := "read " + SummaryFile + " in the run folder; fix the PR by hand, or end the run with `prodcaptain abandon " + r.in.RunID() + "`"
-	return r.fail(c, fmt.Sprintf("%s: the remediation budget of %d cycles is spent; unresolved: %s", BudgetExhausted, c.Budget, orNone(unresolved)), unresolved, next)
+	next := "read " + r.byHand()
+	return r.fail(c, fmt.Sprintf("%s: the remediation budget of %d cycles is spent; unresolved: %s", BudgetExhausted, budgetOf(c), orNone(unresolved)), unresolved, next)
 }
 
 // Failure is the result of a review cycle that failed the run.
@@ -877,8 +1063,8 @@ func (r *reviewRun) lastCycleProblems(f *Findings, c *Cycle, head string) ([]str
 	why := blocking(f)
 	last := c.Cycles[len(c.Cycles)-1]
 	switch {
-	case last.Cycle > c.Budget:
-		return []string{fmt.Sprintf("cycle %d is beyond the remediation budget of %d cycles", last.Cycle, c.Budget)}, nil
+	case last.Cycle > budgetOf(c):
+		return []string{fmt.Sprintf("cycle %d is beyond the remediation budget of %d cycles", last.Cycle, budgetOf(c))}, nil
 	case len(last.Unresolved) > 0:
 		return []string{"unresolved: " + cites(last.Unresolved, why)}, nil
 	case last.Head != head:
@@ -928,8 +1114,7 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	if c.Outcome != nil && *c.Outcome == "failed" {
-		return steps.Result{}, r.refuse("read "+SummaryFile+" in the run folder; fix the PR by hand, or end the run with `prodcaptain abandon "+r.in.RunID()+"`",
-			"not ready: the review cycle failed")
+		return steps.Result{}, r.refuse("read "+r.byHand(), "not ready: the review cycle failed")
 	}
 	f, _, err := r.load()
 	if err != nil {
@@ -1005,10 +1190,17 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 		next = "read each failed check's output in the run folder's " + checks.CertDir + "/" + tree + "/ and fix its cause, then run it again with `prodcaptain rerun " + r.in.RunID() + "`"
 	}
 	if len(pendingIDs) > 0 && len(failed) == 0 {
-		// No review follows a remediation in this run: the re-run's review
-		// receives each problem this run left with no outcome (#289), and
-		// checks the PR's head again, as for a failed check.
+		// No review follows a remediation in this run. The next run on the
+		// pull request reviews it and receives each problem this run left with
+		// no outcome (#289, gatherReported). With its checks passed, that is
+		// review-pr, which runs only the checks and the review again, never the
+		// whole delivery (J3.8, #326); with no pull request, the re-run.
 		next = "the problems are in " + ReportedFile + " in the run folder; `prodcaptain rerun " + r.in.RunID() + "` starts a run whose review gives each one its outcome"
+		if ledger.PR != nil && ledger.PR.Number > 0 {
+			n := strconv.Itoa(ledger.PR.Number)
+			next = "the problems are in " + ReportedFile + " in the run folder; end this run with `prodcaptain abandon " + r.in.RunID() +
+				"`, then `prodcaptain run review-pr pr=" + n + "`: its review gives each one its outcome, and it runs only the checks and the review of pull request #" + n + " again"
+		}
 	}
 	if len(problems) > 0 {
 		return steps.Result{}, r.refuse(next, "not ready: %s", strings.Join(problems, "; "))
@@ -1034,7 +1226,7 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 	if x, err := fetch.ReadIssue(r.in.RunDir); err == nil {
 		issue = x.Number
 	}
-	unconfirmed, err := r.recordCriteria(issue, ledger.PR.Number)
+	unconfirmed, err := r.recordCriteria(issue, ledger.PR.Number, c)
 	if err != nil {
 		return steps.Result{}, err
 	}

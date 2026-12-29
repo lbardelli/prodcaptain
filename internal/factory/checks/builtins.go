@@ -69,7 +69,9 @@ type RunOutput struct {
 //
 // The reserved secret scan always runs, first, whatever the profile says. It
 // is ProdCaptain's own code and reads the tree itself, so it needs no sandbox,
-// and no check can change what it reads.
+// and no check can change what it reads. A hit parks the run as blocked for
+// the operator's review of each finding (J3.11, #322), before any other check
+// runs: resume runs the step again, which scans the worktree again.
 //
 // A failed check doesn't fail the step: its captures say what failed, so a
 // workflow can repair and run the checks again, and checks.require decides
@@ -154,14 +156,27 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	out := RunOutput{HeadSHA: head, TreeSHA: tree, Checks: []Outcome{}}
 	var failedRequired int
 	var failedIDs, nexts []string
-	scan, err := scanSecrets(ctx, in, dir, head, tree, p.SHA256())
+	scan, hits, err := scanSecrets(ctx, in, dir, head, tree, p.SHA256())
+	var fetchErr *baseFetchError
+	if errors.As(err, &fetchErr) {
+		return steps.Result{Outcome: steps.Blocked(fetchErr.Error(), fetchErr.next+"; then `prodcaptain resume "+in.RunID()+"`")}, nil
+	}
 	if err != nil {
 		return steps.Result{}, err
 	}
 	out.Checks = append(out.Checks, scan)
 	if scan.Status == StatusFail {
-		failedRequired++
-		failedIDs, nexts = append(failedIDs, scan.ID), append(nexts, scan.ID+": "+scan.Next)
+		// The operator decides each finding before any other check runs or
+		// any repair is spent (J3.11).
+		return parkOnSecrets(in, tree, hits)
+	}
+	if _, reviewed, err := secretscan.ReadReview(in.RunDir); err != nil {
+		return steps.Result{}, err
+	} else if reviewed {
+		// A scan that passes resolves every finding.
+		if _, err := secretscan.Record(in.RunDir, tree, nil); err != nil {
+			return steps.Result{}, err
+		}
 	}
 	for _, c := range list {
 		res := Result{ID: c.ID, Command: c.Command, Status: StatusNotApplicable, HeadSHA: head, TreeSHA: tree, ProfileSHA256: p.SHA256()}
@@ -286,19 +301,64 @@ func documentsOnly(in steps.Input) (bool, error) {
 	return true, nil
 }
 
+// parkOnSecrets parks the run on the hits the secret scan found on tree,
+// recorded as the run's findings with the decisions the operator made on
+// them before (J3.11): no other check runs, and no repair is spent. The
+// park's data, reason and next action name each finding by its place, never
+// its value. Resume runs checks.run again, which scans the worktree again.
+func parkOnSecrets(in steps.Input, tree string, hits []secretscan.Hit) (steps.Result, error) {
+	review, err := secretscan.Record(in.RunDir, tree, hits)
+	if err != nil {
+		return steps.Result{}, fmt.Errorf("record the secret scan's findings: %w", err)
+	}
+	park := review.Park()
+	base, err := ledgerBase(in)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	where := "the base branch"
+	if base != "" {
+		where = "origin/" + base
+	}
+	reason := fmt.Sprintf("%s: the secret scan found %d on the tree %s: %s", secretscan.Findings, len(park.Findings), tree, park.Places())
+	next := "review each finding with `" + secretscan.ReviewCommand(in.RunID()) + "`: remove a real secret, and replace it at its provider if it was ever committed; " +
+		"a false positive counts once " + where + " holds its entry of " + secretscan.AllowFile + "; then `prodcaptain resume " + in.RunID() + "`, which scans the worktree again"
+	return steps.Result{
+		Outcome: steps.Blocked(reason, next),
+		Output:  park,
+		Captures: map[string]string{
+			"tree_sha": tree, "failed": "1", "failed_ids": secretscan.CheckID, "next": secretscan.CheckID + ": " + next,
+		},
+	}, nil
+}
+
+// SecretsPark is the data of a run parked on the secret scan's findings, and
+// the decisions the run's review holds now, which the operator may have made
+// since it parked: ok is false for any other run.
+func SecretsPark(runDir string, data any) (secretscan.Park, bool) {
+	park, ok := secretscan.ParkOf(data)
+	if !ok {
+		return secretscan.Park{}, false
+	}
+	if r, found, err := secretscan.ReadReview(runDir); err == nil && found && r.Tree == park.Tree {
+		return r.Park(), true
+	}
+	return park, true
+}
+
 // scanSecrets runs the reserved secret scan on tree and records it in dir. Its
 // output has each hit's path and line, never a value, then the lines the allow
 // list of the run's base accepts. A scan that can't run is an error, and
 // leaves no record.
-func scanSecrets(ctx context.Context, in steps.Input, dir, head, tree, profileSHA string) (Outcome, error) {
+func scanSecrets(ctx context.Context, in steps.Input, dir, head, tree, profileSHA string) (Outcome, []secretscan.Hit, error) {
 	start := time.Now()
 	base, err := scanBase(ctx, in)
 	if err != nil {
-		return Outcome{}, err
+		return Outcome{}, nil, err
 	}
 	found, err := secretscan.Tree(ctx, in.ProjectRoot, tree, base)
 	if err != nil {
-		return Outcome{}, fmt.Errorf("the secret scan: %w", err)
+		return Outcome{}, nil, fmt.Errorf("the secret scan: %w", err)
 	}
 	hits := found.Hits
 	ms := time.Since(start).Milliseconds()
@@ -311,7 +371,7 @@ func scanSecrets(ctx context.Context, in steps.Input, dir, head, tree, profileSH
 	}
 	outPath := filepath.Join(dir, secretscan.CheckID+".out")
 	if err := os.WriteFile(outPath, []byte(text.String()), 0o600); err != nil {
-		return Outcome{}, err
+		return Outcome{}, nil, err
 	}
 	exit := 0
 	line := Outcome{ID: secretscan.CheckID, Required: true, Status: StatusPass, Output: outPath}
@@ -319,7 +379,7 @@ func scanSecrets(ctx context.Context, in steps.Input, dir, head, tree, profileSH
 		exit, line.Status = secretscan.ExitHits, StatusFail
 		line.Next = "remove the secret at each place listed in " + outPath + ", without printing it, and repeat the scan with `" + secretscan.Command + "`"
 	}
-	return line, writeResult(in.RunDir, dir, Result{
+	return line, hits, writeResult(in.RunDir, dir, Result{
 		ID: line.ID, Command: secretscan.Command, Exit: &exit, Status: line.Status, DurationMS: &ms,
 		OutputTailPath: &outPath, HeadSHA: head, TreeSHA: tree, ProfileSHA256: profileSHA,
 	})
@@ -328,12 +388,16 @@ func scanSecrets(ctx context.Context, in steps.Input, dir, head, tree, profileSH
 // ledgerFile is deliver.LedgerFile, which this package can't import.
 const ledgerFile = "delivery.json"
 
-// scanBase is the commit the run's branch started from, whose allow list the
-// secret scan takes: where HEAD left the base branch deliver.branch recorded.
-// No agent wrote it, so an entry an agent adds, even one a later step commits,
-// accepts nothing in that run. It is "", which accepts nothing, for a run that
-// recorded no base.
-func scanBase(ctx context.Context, in steps.Input) (string, error) {
+// BaseBranch is the base branch deliver.branch recorded for the run in
+// runDir, or "" when it recorded none or it can't be read.
+func BaseBranch(runDir string) string {
+	base, _ := ledgerBase(steps.Input{RunDir: runDir})
+	return base
+}
+
+// ledgerBase is the base branch deliver.branch recorded for the run, or ""
+// when it recorded none.
+func ledgerBase(in steps.Input) (string, error) {
 	data, err := os.ReadFile(filepath.Join(in.RunDir, ledgerFile)) // #nosec G304 -- the run's own folder
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
@@ -347,33 +411,54 @@ func scanBase(ctx context.Context, in steps.Input) (string, error) {
 	if err := json.Unmarshal(data, &ledger); err != nil {
 		return "", fmt.Errorf("%s: %w", ledgerFile, err)
 	}
-	if ledger.Base == "" {
-		return "", nil
-	}
-	out, err := gitx.Repo{Dir: in.ProjectRoot}.Run(ctx, "merge-base", "refs/remotes/origin/"+ledger.Base, "HEAD")
-	if err != nil {
-		return "", fmt.Errorf("the secret scan: find where the branch left origin/%s: %w", ledger.Base, err)
-	}
-	return strings.TrimSpace(out), nil
+	return ledger.Base, nil
 }
 
-// SecretsInherited reports whether the secret scan of tree has hits and every
-// one was already in the run's base, so that no repair of the run's own change
-// can clear them.
-func SecretsInherited(ctx context.Context, in steps.Input, tree string) (bool, error) {
-	base, err := scanBase(ctx, in)
+// baseFetchError is a fetch of the base branch that failed, which parks the
+// run: the scan can't tell whether the base holds a false positive's entry.
+type baseFetchError struct {
+	reason, next string
+}
+
+func (e *baseFetchError) Error() string { return e.reason }
+
+// scanBase is the revision whose allow list the secret scan takes. It is
+// where HEAD left the base branch deliver.branch recorded: the commit the
+// run's branch started from. No agent wrote it, so an entry an agent adds,
+// even one a later step commits, accepts nothing in that run. Once the
+// operator decided a finding of the run a false positive (J3.11), it is
+// origin's base branch as it is now, fetched, which holds the entry once the
+// operator merged it there: never the run's own branch. It is "", which
+// accepts nothing, for a run that recorded no base.
+func scanBase(ctx context.Context, in steps.Input) (string, error) {
+	base, err := ledgerBase(in)
 	if err != nil || base == "" {
-		return false, err
+		return "", err
 	}
-	now, err := secretscan.Tree(ctx, in.ProjectRoot, tree, base)
-	if err != nil || len(now.Hits) == 0 {
-		return false, err
-	}
-	was, err := secretscan.Tree(ctx, in.ProjectRoot, base, base)
+	repo := gitx.Repo{Dir: in.ProjectRoot}
+	tracking := "refs/remotes/origin/" + base
+	review, _, err := secretscan.ReadReview(in.RunDir)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	return secretscan.Inherited(now.Hits, was.Hits), nil
+	if review.BaseNow {
+		if _, err := repo.Run(ctx, "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/"+base+":"+tracking); err != nil {
+			return "", &baseFetchError{
+				reason: fmt.Sprintf("the secret scan can't read origin/%s, whose allow list accepts a false positive: %v", base, err),
+				next:   "make `git fetch origin " + base + "` work in " + in.ProjectRoot,
+			}
+		}
+		out, err := repo.Run(ctx, "rev-parse", "--verify", "--quiet", tracking+"^{commit}")
+		if err != nil {
+			return "", fmt.Errorf("the secret scan: read origin/%s: %w", base, err)
+		}
+		return strings.TrimSpace(out), nil
+	}
+	out, err := repo.Run(ctx, "merge-base", tracking, "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("the secret scan: find where the branch left origin/%s: %w", base, err)
+	}
+	return strings.TrimSpace(out), nil
 }
 
 // The states checks.require finds a required check in.

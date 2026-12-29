@@ -25,6 +25,8 @@ export type WebviewMessage =
   | { type: 'open-doc'; runId: string; path: string }
   /** Opens a contract document the Contracts screen lists, in the editor (J11.1). */
   | { type: 'open-contract'; path: string }
+  /** Opens a secret-scan finding the run's review lists at its line, or says only the scanned tree holds it (J3.11, issue 322). */
+  | { type: 'open-finding'; runId: string; place: string }
   /**
    * Opens the project that holds this project's contracts, in a window of its
    * own, on Start a run prefilled with start when given (issue 182).
@@ -515,6 +517,8 @@ export interface RunView {
   issue?: { number: number; title?: string };
   /** When the run first started, which a resume keeps; absent before its driver started (issue 320). */
   started_at?: string;
+  /** The secret-scan findings the run waits on, or was set aside on (J3.11, issue 322). */
+  secret_review?: SecretReview;
 }
 
 /** A check's skipped tests: known, with their names, or unknown, with why; unknown is never none (issue 289). */
@@ -697,6 +701,24 @@ export interface MilestoneOutput {
   quota_wait?: { issue: number; title: string; child: string; retry_at?: string };
   /** The round that approves the contract changes the issues need, before the first one starts (J3b.8, issue 276), once the run decided it. Absent from a view of a build before issue 276. */
   round?: MilestoneRound;
+  /** The milestone's release-candidate branch the run delivered to, with the link that compares it with the base branch (J3b.9, J3b.10, issue 324). Absent for a run that delivered to the base branch. */
+  rc?: { branch: string; base: string; compare: string; described?: boolean };
+  /** The promotion of the release-candidate branch to the base branch, once a promote-milestone run opened its pull request (J3b.11, issue 324). */
+  promotion?: MilestonePromotion;
+}
+
+/** A release-candidate branch's promotion (J3b.11): its run and pull request, its state, the conflict that keeps it from merging, and once merged, the issues it closed, left open and left out, each with why. */
+export interface MilestonePromotion {
+  run: string;
+  pr?: { number: number; url: string };
+  state: 'open' | 'merged' | 'closed';
+  conflict?: string;
+  /** The merge commit, while the run waits for the operator to check a merge of other revisions than the ones it showed. It stays once the promotion is recorded. */
+  moved?: string;
+  commit?: string;
+  closed?: number[];
+  left_open?: { issue: number; title: string; reason: string }[];
+  left_out?: { issue: number; title: string; reason: string }[];
 }
 
 /** A milestone run's round (J3b.8): none, and why; or its issues, whether the gate approved it, the documents it changed with their parts to be filled in later, its pull request, whether it is merged, and the issues whose contract changes it merged that the run didn't deliver. */
@@ -729,6 +751,37 @@ export interface MilestoneIssue {
   filled?: string[];
   /** The contract documents its pull request changed, merged without a separate approval: it only added lines that describe the issue to the architecture, under ADR-027 (issue 288). */
   described?: string[];
+  /** The secret-scan findings its child stopped on, by place, never by value: its run's review decides each (J3.11, issue 322). */
+  secrets?: { path: string; line?: number; decision?: string; state: string }[];
+}
+
+/**
+ * The review of the secret-scan findings a run waits on, or was set aside on
+ * (J3.11, issue 322): each by its place and state, never its value, with the
+ * commands that decide it, and where Open file opens it.
+ */
+export interface SecretReview {
+  title: string;
+  line: string;
+  tree: string;
+  base?: string;
+  findings: SecretFinding[];
+  footer: string;
+}
+
+/** One finding: open is 'file' when the worktree holds its line as scanned, else 'tree', which open_note explains. */
+export interface SecretFinding {
+  path: string;
+  line?: number;
+  place: string;
+  decision?: 'threat' | 'false-positive';
+  state: 'undecided' | 'remediate' | 'pending';
+  status: string;
+  open: 'file' | 'tree';
+  file?: string;
+  open_note?: string;
+  /** threat and false_positive, each as its command; an env file has no false_positive. */
+  actions: Action[];
 }
 
 /** What an approve-contracts run's contract.continue did for the run it was started for (J11.3). */

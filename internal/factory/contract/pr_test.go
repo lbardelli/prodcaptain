@@ -15,6 +15,7 @@ import (
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
 
@@ -349,4 +350,74 @@ func TestManifestOfPRRefusals(t *testing.T) {
 			t.Errorf("no manifest in the agents' folder: %v", err)
 		}
 	})
+}
+
+// J3b.7, ADR-028: a milestone's pull request merges only into the
+// release-candidate branch of the run that opened it: one retargeted to main,
+// or to the branch another milestone run recorded, is refused, before the
+// review and at the merge, and one merged elsewhere is not recorded.
+func TestApproveAndMergeKeepsTheRunsTarget(t *testing.T) {
+	t.Parallel()
+	const rc, other = "RC/stage-6", "RC/stage-7"
+	x := setupPR(t, map[string]string{arch: "architecture by #7\n"})
+	gittest.Git(t, x.worktree, "push", "-q", "origin", "main:refs/heads/"+rc, "main:refs/heads/"+other)
+	record := func(id, branch, file, text string) {
+		dir := filepath.Join(runs.RunsDir(x.home), "demo", id)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		run, err := json.Marshal(runs.Run{ID: id, Project: "demo", Workflow: "develop-issue"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, text := range map[string]string{runs.RunFile: string(run), file: text} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := runs.WriteTarget(dir, branch, "m"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// restub starts from a gh with no reply left over.
+	restub := func() {
+		x.gh = ghtest.New(t)
+		x.c.Env = append(x.c.Env, x.gh.Env())
+	}
+	targeting := func(state, base string) {
+		x.gh.Once(t, "pr view 7 --repo o/r", ghtest.Reply{Stdout: fmt.Sprintf(`{"number": 7, "url": "https://github.com/o/r/pull/7", "state": %q, "headRefOid": %q, "baseRefName": %q, "isCrossRepository": false, "mergeCommit": null}`, state, x.head, base)})
+	}
+	record("child-7", rc, "delivery.json", `{"pr": {"number": 7}}`)
+	record("m-other", other, "milestone.json", `{"items": [{"issue": 1, "pr": {"number": 8}}]}`)
+
+	for _, base := range []string{"main", other} {
+		restub()
+		targeting("OPEN", base)
+		says(t, "retargeted to "+base, x.run(t, ManifestName, "chosen", "true", "pr", "7", "ready_head", x.head), steps.StatusFailed, "targets "+base+", not "+rc, "set its base branch to "+rc)
+	}
+
+	restub()
+	for range 3 { // the manifest, the gate, the approval
+		targeting("OPEN", rc)
+	}
+	if res := x.manifest(t); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("manifest at %s: %+v", rc, res)
+	}
+	_, p := x.gate(t)
+	if _, err := x.approve(t, p.ManifestSHA256); err != nil {
+		t.Fatal(err)
+	}
+	targeting("OPEN", "main") // contract.merge's read, and the merge result's
+	targeting("OPEN", "main")
+	says(t, "retargeted after the approval", x.run(t, MergeName), steps.StatusFailed, "targets main, not "+rc)
+	targeting("MERGED", "main")
+	says(t, "merged into main", x.run(t, MergeName), steps.StatusFailed, "was merged into main, not "+rc)
+	if _, ok, _ := ReadMerged(x.runDir); ok {
+		t.Error("a merge into main was recorded")
+	}
+	for _, c := range x.gh.Calls(t) {
+		if strings.Contains(strings.Join(c.Args, " "), "/merge") {
+			t.Errorf("a merge was requested: %v", c.Args)
+		}
+	}
 }

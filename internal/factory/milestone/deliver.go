@@ -13,8 +13,10 @@ import (
 
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
@@ -244,6 +246,15 @@ func (m *milestoneRun) childStopped(ctx context.Context, it *Item, dir string, i
 		return steps.Result{Outcome: steps.Failed(stopped+"; "+cause,
 			fmt.Sprintf("for %s: %s. Then `%s`, which goes on with #%d", it.Child, fix, m.resume(), it.Issue)), Output: it}, nil
 	}
+	if info.Status == string(model.ParkBlocked) && info.Park != nil {
+		if p, ok := checks.SecretsPark(dir, info.Park.Data); ok {
+			// The child's findings stay in its folder, for its review (J3.11),
+			// and the result lists them by place, never by value.
+			it.Secrets = p.Findings
+			next = "review each finding of " + it.Child + " with `" + secretscan.ReviewCommand(it.Child) + "`: remove a real secret, " +
+				"or merge a false positive's entry of " + secretscan.AllowFile + " into the base branch"
+		}
+	}
 	return m.setAside(ctx, it, dir, true, stopped, next)
 }
 
@@ -396,6 +407,9 @@ func (m *milestoneRun) completed(ctx context.Context, it *Item, dir string) (ste
 				fmt.Sprintf("#%d was closed on GitHub during its delivery; its pull request #%d stays open", it.Issue, it.PR.Number),
 				fmt.Sprintf("reopen #%d to deliver it, or close pull request #%d", it.Issue, it.PR.Number))
 		}
+		if pr.BaseRefName != m.target() {
+			return m.setAside(ctx, it, dir, false, m.mergedElsewhere(it, pr), "bring its change to "+m.target()+" with a new pull request")
+		}
 		m.merged(it, pr)
 	} else {
 		it.State = StateReady
@@ -452,11 +466,22 @@ func (Runs) Start(runDir string, issue int) (string, error) {
 			child.Changes = append(child.Changes, c)
 		}
 	}
+	// The child delivers to the milestone's release-candidate branch: its
+	// branch starts there, and its pull request targets it (J3b.9). Without
+	// one, it would deliver to the base branch, so none starts.
+	led, err := ReadLedger(runDir)
+	if err != nil {
+		return "", err
+	}
+	if led.RC == nil || led.RC.Branch == "" || led.RC.Pending != "" {
+		return "", fmt.Errorf("the milestone run %s records no release-candidate branch, so #%d can't start: it would deliver to the base branch", parent.ID, issue)
+	}
 	dir, _, err := runs.Create(runs.Spec{
 		Home: home, Content: os.DirFS(filepath.Join(runDir, stateio.SnapshotDir)),
 		Workflow: ChildWorkflow, Params: map[string]string{"issue": strconv.Itoa(issue)},
 		Project: parent.Project, Worktree: parent.Worktree, Pins: child,
 		Version: parent.Version, Commit: parent.Commit, Within: parent.ID,
+		Target: &runs.Target{Branch: led.RC.Branch, By: parent.ID},
 	})
 	return dir, err
 }

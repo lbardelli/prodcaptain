@@ -81,9 +81,12 @@ func (f *fixture) schemas(t *testing.T, names ...string) {
 // the report, and records the report's results.
 func (f *fixture) reported(t *testing.T, issues string, results ...ReportIssue) {
 	t.Helper()
-	// milestone.round decides the round from the report.
-	if err := os.Remove(filepath.Join(f.dir, RoundFile)); err != nil {
-		t.Fatal(err)
+	// milestone.round decides the round from the report, and stages the
+	// release-candidate branch.
+	for _, name := range []string{RoundFile, LedgerFile} {
+		if err := os.Remove(filepath.Join(f.dir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.milestone(t, issues)
 	if res, err := f.call(t, context.Background(), IssuesName, map[string]string{"milestone": "6"}); err != nil || res.Captures["ok"] != "true" {
@@ -276,13 +279,18 @@ func (f *fixture) delivered(t *testing.T) string {
 	return at
 }
 
-// view9 is pull request #9 as GitHub shows it.
+// rcStage6 is the release-candidate branch of milestone 6, "Stage 6", which
+// the round creates from main (J3b.9).
+const rcStage6 = "RC/stage-6"
+
+// view9 is pull request #9 as GitHub shows it: into the milestone's
+// release-candidate branch.
 func view9(state, at string) string {
 	merge := "null"
 	if state == "MERGED" {
 		merge = `{"oid": "cccccccccccccccccccccccccccccccccccccccc"}`
 	}
-	return `{"number": 9, "url": "https://github.com/o/r/pull/9", "state": "` + state + `", "headRefOid": "` + at + `", "baseRefName": "main", "isCrossRepository": false, "mergeCommit": ` + merge + `}`
+	return `{"number": 9, "url": "https://github.com/o/r/pull/9", "state": "` + state + `", "headRefOid": "` + at + `", "baseRefName": "` + rcStage6 + `", "isCrossRepository": false, "mergeCommit": ` + merge + `}`
 }
 
 // newRound is a fixture whose run decided a round of #3 and #4.
@@ -345,11 +353,13 @@ func TestRoundSaveAndMerge(t *testing.T) {
 	}
 
 	at := f.delivered(t)
-	// GitHub merges it: the base branch then has the head.
+	// GitHub merges it: the release-candidate branch then has the head, and
+	// main doesn't (J3b.9).
 	f.gh.Once(t, "pr view 9 --repo o/r", ghtest.Reply{Stdout: view9("OPEN", at)})
 	f.gh.On(t, "pr view 9 --repo o/r", ghtest.Reply{Stdout: view9("MERGED", at)})
 	f.gh.On(t, "api --include -X PUT", ok(`{"merged": true}`))
-	gittest.Git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/heads/main")
+	mainWas := strings.TrimSpace(gittest.Git(t, f.worktree, "rev-parse", "refs/remotes/origin/main"))
+	gittest.Git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/heads/"+rcStage6)
 	for range 2 { // the second is a resume: it merges nothing again
 		res, err := f.call(t, context.Background(), RoundMergeName, nil)
 		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["merged"] != "true" || res.Captures["pr"] != "9" {
@@ -366,7 +376,10 @@ func TestRoundSaveAndMerge(t *testing.T) {
 		t.Errorf("the approved documents are not settled: %v", err)
 	}
 	if head := strings.TrimSpace(gittest.Git(t, f.worktree, "rev-parse", "HEAD")); head != at || strings.TrimSpace(gittest.Git(t, f.worktree, "branch", "--show-current")) != "" {
-		t.Errorf("the worktree is at %s on a branch, want origin/main %s, detached", head, at)
+		t.Errorf("the worktree is at %s on a branch, want origin/%s %s, detached", head, rcStage6, at)
+	}
+	if now := strings.TrimSpace(gittest.Git(t, f.worktree, "ls-remote", "origin", "refs/heads/main")); !strings.HasPrefix(now, mainWas) {
+		t.Errorf("origin's main is %q, want it at %s: nothing of the run lands there before promotion", now, mainWas)
 	}
 	// The base branch changes the journeys later: the gate is behind the run.
 	write(t, filepath.Join(f.dir, contract.GateStep), "draft/gate\n")
@@ -405,7 +418,7 @@ func TestRoundSaveCarriesJourneysJSON(t *testing.T) {
 			if removed {
 				gittest.Git(t, f.worktree, "add", "docs/journeys.json")
 				gittest.Git(t, f.worktree, "commit", "-q", "-m", "journeys.json")
-				gittest.Git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/heads/main")
+				gittest.Git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/heads/"+rcStage6)
 				if err := os.Remove(jsonPath); err != nil {
 					t.Fatal(err)
 				}
@@ -447,16 +460,16 @@ func TestRoundMergeRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		at := f.delivered(t)
-		// Someone changes J1 on main meanwhile: the merge is clean, but its
-		// text is not the approved one.
-		gittest.Git(t, f.worktree, "switch", "-q", "--detach", "origin/main")
+		// Someone changes J1 on the release-candidate branch meanwhile: the
+		// merge is clean, but its text is not the approved one.
+		gittest.Git(t, f.worktree, "switch", "-q", "--detach", "origin/"+rcStage6)
 		write(t, filepath.Join(f.worktree, "docs", "journeys.md"), strings.Replace(journeysBase, "J1\n", "J1, changed\n", 1))
 		gittest.Git(t, f.worktree, "commit", "-q", "-am", "J1")
-		gittest.Git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/heads/main")
+		gittest.Git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/heads/"+rcStage6)
 		gittest.Git(t, f.worktree, "switch", "-q", "docs/milestone-m-1")
 		f.gh.On(t, "pr view 9 --repo o/r", ghtest.Reply{Stdout: view9("OPEN", at)})
 		res, err := f.call(t, context.Background(), RoundMergeName, nil)
-		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "docs/journeys.md changed on main since the round's approval") || !strings.Contains(res.Outcome.Next, "abandon") {
+		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "docs/journeys.md changed on "+rcStage6+" since the round's approval") || !strings.Contains(res.Outcome.Next, "abandon") {
 			t.Errorf("round_merge = %+v, %v; want refused, as the merge would leave other text than approved", res.Outcome, err)
 		}
 		if got := f.merges(t); len(got) > 0 {

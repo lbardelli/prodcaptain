@@ -57,6 +57,14 @@ type milestoneOutput struct {
 	// QuotaWait is the run's wait for its account's usage limit to reset,
 	// while it waits (J3b.3, #218).
 	QuotaWait *quotaWait `json:"quota_wait,omitempty"`
+	// RC is the milestone's release-candidate branch, with its compare link,
+	// which the run delivered to (J3b.9, J3b.10); absent for a run recorded
+	// before it, which delivered to the base branch.
+	RC *milestone.RC `json:"rc,omitempty"`
+	// Promotion is the branch's promotion to the base branch, once a
+	// promote-milestone run opened its pull request: its state, and once
+	// merged, the issues it closed, left open or left out (J3b.11).
+	Promotion *milestone.Promotion `json:"promotion,omitempty"`
 }
 
 // roundOutput is a milestone run's round (J3b.8): whether it has one, and
@@ -159,7 +167,8 @@ func milestoneOf(info runs.Info) *milestoneOutput {
 	if err != nil {
 		return nil
 	}
-	o := &milestoneOutput{Milestone: led.Milestone, Issues: settled(info, led.Items), Waiting: []milestone.Waiting{}, Warnings: led.Warnings}
+	o := &milestoneOutput{Milestone: led.Milestone, Issues: settled(info, led.Items), Waiting: []milestone.Waiting{}, Warnings: led.Warnings,
+		RC: led.RC, Promotion: led.Promotion}
 	if o.Warnings == nil {
 		o.Warnings = []string{}
 	}
@@ -277,9 +286,15 @@ func milestoneDone(info runs.Info, m *milestoneOutput, main *mainAction) nextSte
 	if n := len(mergedEdits(m.Issues)); n > 0 {
 		line = append(line, plural(n, "contract edit was", "contract edits were")+" merged without a separate approval: each issue's line lists them.")
 	}
+	// The merged issues reach the base branch only when the operator
+	// promotes the release-candidate branch (J3b.10, J3b.11).
+	promote := m.RC != nil && (m.Promotion == nil || m.Promotion.State != milestone.PromotionMerged) && merged > 0
+	if promote {
+		line = append(line, fmt.Sprintf("The merged issues are on %s, and stay open until you promote it: %s.", m.RC.Branch, milestone.PromoteLabel(m.RC.Base)))
+	}
 	// An issue that waits may need you, such as one whose pull request from
 	// an earlier run is still open: only a run with none says nothing is left.
-	if ready == 0 && approval == 0 && setAside == 0 && len(m.Waiting) == 0 && undelivered == "" {
+	if ready == 0 && approval == 0 && setAside == 0 && len(m.Waiting) == 0 && undelivered == "" && !promote {
 		line = append(line, "Nothing is left for you to do.")
 	}
 	head := fmt.Sprintf("Done. %s delivered, %d merged", plural(delivered, "issue", "issues"), merged)
@@ -558,6 +573,20 @@ func (a *app) printMilestone(m *milestoneOutput) {
 	for _, w := range m.Warnings {
 		a.text("  warning: %s", w)
 	}
+	if rc := m.RC; rc != nil {
+		a.text("  release-candidate branch: %s, from %s; compare: %s", rc.Branch, rc.Base, rc.Compare)
+	}
+	if line := promotionLine(m); line != "" {
+		a.text("  promotion: %s", line)
+		if p := m.Promotion; p != nil && p.State == milestone.PromotionMerged {
+			for _, w := range p.Open {
+				a.text("    left open #%d: %s", w.Issue, w.Reason)
+			}
+			for _, w := range p.Out {
+				a.text("    left out #%d %s: %s", w.Issue, w.Title, w.Reason)
+			}
+		}
+	}
 	if r := m.Report; r != nil {
 		if r.Warning != "" {
 			a.text("  report: none, %s", r.Warning)
@@ -593,6 +622,41 @@ func (a *app) printMilestone(m *milestoneOutput) {
 	for _, w := range m.Waiting {
 		a.text("  waits #%d %s: %s", w.Issue, w.Title, w.Reason)
 	}
+}
+
+// promotionLine is what the overview says of the promotion of the run's
+// release-candidate branch to the base branch (J3b.11); "" for a run with
+// no such branch.
+func promotionLine(m *milestoneOutput) string {
+	rc, p := m.RC, m.Promotion
+	if rc == nil {
+		return ""
+	}
+	if p == nil || p.PR == nil {
+		return "not promoted to " + rc.Base + " yet: Promote RC to " + rc.Base + " opens its pull request"
+	}
+	switch p.State {
+	case milestone.PromotionMerged:
+		closed := make([]string, len(p.Closed))
+		for i, n := range p.Closed {
+			closed[i] = "#" + strconv.Itoa(n)
+		}
+		line := fmt.Sprintf("promoted to %s in pull request #%d %s", rc.Base, p.PR.Number, p.PR.URL)
+		if len(closed) > 0 {
+			line += "; closed " + strings.Join(closed, ", ")
+		}
+		return line
+	case milestone.PromotionClosed:
+		return fmt.Sprintf("pull request #%d %s was closed without being merged: reopen it, then resume run %s", p.PR.Number, p.PR.URL, p.Run)
+	}
+	if p.Moved != "" {
+		return fmt.Sprintf("pull request #%d %s was merged at other revisions than the ones shown: check %s, then resume run %s", p.PR.Number, p.PR.URL, rc.Base, p.Run)
+	}
+	line := fmt.Sprintf("pull request #%d %s waits for you to merge it on GitHub, then resume run %s", p.PR.Number, p.PR.URL, p.Run)
+	if p.Conflict != "" {
+		line += "; " + p.Conflict
+	}
+	return line
 }
 
 // printRound prints a milestone run's round (J3b.8): none, and why; or its
