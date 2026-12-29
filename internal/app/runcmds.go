@@ -19,6 +19,7 @@ import (
 	"prodcaptain/internal/doctor"
 	engine "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/publish"
@@ -632,6 +633,10 @@ type runView struct {
 	Continued *contract.Continued `json:"continued,omitempty"`
 	// Milestone is a milestone run's issues, warnings and report (J3b).
 	Milestone *milestoneOutput `json:"milestone,omitempty"`
+	// Checks are the checks of the run's last certification, on CheckTree,
+	// each with its result and its skipped tests (J3.5, #289).
+	CheckTree string            `json:"check_tree,omitempty"`
+	Checks    []checks.Recorded `json:"checks,omitempty"`
 }
 
 func (a *app) showRun(info runs.Info, dir string) (runView, error) {
@@ -700,6 +705,12 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 		a.text("  %s. %s", done.Headline, done.Line)
 	}
 	a.printOutput(view)
+	if view.CheckTree, view.Checks = checks.LastCertified(dir); len(view.Checks) > 0 {
+		a.text("  checks on the tree %s:", view.CheckTree)
+		for _, c := range view.Checks {
+			a.text("    %s", c.Line())
+		}
+	}
 	summary, err := review.Read(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return view, nil

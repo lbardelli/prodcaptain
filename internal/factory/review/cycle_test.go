@@ -998,7 +998,8 @@ func TestReviewReadiness(t *testing.T) {
 	comment := res.Captures["comment"]
 	for _, want := range []string{
 		"Pull request #12 is ready at `" + ledger.Pushed + "`",
-		"### Checks on the head tree `" + tree + "`\n- `go-test`: PASS\n- `lint` (optional): stale (it ran under the profile with sha256 " + strings.Repeat("0", 64) + ", and the profile is now ",
+		// A record with no skipped tests beside it has them unknown (#289).
+		"### Checks on the head tree `" + tree + "`\n- `go-test`: PASS; skipped tests unknown: its result has no record of them\n- `lint` (optional): stale (it ran under the profile with sha256 " + strings.Repeat("0", 64) + ", and the profile is now ",
 		"\n- `secret-scan`: PASS\n",
 		"- F-1 (high, `a.txt:1`): p1: accepted; resolved\n- F-2 (low, `b.txt:2`): p2: rejected\n",
 		"### User guide\n- handoff: updated: Runs: claims\n- remediation cycle 1: not recorded\n",

@@ -454,6 +454,11 @@ func (s *Service) run(ctx context.Context, g *grant, req serviceRequest, out *fr
 			return Frame{}, err
 		}
 		return s.record(folder, c.ID, c.Command, c.NotApplicableReason != nil, out, func(w io.Writer, outPath string) (ran, error) {
+			// The agent reads the tests' output as text, as the log shows it.
+			w, stream := skipsWriter(c, w)
+			if stream != nil {
+				defer func() { _ = stream.Flush() }()
+			}
 			if c.Runtime {
 				vm, err := tr.vm()
 				if err != nil {

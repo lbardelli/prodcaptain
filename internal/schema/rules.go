@@ -605,7 +605,7 @@ func bfProfile(c *checker, n node) {
 func profile1(c *checker, n node) {
 	c.profile(n, profileFormat{
 		keys:      []string{"version", "budgets", "models", "doc_triage_max_items", "runtime", "tasks", "devices"},
-		checkKeys: []string{"network", "runtime", "setup", "artifacts", "devices"},
+		checkKeys: []string{"network", "skips", "runtime", "setup", "artifacts", "devices"},
 		roles:     allRoles,
 	})
 	c.projectRuntime(n)
@@ -657,6 +657,10 @@ func profile1(c *checker, n node) {
 
 // RuntimeKinds are the runtimes a profile may give its project (ADR-024).
 var RuntimeKinds = []string{"lima"}
+
+// SkipsFormats are the output formats a check's "skips" may name, from which
+// its skipped tests are read (#289): go-test-json, for `go test -json`.
+var SkipsFormats = []string{"go-test-json"}
 
 // taskID is a task's or a check's ID: one word, as it names a record file and
 // is one word on a command line.
@@ -713,6 +717,7 @@ func (c *checker) projectRuntime(n node) {
 		c.distinct(v.items(), "id")
 	})
 	for _, check := range n.at("checks").items() {
+		opt(check, "skips", func(v node) { c.oneOf(v, SkipsFormats...) })
 		opt(check, "runtime", c.isBool)
 		if check.at("runtime").isTrue() && !hasRuntime {
 			c.fail(check.at("runtime"), "needs the profile's runtime: set one with prodcaptain profile runtime lima")

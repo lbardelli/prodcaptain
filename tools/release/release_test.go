@@ -94,6 +94,9 @@ func tool(dir string, env ...string) *Tool {
 	return &Tool{
 		Dir: dir, Env: append(gittest.Env(os.Environ()), env...), Out: io.Discard,
 		Key: filepath.Join(dir, "no-such-key"), Pacer: &ghx.Pacer{},
+		// No live test, but those a test gives: TestBuildRunsLiveTests runs
+		// them, and the release's own need real devices and CLIs.
+		Live: []LiveTest{},
 	}
 }
 
@@ -649,17 +652,27 @@ const vsixScript = "mkdir -p dist && echo vsix > dist/prodcaptain.vsix"
 // buildableWith is buildable, whose extension's package script is vsix.
 func buildableWith(t *testing.T, tag, vsix string, checks ...string) (string, *Tool) {
 	t.Helper()
+	return buildableFiles(t, tag, vsix, nil, checks...)
+}
+
+// buildableFiles is buildableWith, whose repository also holds files.
+func buildableFiles(t *testing.T, tag, vsix string, files map[string]string, checks ...string) (string, *Tool) {
+	t.Helper()
 	script, err := json.Marshal(vsix)
 	if err != nil {
 		t.Fatal(err)
 	}
 	key, allowed := keyPair(t, t.TempDir(), "release")
-	dir := repo(t, allowed, map[string]string{
+	all := map[string]string{
 		".gitignore":              "dist/\nvscode/dist/\n",
 		"go.mod":                  "module example.invalid/product\n\ngo 1.21\n",
 		"cmd/prodcaptain/main.go": "package main\n\nfunc main() {}\n",
 		"vscode/package.json":     `{"name": "product", "version": "0.0.0", "private": true, "scripts": {"package": ` + string(script) + `}}` + "\n",
-	})
+	}
+	for name, text := range files {
+		all[name] = text
+	}
+	dir := repo(t, allowed, all)
 	signTag(t, dir, key, tag)
 	gittest.Git(t, dir, "push", "-q", "origin", tag)
 	tl := tool(dir, "PRODCAPTAIN_HOME="+profileHome(t, dir, checks...), "GOWORK=off", "GOFLAGS=",
@@ -695,6 +708,116 @@ func TestBuildRefusesFailedCheck(t *testing.T) {
 	if err := tl.Build(context.Background(), "v1.0.1"); err != nil {
 		t.Fatalf("build after the fix: %v", err)
 	}
+}
+
+// fixAndTag commits the file fixed on main, pushes it and tags it as tag,
+// signed with the tool's release key: the next action of a refused build.
+func fixAndTag(t *testing.T, dir string, tl *Tool, tag string) {
+	t.Helper()
+	write(t, filepath.Join(dir, "fixed"), "fixed\n")
+	gittest.Git(t, dir, "add", "fixed")
+	gittest.Git(t, dir, "commit", "-q", "-m", "fix")
+	gittest.Git(t, dir, "push", "-q", "origin", "main")
+	signTag(t, dir, tl.Key, tag)
+}
+
+// goTestCheck is a go-test check whose output build reads with go-test-json.
+const goTestCheck = `{"id": "go-test", "command": "go test -json -count=1 ./...", "required": true, "timeout_s": 300, "skips": "go-test-json"}`
+
+// A test the check sandbox skips runs in build, outside it: when it fails,
+// build refuses (#289). Build lists each check's skipped tests, by name, and
+// says a check whose output it can't read has them unknown.
+func TestBuildRunsSandboxSkippedTestsAndListsSkips(t *testing.T) {
+	t.Parallel()
+	dir, tl := buildableFiles(t, releaseTag, vsixScript, map[string]string{
+		// Skipped in the check sandbox, where it can't run; run here.
+		"lib/lib_test.go": "package lib\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" +
+			"func TestOutsideSandbox(t *testing.T) {\n\tif os.Getenv(\"IN_SANDBOX\") != \"\" {\n\t\tt.Skip(\"the seatbelt can't nest\")\n\t}\n" +
+			"\tif _, err := os.Stat(\"../fixed\"); err != nil {\n\t\tt.Fatal(\"broken outside the sandbox\")\n\t}\n}\n\n" +
+			"func TestAlwaysSkipped(t *testing.T) { t.Skip(\"not here\") }\n",
+	}, goTestCheck, `{"id": "lint", "command": "true", "required": true, "timeout_s": 60}`)
+	var out strings.Builder
+	tl.Out = &out
+	r := refusal(t, tl.Build(context.Background(), releaseTag), "the required check go-test failed")
+	noDist(t, dir, releaseTag)
+	if !strings.Contains(out.String(), "--- FAIL: TestOutsideSandbox") || strings.Contains(out.String(), `"Action"`) {
+		t.Errorf("build's output doesn't show the tests' output as text:\n%s", out.String())
+	}
+
+	// The next action: fix it on main, then tag a new version.
+	if !strings.Contains(r.Next, "tag a new version") {
+		t.Fatalf("next is %q, want it to tag a new version", r.Next)
+	}
+	fixAndTag(t, dir, tl, "v1.0.1")
+	out.Reset()
+	if err := tl.Build(context.Background(), "v1.0.1"); err != nil {
+		t.Fatalf("build after the fix: %v\n%s", err, out.String())
+	}
+	for _, want := range []string{
+		"check go-test: 1 test skipped: TestAlwaysSkipped (example.invalid/product/lib)",
+		"check lint: skipped tests unknown: the check names no format of its output to read them from",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("build's output doesn't say %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// A live test that fails, is skipped or doesn't run refuses the build, and
+// one that passes lets it go on (#289).
+func TestBuildRefusesLiveTestThatDidNotPass(t *testing.T) {
+	t.Parallel()
+	const liveTest = "package live\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" +
+		"func TestToolLive(t *testing.T) {\n\tif os.Getenv(\"LIVE_TOOL\") == \"\" {\n\t\tt.Skip(\"set LIVE_TOOL to run it\")\n\t}\n" +
+		"\tif _, err := os.Stat(\"../fixed\"); err != nil {\n\t\tt.Fatal(\"the real tool failed\")\n\t}\n}\n"
+	for _, c := range []struct {
+		name string
+		live LiveTest
+		want string
+	}{
+		{"failed", LiveTest{Name: "TestToolLive", Package: "./live", Env: []string{"LIVE_TOOL=1"}}, "the live test TestToolLive failed"},
+		{"skipped", LiveTest{Name: "TestToolLive", Package: "./live"}, "the live test TestToolLive was skipped"},
+		{"didn't run", LiveTest{Name: "TestNoSuchLive", Package: "./live", Env: []string{"LIVE_TOOL=1"}}, "the live test TestNoSuchLive didn't run"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			c.live.Fix = "fix the tool, then tag a new version"
+			dir, tl := buildableFiles(t, releaseTag, vsixScript, map[string]string{"live/live_test.go": liveTest},
+				`{"id": "unit", "command": "true", "required": true, "timeout_s": 60}`)
+			tl.Live = []LiveTest{c.live}
+			r := refusal(t, tl.Build(context.Background(), releaseTag), c.want)
+			noDist(t, dir, releaseTag)
+			if r.Next != c.live.Fix {
+				t.Errorf("next is %q, want the live test's fix %q", r.Next, c.live.Fix)
+			}
+		})
+	}
+	// The next action: a live test that runs and passes.
+	dir, tl := buildableFiles(t, releaseTag, vsixScript, map[string]string{"live/live_test.go": liveTest},
+		`{"id": "unit", "command": "true", "required": true, "timeout_s": 60}`)
+	tl.Live = []LiveTest{{Name: "TestToolLive", Package: "./live", Env: []string{"LIVE_TOOL=1"}, Fix: "fix it"}}
+	refusal(t, tl.Build(context.Background(), releaseTag), "the live test TestToolLive failed")
+	fixAndTag(t, dir, tl, "v1.0.1")
+	if err := tl.Build(context.Background(), "v1.0.1"); err != nil {
+		t.Fatalf("build with a passing live test: %v", err)
+	}
+}
+
+// The release's own live tests need the test devices: build refuses without
+// them before any check runs, and names the flags that give them (#289).
+func TestBuildRefusesWithoutLiveTestDevices(t *testing.T) {
+	t.Parallel()
+	dir, tl := buildable(t, releaseTag, `{"id": "unit", "command": "touch ran-check", "required": true, "timeout_s": 60}`)
+	tl.Live = nil
+	r := refusal(t, tl.Build(context.Background(), releaseTag), "TestDevicesLive")
+	if !strings.Contains(r.Next, "-ios=") || !strings.Contains(r.Next, "-avd=") {
+		t.Errorf("next is %q, want it to name -ios and -avd", r.Next)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran-check")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a check ran before the refusal (stat: %v)", err)
+	}
+	tl.IOS, tl.AVD = "iPhone-16", "Pixel"
+	refusal(t, tl.Build(context.Background(), releaseTag), "-ios=iPhone-16 names no runtime")
 }
 
 // A step that Ctrl-C interrupted stops build, an optional check too,

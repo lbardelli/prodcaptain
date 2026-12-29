@@ -277,6 +277,7 @@ func TestRulesWithoutFixture(t *testing.T) {
 		{"earlier quota retries in format 1", "profile-1", `"merge_method": "squash"`, `"quota_retries": 3`, "$.milestone_runner.quota_retries"},
 		{"check with a blank reason in format 1", "profile-1", `"not_applicable_reason": null`, `"not_applicable_reason": " \t"`, "$.checks[1].not_applicable_reason"},
 		{"network as a string", "profile-1", `"network": true`, `"network": "yes"`, "$.checks[0].network"},
+		{"skips in an unknown format", "profile-1", `"network": true`, `"network": true, "skips": "junit-xml"`, "$.checks[0].skips"},
 		{"no doc triage items", "profile-1", `"doc_triage_max_items": 20`, `"doc_triage_max_items": 0`, "$.doc_triage_max_items"},
 		{"misspelled GitHub key", "profile-1", `"docs_label"`, `"doc_label"`, "$.github.doc_label"},
 		{"unknown Project key", "profile-1", `"status"`, `"state"`, "$.github.project.state"},

@@ -26,6 +26,10 @@ type Check struct {
 	// Network lets the check reach the network from the check sandbox
 	// (ADR-014). Every other check runs with none.
 	Network bool `json:"network"`
+	// Skips names the format of the check's output, from which its skipped
+	// tests are read (#289): gotest.Format, for `go test -json`. With none,
+	// its skipped tests are unknown, never none.
+	Skips string `json:"skips,omitempty"`
 	// Runtime runs the check in the project's VM, which the profile's
 	// runtime gives it (ADR-024), instead of under the seatbelt.
 	Runtime bool `json:"runtime,omitempty"`
@@ -105,6 +109,10 @@ func ValidateCheck(c Check) error {
 	case len(c.Devices) > 0 && c.Runtime:
 		return refuse("the check "+c.ID+" has both --devices and --runtime", "leave out --runtime: a mobile check builds its app under the seatbelt on the Mac, and its services run as tasks")
 	}
+	if c.Skips != "" && !slices.Contains(schema.SkipsFormats, c.Skips) {
+		return refuse(fmt.Sprintf("the check %s names the output format %q", c.ID, c.Skips),
+			"give --skips="+strings.Join(schema.SkipsFormats, " or ")+" for a command that runs go test -json, or leave it out: its skipped tests then show as unknown")
+	}
 	seenDevice := map[string]bool{}
 	for _, d := range c.Devices {
 		if !slices.Contains(Platforms, d) {
@@ -133,7 +141,7 @@ func ValidateCheck(c Check) error {
 // and artifacts, and run.
 func sameCheck(have, c Check) bool {
 	return have.ID == c.ID && have.Command == c.Command && have.TimeoutS == c.TimeoutS &&
-		have.Required == c.Required && have.Network == c.Network && have.NotApplicableReason == nil &&
+		have.Required == c.Required && have.Network == c.Network && have.Skips == c.Skips && have.NotApplicableReason == nil &&
 		have.Runtime == c.Runtime && slices.Equal(have.Setup, c.Setup) && slices.Equal(have.Artifacts, c.Artifacts) &&
 		slices.Equal(have.Devices, c.Devices)
 }
@@ -198,6 +206,9 @@ func AddChecks(home string, p *Profile, add []Check) ([]Check, error) {
 		list, _ := doc["checks"].([]any)
 		for _, c := range added {
 			entry := map[string]any{"id": c.ID, "command": c.Command, "required": c.Required, "timeout_s": c.TimeoutS, "network": c.Network}
+			if c.Skips != "" {
+				entry["skips"] = c.Skips
+			}
 			if c.Runtime {
 				entry["runtime"] = true
 			}

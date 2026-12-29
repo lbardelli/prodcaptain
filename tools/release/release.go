@@ -26,10 +26,12 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"prodcaptain/internal/agentcli"
 	engexec "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/gotest"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/update"
 )
@@ -121,6 +123,93 @@ type Tool struct {
 	Key string
 	// Pacer paces the GitHub write; nil is ghx.Writes.
 	Pacer *ghx.Pacer
+	// IOS and AVD are the test devices TestDevicesLive runs on (#289):
+	// "<device type>,<runtime>" of an iOS simulator, and an Android AVD's
+	// name.
+	IOS, AVD string
+	// Live are the live tests build runs after the checks; nil is the
+	// release's own, releaseLive's.
+	Live []LiveTest
+}
+
+// LiveTest is one Go test that runs a real tool which the other tests
+// replace with a stub (#289). Build runs it on its own, and refuses unless it
+// passed: a failure, a skip, or a test that didn't run.
+type LiveTest struct {
+	Name    string   // the test function
+	Package string   // its package, as go test names it: ./internal/devices
+	Tags    string   // its build tags, if any
+	Env     []string // the variables it runs with
+	// Fix is the next action when it doesn't pass.
+	Fix string
+}
+
+// releaseLive are ProdCaptain's live tests: the device tools on the
+// simulator and the AVD the operator names, the Codex sandbox probe with a
+// prodcaptain built from the tree, whose path is probe, and the agent CLIs'
+// permission tests on the pinned Claude Code and Codex.
+func (t *Tool) releaseLive(probe string) ([]LiveTest, error) {
+	if t.IOS == "" || t.AVD == "" {
+		return nil, refuse("name the test devices with -ios=<device type>,<runtime> and -avd=<name>, as `prodcaptain profile devices` would, then run build again",
+			"build runs the device tools' live test, TestDevicesLive, on an iOS simulator and an Android AVD, and none is named")
+	}
+	if _, _, ok := strings.Cut(t.IOS, ","); !ok {
+		return nil, refuse("give -ios=<device type>,<runtime>, such as -ios=com.apple.CoreSimulator.SimDeviceType.iPhone-16,com.apple.CoreSimulator.SimRuntime.iOS-18-2",
+			"-ios=%s names no runtime", t.IOS)
+	}
+	codex, err := exec.LookPath(agentcli.Executable("codex", t.getenv))
+	if err != nil {
+		return nil, refuse("install Codex "+agentcli.PinnedCodexVersion+", or name it with PRODCAPTAIN_CODEX, then run build again",
+			"build runs the Codex sandbox probe's live test, and there is no codex: %v", err)
+	}
+	cli := "sign in to the pinned Claude Code " + agentcli.PinnedClaudeVersion + " and Codex " + agentcli.PinnedCodexVersion + ", fix what the test reports on main, then tag a new version"
+	return []LiveTest{
+		{Name: "TestDevicesLive", Package: "./internal/devices",
+			Env: []string{"PRODCAPTAIN_LIVE_IOS=" + t.IOS, "PRODCAPTAIN_LIVE_AVD=" + t.AVD},
+			Fix: "check that the simulator and the AVD start, as `prodcaptain doctor` reports the device tools, fix what the test reports on main, then tag a new version"},
+		{Name: "TestProbeCodexLive", Package: "./internal/factory/checks",
+			Env: []string{"PRODCAPTAIN_LIVE_CODEX=" + codex, "PRODCAPTAIN_LIVE_PROBE=" + probe}, Fix: cli},
+		{Name: "TestCodexPermissionProfileLive", Package: "./internal/agentcli", Tags: "live", Fix: cli},
+		{Name: "TestClaudeCredentialReadLive", Package: "./internal/agentcli", Tags: "live", Fix: cli},
+	}, nil
+}
+
+// runLive runs each live test, and refuses at the first that didn't pass.
+func (t *Tool) runLive(ctx context.Context, live []LiveTest) error {
+	for _, l := range live {
+		args := []string{"test", "-json", "-count=1"}
+		if l.Tags != "" {
+			args = append(args, "-tags", l.Tags)
+		}
+		args = append(args, "-run", "^"+l.Name+"$", l.Package)
+		t.say("live test %s: go %s", l.Name, strings.Join(args, " "))
+		stream := &gotest.Stream{Text: t.Out}
+		err := t.runTo(ctx, 30*time.Minute, l.Env, stream, "go", args...)
+		err = errors.Join(err, stream.Flush())
+		switch got := stream.Result(l.Name); {
+		case errors.Is(err, errNotEnded):
+			return refuse(leftRunning, "the live test %s left processes running: %v", l.Name, err)
+		case errors.Is(err, errInterrupted):
+			return refuse("run build again", "the live test %s was interrupted", l.Name)
+		case got == "pass" && err == nil:
+			t.say("live test %s: PASS", l.Name)
+		case got == "skip":
+			return refuse(l.Fix, "the live test %s was skipped, so it proved nothing: a live test must run", l.Name)
+		case got == "":
+			return refuse(l.Fix, "the live test %s didn't run: %v", l.Name, orNone(err))
+		default:
+			return refuse(l.Fix, "the live test %s failed: %v", l.Name, orNone(err))
+		}
+	}
+	return nil
+}
+
+// orNone is err, or that the command reported no error.
+func orNone(err error) any {
+	if err == nil {
+		return "the command reported no error"
+	}
+	return err
 }
 
 func (t *Tool) getenv(key string) string {
@@ -176,10 +265,34 @@ func (t *Tool) Build(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	// The live tests are known before the checks run, so a missing device or
+	// CLI refuses at once (#289).
+	live, probe := t.Live, ""
+	if live == nil {
+		dir, err := os.MkdirTemp("", "prodcaptain-release-probe")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		probe = filepath.Join(dir, binaryName)
+		if live, err = t.releaseLive(probe); err != nil {
+			return err
+		}
+	}
 	if err := t.runChecks(ctx, checks, commit); err != nil {
 		return err
 	}
-	// A check that changed the tree would be built into the release.
+	if probe != "" {
+		t.say("building the prodcaptain the Codex probe's live test runs")
+		if err := t.run(ctx, 15*time.Minute, nil, "go", "build", "-o", probe, "./cmd/prodcaptain"); err != nil {
+			return failed(err, "fix the build on main, then tag a new version", "the prodcaptain for the live tests didn't build: %v", err)
+		}
+	}
+	if err := t.runLive(ctx, live); err != nil {
+		return err
+	}
+	// A check or a live test that changed the tree would be built into the
+	// release.
 	if err := t.atTagAndClean(ctx, tag.Name, commit); err != nil {
 		var r *Refusal
 		if errors.As(err, &r) {
@@ -470,7 +583,19 @@ func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit str
 			timeout = profile.DefaultTimeoutS * time.Second
 		}
 		t.say("check %s: %s", c.ID, c.Command)
-		err := t.run(ctx, timeout, nil, "/bin/sh", "-c", c.Command)
+		// Outside the sandbox, the tests it skips run too; those that still
+		// skip are listed, or unknown (#289).
+		out := io.Writer(t.Out)
+		var stream *gotest.Stream
+		if c.Skips == gotest.Format {
+			stream = &gotest.Stream{Text: t.Out}
+			out = stream
+		}
+		err := t.runTo(ctx, timeout, nil, out, "/bin/sh", "-c", c.Command)
+		if stream != nil {
+			err = errors.Join(err, stream.Flush())
+		}
+		t.say("check %s: %s", c.ID, gotest.Of(c.Skips, stream))
 		switch {
 		case err == nil:
 			t.say("check %s: PASS", c.ID)
@@ -537,6 +662,11 @@ const killGrace = 10 * time.Second
 // returns errInterrupted then too, and starts no command once ctx has ended.
 // A group that stops itself, lead included, is ended too.
 func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, name string, args ...string) error {
+	return t.runTo(ctx, timeout, env, t.Out, name, args...)
+}
+
+// runTo is run, with the command's output to out.
+func (t *Tool) runTo(ctx context.Context, timeout time.Duration, env []string, out io.Writer, name string, args ...string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("finding the release tool to lead %s: %w", name, err)
@@ -565,7 +695,7 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 	if base == nil {
 		base = os.Environ()
 	}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, t.Out, t.Out
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, out, out
 	// lead asks for the terminal on reports, and is given it on granted.
 	granted, grantedW, err := os.Pipe()
 	if err != nil {

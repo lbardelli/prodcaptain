@@ -302,6 +302,65 @@ func TestCheckChangingTheWorktreeCertifiesNothing(t *testing.T) {
 	}
 }
 
+// A check whose profile entry names go-test-json has its skipped tests
+// counted and named in its result, the line the readiness comment shows and
+// the run's last certification, with its log as text; a check that names no
+// format, or whose output can't be read that way, has them unknown, never
+// none (#289).
+func TestSkippedTestsKnownOrUnknown(t *testing.T) {
+	t.Parallel()
+	const events = `printf '%s\n' '{"Action":"output","Package":"p/a","Test":"TestSeatbelt","Output":"--- SKIP: TestSeatbelt\n"}' ` +
+		`'{"Action":"skip","Package":"p/a","Test":"TestSeatbelt"}' '{"Action":"pass","Package":"p/a","Test":"TestRan"}'`
+	f := setup(t,
+		check("go-test", events, true, `, "skips": "go-test-json"`),
+		check("plain", events, true, ""),
+		check("text", "echo ok", true, `, "skips": "go-test-json"`))
+	f.r.Exe = stub(t, passthrough)
+	res, err := f.r.Run(context.Background(), f.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := res.Output.(RunOutput)
+	want := map[string]string{
+		"go-test": "1 test skipped: TestSeatbelt (p/a)",
+		"plain":   "skipped tests unknown: the check names no format of its output to read them from",
+		"text":    "skipped tests unknown: its output holds no `go test -json` event to read them from",
+	}
+	for _, o := range out.Checks {
+		switch {
+		case o.ID == secretscan.CheckID && o.Skipped != nil:
+			t.Errorf("the secret scan has skipped tests %+v; it runs no test", o.Skipped)
+		case o.ID != secretscan.CheckID && (o.Skipped == nil || o.Skipped.String() != want[o.ID]):
+			t.Errorf("checks.run's %s says %v, want %q", o.ID, o.Skipped, want[o.ID])
+		}
+	}
+	log, err := os.ReadFile(filepath.Join(f.in.RunDir, CertDir, out.TreeSHA, "go-test.out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(log) != "--- SKIP: TestSeatbelt\n" {
+		t.Errorf("go-test's log is %q, want the tests' output as text", log)
+	}
+	found, problems, err := f.r.Certify(f.in.RunDir, out.TreeSHA)
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("Certify: %v, %v", problems, err)
+	}
+	for _, x := range found {
+		if x.ID != secretscan.CheckID && !strings.Contains(x.Line(), "; "+want[x.ID]+";") {
+			t.Errorf("the readiness line of %s is %q, want it to say %q", x.ID, x.Line(), want[x.ID])
+		}
+	}
+	tree, recorded := LastCertified(f.in.RunDir)
+	if tree != out.TreeSHA || len(recorded) != 4 || recorded[0].ID != secretscan.CheckID {
+		t.Fatalf("LastCertified = %s, %+v; want the 4 checks on %s, the secret scan first", tree, recorded, out.TreeSHA)
+	}
+	for _, r := range recorded[1:] {
+		if r.Line() != r.ID+": PASS; "+want[r.ID] {
+			t.Errorf("status shows %q, want %q", r.Line(), r.ID+": PASS; "+want[r.ID])
+		}
+	}
+}
+
 // The secret scan always runs, with no entry in the profile: a planted secret,
 // even in a file git doesn't track yet, fails it and then checks.require, and
 // its record and output name the place, never the value.

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/gotest"
 	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
 )
@@ -162,19 +163,67 @@ func (r Runner) certifyOne(ctx context.Context, tr taskRunner, c profile.Check, 
 		}
 	}
 	if err == nil && ok {
+		// Only the check's own output is read for its skipped tests, never
+		// its setup tasks'.
+		cw, stream := skipsWriter(c, w)
 		if c.Runtime {
 			var s *lima.Session
 			if s, err = tr.vm(); err == nil {
-				got, err = runInVM(ctx, s, c.Command, c.TimeoutS, w, outPath)
+				got, err = runInVM(ctx, s, c.Command, c.TimeoutS, cw, outPath)
 			}
 		} else {
-			got, err = r.runTo(ctx, spec, c, w, outPath)
+			got, err = r.runTo(ctx, spec, c, cw, outPath)
 		}
+		if stream != nil && err == nil {
+			err = stream.Flush()
+		}
+		skips := gotest.Of(c.Skips, stream)
+		got.skips = &skips
 	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	return got, err
+}
+
+// skipsWriter is where check c writes its output: w, through a reader of
+// its format that shows the tests' output as text when it names one (#289).
+func skipsWriter(c profile.Check, w io.Writer) (io.Writer, *gotest.Stream) {
+	if c.Skips != gotest.Format {
+		return w, nil
+	}
+	s := &gotest.Stream{Text: w}
+	return s, s
+}
+
+// skippedFile is the record of check id's skipped tests on a tree, beside
+// its result.
+func skippedFile(dir, id string) string { return filepath.Join(dir, id+".skipped.json") }
+
+// writeSkipped records skips as check id's skipped tests in dir.
+func writeSkipped(dir, id string, skips gotest.Skips) error {
+	data, err := json.MarshalIndent(skips, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeJSON(skippedFile(dir, id), append(data, '\n'))
+}
+
+// readSkipped reads check id's skipped tests in dir: unknown when they
+// have no readable record.
+func readSkipped(dir, id string) gotest.Skips {
+	data, err := os.ReadFile(skippedFile(dir, id)) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return gotest.Unknown(gotest.NotRecord)
+	}
+	var s gotest.Skips
+	if json.Unmarshal(data, &s) != nil || (!s.Known && s.Reason == "") {
+		return gotest.Unknown(gotest.NotRecord)
+	}
+	if s.Tests == nil {
+		s.Tests = []string{}
+	}
+	return s
 }
 
 // Artifact is one file a check left as evidence: its path in the run

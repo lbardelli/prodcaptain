@@ -1014,6 +1014,7 @@ prodcaptain/
 │   ├── journeys/           journeys draft model, IDs, rendering, graph model
 │   ├── doctor/             one check registry (doctor, preflight.run, run start), leak check, sandbox self-test
 │   ├── ghx/ gitx/          gh and git wrappers: write pacing, rate-limit handling, test stubs
+│   ├── gotest/             reads go test -json as it streams: the tests' output as text, each test's end, a check's skipped tests (#289)
 │   ├── extension/          extension install: writes the root package's embedded VSIX and runs code --install-extension
 │   └── update/             prodcaptain update
 ├── skills/<name>/          OldFactory's skills + ProdCaptain's own (embedded; see imports.md)

@@ -474,12 +474,41 @@ export interface RunView {
     handoff?: { summary: string; db_changes?: string[]; operator_actions?: string[] };
     answer?: { path: string; document: unknown };
   };
+  /** The checks of the run's last certification, on check_tree, with their skipped tests (issue 289). */
+  check_tree?: string;
+  checks?: RecordedCheck[];
   /** What the run published on GitHub, from its run folder (issue 190). */
   publication?: Publication;
   /** The contract documents the run approved at its contracts gate (issue 190). */
   approved?: { path: string; role: string; changed: boolean }[];
   /** Whether the Output tab has something to show; a completed run without any doesn't offer Open output (issue 190). */
   has_output?: boolean;
+}
+
+/** A check's skipped tests: known, with their names, or unknown, with why; unknown is never none (issue 289). */
+export interface SkippedTests {
+  known: boolean;
+  tests: string[];
+  reason?: string;
+}
+
+/** One check of a run's last certification (J3.5). */
+export interface RecordedCheck {
+  id: string;
+  status: string;
+  skipped?: SkippedTests;
+  log?: string;
+}
+
+/** A check's skipped tests in words, as the CLI and the readiness comment say them. */
+export function skippedText(s: SkippedTests): string {
+  if (!s.known) {
+    return `skipped tests unknown: ${s.reason ?? ''}`;
+  }
+  if (s.tests.length === 0) {
+    return 'no test skipped';
+  }
+  return `${s.tests.length === 1 ? '1 test' : `${s.tests.length} tests`} skipped: ${s.tests.join(', ')}`;
 }
 
 /** What a run published: its issues, the Project, and what it created on GitHub (issue 190). */

@@ -16,6 +16,7 @@ import (
 
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/secretscan"
+	"prodcaptain/internal/gotest"
 	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -48,6 +49,9 @@ type Outcome struct {
 	Status   string `json:"status"`
 	Output   string `json:"output,omitempty"`
 	Next     string `json:"next,omitempty"`
+	// Skipped are its skipped tests, known or unknown, when it ran (#289);
+	// absent for the secret scan and a check that doesn't apply.
+	Skipped *gotest.Skips `json:"skipped,omitempty"`
 }
 
 // RunOutput is checks.run's output.
@@ -206,6 +210,16 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 			}
 			res.Status, res.Exit, res.DurationMS, res.OutputTailPath = got.status, got.exit, got.duration, &outPath
 			line.Output, line.Next = outPath, got.next
+			// Its skipped tests (#289): unknown when its setup failed, as
+			// the check didn't run.
+			skips := gotest.Unknown("the check didn't run, as its setup failed")
+			if got.skips != nil {
+				skips = *got.skips
+			}
+			if err := writeSkipped(dir, c.ID, skips); err != nil {
+				return steps.Result{}, err
+			}
+			line.Skipped = &skips
 			_, after, err := candidate(ctx, in.ProjectRoot)
 			if err != nil {
 				return steps.Result{}, err
@@ -323,6 +337,11 @@ type Finding struct {
 	// tree names them (J3.9). Neither is part of checks.require's output.
 	Log       string     `json:"-"`
 	Artifacts []Artifact `json:"-"`
+	// Skipped are the check's skipped tests, known or unknown, when its
+	// record on the tree shows it ran; nil for the secret scan, a check that
+	// doesn't apply, and one with no record on the tree (#289). It is not
+	// part of checks.require's output.
+	Skipped *gotest.Skips `json:"-"`
 }
 
 // Passed reports whether the check passed, or is NOT_APPLICABLE, on the tree.
@@ -343,6 +362,9 @@ func (f Finding) Line() string {
 		text += ": " + f.State
 	default:
 		text += ": " + f.State + " (" + f.Detail + ")"
+	}
+	if f.Skipped != nil {
+		text += "; " + f.Skipped.String()
 	}
 	if f.Log != "" {
 		text += "; log `" + f.Log + "`"
@@ -513,6 +535,72 @@ func certify(runDir, tree string, ids []string, profileSHA string) ([]Finding, [
 	return found, problems
 }
 
+// Recorded is one check of a run's last certification, as `prodcaptain
+// status` and the Run screen show it: its status, its skipped tests and its
+// log (J3.5).
+type Recorded struct {
+	ID      string        `json:"id"`
+	Status  string        `json:"status"`
+	Skipped *gotest.Skips `json:"skipped,omitempty"`
+	Log     string        `json:"log,omitempty"`
+}
+
+// Line is the check on one line: its ID and status, then its skipped tests.
+func (r Recorded) Line() string {
+	text := r.ID + ": " + r.Status
+	if r.Skipped != nil {
+		text += "; " + r.Skipped.String()
+	}
+	return text
+}
+
+// LastCertified is the tree a run last recorded checks on, and each check's
+// record there, the secret scan first, then in ID order: none when the run
+// has certified no tree.
+func LastCertified(runDir string) (string, []Recorded) {
+	entries, err := os.ReadDir(filepath.Join(runDir, CertDir))
+	if err != nil {
+		return "", nil
+	}
+	tree, newest := "", time.Time{}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !e.IsDir() {
+			continue
+		}
+		if tree == "" || info.ModTime().After(newest) {
+			tree, newest = e.Name(), info.ModTime()
+		}
+	}
+	if tree == "" {
+		return "", nil
+	}
+	files, _ := filepath.Glob(filepath.Join(runDir, CertDir, tree, "*.json"))
+	out := []Recorded{}
+	for _, path := range files {
+		name := filepath.Base(path)
+		if strings.HasSuffix(name, ".artifacts.json") || strings.HasSuffix(name, ".skipped.json") {
+			continue
+		}
+		res, err := readResult(runDir, path)
+		if err != nil || res.ID != strings.TrimSuffix(name, ".json") {
+			continue
+		}
+		f := find(runDir, tree, res.ID, res.ProfileSHA256)
+		out = append(out, Recorded{ID: res.ID, Status: res.Status, Skipped: f.Skipped, Log: f.Log})
+	}
+	slices.SortStableFunc(out, func(a, b Recorded) int {
+		switch {
+		case a.ID == secretscan.CheckID:
+			return -1
+		case b.ID == secretscan.CheckID:
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return tree, out
+}
+
 // find is the state of check id on tree, under the profile whose sha256 is
 // profileSHA. A record made under another profile is stale: the check's
 // definition, its command or whether it applies, may have changed since.
@@ -548,6 +636,10 @@ func find(runDir, tree, id, profileSHA string) Finding {
 			}
 		}
 		f.Artifacts = readArtifacts(filepath.Join(runDir, CertDir, tree), id)
+		if id != secretscan.CheckID && res.Status != StatusNotApplicable {
+			skips := readSkipped(filepath.Join(runDir, CertDir, tree), id)
+			f.Skipped = &skips
+		}
 	}
 	return f
 }
