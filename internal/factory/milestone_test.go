@@ -511,6 +511,84 @@ func TestDeliverMilestoneFillsRound(t *testing.T) {
 	}
 }
 
+// J3b.2 and J5.10 end to end (#319), with auto-merge on: #7 is delivered and
+// merged. #9's child leaves a.txt changed and left.txt untracked, with the
+// worktree's index locked, and stops blocked: the run sets #9 aside, and,
+// unable to clean the worktree, fails with Recover the worktree as its next
+// action. Once the lock is gone, `prodcaptain recover` saves the changes in
+// #9's child's folder, as milestone.LeftBy names it, never in the milestone
+// run's, cleans the checkout and resumes the milestone run, with its ID,
+// which completes with #7 still merged in its ledger.
+func TestDeliverMilestoneRecoversTheWorktree(t *testing.T) {
+	t.Parallel()
+	d := newRoundDelivery(t)
+	d.gh.On(t, "api --include rate_limit", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `{"resources": {}}`})
+	lock := filepath.Join(d.worktree, ".git", "index.lock")
+	d.phase(t, "implement", `if grep -q 'To be filled in by #7' `+roundADR+`; then
+`+fillsTheADR+handoffDone("Made a.txt say it.", "[]")+`else
+echo changed >> a.txt
+echo left > left.txt
+: > `+quote(lock)+`
+printf '%s' '{"status":"blocked","reason":"no way on","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[]}' > "$handoff"
+fi
+`)
+	r, park := d.toGate(t, "auto_merge=true")
+	d.prodcaptain(t, "approve", r.ID, "--sha256", park.ManifestSHA256, "--wait")
+	r = d.result(t, "status", r.ID)
+	want(t, r, runs.Failed, "", "the worktree can't be cleaned", "`"+runs.RecoverCommand(r.ID)+"`")
+	led, err := milestone.ReadLedger(r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(led.Items) != 2 || led.Items[0].State != milestone.StateMerged || led.Items[1].Issue != 9 || led.Items[1].State != milestone.StateSetAside || led.Items[1].Left {
+		t.Fatalf("ledger items = %+v; want #7 merged and #9 set aside, the worktree not left", led.Items)
+	}
+	child := d.result(t, "status", led.Items[1].Child)
+	if got := milestone.LeftBy(r.Dir); got != child.ID {
+		t.Fatalf("LeftBy = %q; want %s, #9's child", got, child.ID)
+	}
+
+	// The cause gone, Recover the worktree.
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	out := d.prodcaptain(t, "recover", r.ID, "--wait", "--json")
+	var doc struct {
+		Result struct {
+			runs.Info
+			Saved []runs.Saved `json:"saved"`
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("recover: %v\n%s", err, out)
+	}
+	rec := doc.Result
+	if rec.ID != r.ID {
+		t.Fatalf("recover resumed run %q; want %s, with its ID", rec.ID, r.ID)
+	}
+	if len(rec.Saved) != 1 || rec.Saved[0].Run != child.ID || rec.Saved[0].Dir != filepath.Join(child.Dir, runs.RecoveredDir, "1") ||
+		!slices.Contains(rec.Saved[0].Unstaged, "a.txt") || !slices.Contains(rec.Saved[0].Untracked, "left.txt") {
+		t.Fatalf("saved %+v; want a.txt and left.txt saved once, in %s's folder", rec.Saved, child.ID)
+	}
+	if _, err := os.Stat(filepath.Join(r.Dir, runs.RecoveredDir)); !os.IsNotExist(err) {
+		t.Errorf("the milestone run's folder holds a save (%v); want the child's only", err)
+	}
+
+	r = d.result(t, "status", r.ID)
+	want(t, r, runs.Completed, "", "", "")
+	if led, err = milestone.ReadLedger(r.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if len(led.Items) != 2 || led.Items[0].Issue != 7 || led.Items[0].State != milestone.StateMerged || led.Items[1].State != milestone.StateSetAside || !led.Items[1].Left {
+		t.Errorf("ledger items = %+v; want #7 still merged, and #9 set aside, the worktree left", led.Items)
+	}
+	for _, l := range strings.Split(d.git(t, "status", "--porcelain", "--untracked-files=all"), "\n") {
+		if strings.HasSuffix(l, " a.txt") || strings.HasSuffix(l, " left.txt") {
+			t.Errorf("the checkout still holds %q; want it clean of the saved changes", l)
+		}
+	}
+}
+
 // J3b.8 across a stop: the run is stopped after the round's gate approved
 // it, while its pull request is being opened, and resumed by a new driver.
 // The resume never asks the round's question again, neither the designer nor

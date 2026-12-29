@@ -264,6 +264,94 @@ func TestRecoverTakesTheClaimOfARunNoLongerLive(t *testing.T) {
 	}
 }
 
+// A recovery that took over an interrupted run's claim is stopped and run
+// again: stopped after releasing that claim, before taking it; after taking
+// it, before its save; and after its save, before the clean. Each time, the
+// recovery run again saves the changes once, in that run's folder, never in
+// the blocked run's, cleans the checkout, and forgets the claim it took over;
+// that run's resume is still refused.
+func TestRecoverStoppedAfterTakingOverAClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		released, saved bool
+	}{
+		{"before taking the claim", true, false},
+		{"before the save", false, false},
+		{"before the clean", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := recoverFixture(t)
+			writeIn(t, f.worktree, "left.txt", "the interrupted run's\n")
+			gitDir, err := claim.GitDir(f.worktree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leftDir := f.create(t, gateFlow("z"), nil)
+			left := withStatus(t, leftDir, func(l *model.Lifecycle) { l.Status = model.StatusRunning })
+			if err := claim.Take(gitDir, left.ID); err != nil {
+				t.Fatal(err)
+			}
+			info := blockedRun(t, f, map[string]any{"recover": true})
+
+			// The first recovery takes the claim over, and stops.
+			owner, took, err := takeClaim(info)
+			if err != nil || filepath.Base(owner) != left.ID || took != left.ID {
+				t.Fatalf("takeClaim = %q, %q, %v; want the interrupted run %s's folder and claim", owner, took, err, left.ID)
+			}
+			if tc.released {
+				if _, err := claim.Release(gitDir, info.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.saved {
+				s, err := readCheckout(ctx, repo(f.worktree))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := save(ctx, repo(f.worktree), info, owner, s, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			rec, err := recoverLocked(ctx, info, Blocker{Recover: true}, RecoverOptions{})
+			if err != nil {
+				t.Fatalf("recovery run again: %v", err)
+			}
+			if rec.TookClaim != left.ID || len(rec.Saved) != 1 || rec.Saved[0].Run != left.ID || rec.Saved[0].Earlier != tc.saved ||
+				!slices.Equal(rec.Saved[0].Untracked, []string{"left.txt"}) {
+				t.Fatalf("recovery run again: took %q, saved %+v; want left.txt saved once, in run %s's folder (found again: %v)", rec.TookClaim, rec.Saved, left.ID, tc.saved)
+			}
+			if got := saveNumbers(t, leftDir); !slices.Equal(got, []string{"1"}) || saveNumbers(t, info.Dir) != nil {
+				t.Errorf("saves of the interrupted run %v, of the blocked run %v; want one, in the interrupted run's folder", got, saveNumbers(t, info.Dir))
+			}
+			if status := gittest.Git(t, f.worktree, "status", "--porcelain", "--untracked-files=all"); status != "" {
+				t.Errorf("status after the recovery %q; want clean", status)
+			}
+			if h, err := claim.Holder(gitDir); err != nil || h.RunID != info.ID {
+				t.Errorf("claim %+v, %v; want the recovered run's", h, err)
+			}
+
+			// The checkout clean, a later recovery's changes are the blocked
+			// run's own.
+			writeIn(t, f.worktree, "later.txt", "the recovered run's\n")
+			if rec, err := recoverLocked(ctx, info, Blocker{Recover: true}, RecoverOptions{}); err != nil || rec.TookClaim != "" || len(rec.Saved) != 1 || rec.Saved[0].Run != info.ID {
+				t.Fatalf("a later recovery = took %q, saved %+v, %v; want later.txt saved in run %s's folder", rec.TookClaim, rec.Saved, err, info.ID)
+			}
+
+			left, err = Status(leftDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ResumeAt(left, Changes{}, LaunchOptions{}); !errors.Is(err, ErrRecovered) {
+				t.Fatalf("resume of the run whose changes were saved away = %v; want ErrRecovered", err)
+			}
+		})
+	}
+}
+
 // A live checkout on the run's branch is named and never moved. A stale
 // registration of one whose folder is gone is removed only once the
 // operator confirms it, and no other registration is.

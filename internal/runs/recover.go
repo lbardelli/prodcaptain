@@ -252,14 +252,61 @@ func recoverLocked(ctx context.Context, info Info, block Blocker, o RecoverOptio
 	}
 	saved, err := saveAndClean(ctx, git, info, owner)
 	rec.Saved = saved
+	if err == nil {
+		// The checkout is clean: the claim taken over no longer says whose
+		// changes it holds.
+		err = forgetTook(info.Dir)
+	}
 	return rec, err
+}
+
+// tookFile, in recovered/ of the run recovered, records the run whose claim
+// its recovery took over, and the folder its changes are saved in, until the
+// checkout is clean: a recovery stopped and run again, which then holds the
+// claim itself, still saves them in that folder.
+const tookFile = "owner.json"
+
+type tookRecord struct {
+	Run   string `json:"run"`
+	Owner string `json:"owner"`
+}
+
+func tookPath(dir string) string { return filepath.Join(dir, RecoveredDir, tookFile) }
+
+// tookOver is the folder of the run whose changes the worktree holds, and
+// that run, as the recovery of the run in dir recorded taking over its claim:
+// dir and "" when it took none.
+func tookOver(dir string) (owner, took string, err error) {
+	data, err := os.ReadFile(tookPath(dir)) // #nosec G304 -- a run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return dir, "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	var r tookRecord
+	if err := json.Unmarshal(data, &r); err != nil || r.Run == "" || r.Owner == "" {
+		return "", "", fmt.Errorf("%s doesn't name the run whose claim was taken over: %v", tookPath(dir), err)
+	}
+	return r.Owner, r.Run, nil
+}
+
+// forgetTook removes the record of a claim the recovery of the run in dir
+// took over.
+func forgetTook(dir string) error {
+	if err := os.Remove(tookPath(dir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // takeClaim takes the worktree claim for the run info, and returns the folder
 // of the run whose changes the worktree holds, by the claim: one that held it
 // and is no longer live, whose claim it takes over, else info's own. It
 // refuses while a live run holds it, or one that waits for the operator or
-// that the operator stopped, naming it.
+// that the operator stopped, naming it. A claim an earlier recovery of info
+// took over, which stopped before the checkout was clean, keeps the run it
+// took it from as the owner (tookOver).
 func takeClaim(info Info) (owner, took string, err error) {
 	gitDir, err := claim.GitDir(info.Worktree)
 	if err != nil {
@@ -269,11 +316,21 @@ func takeClaim(info Info) (owner, took string, err error) {
 	held, err := claim.Holder(gitDir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return info.Dir, "", claim.Take(gitDir, info.ID)
+		// Free, as when an earlier recovery stopped between releasing the
+		// claim it took over and taking it.
+		if owner, took, err = tookOver(info.Dir); err != nil {
+			return "", "", err
+		}
+		return owner, took, claim.Take(gitDir, info.ID)
 	case err != nil:
 		return "", "", err
 	case held.Works(info.ID):
-		return info.Dir, "", nil
+		return tookOver(info.Dir)
+	}
+	// Another run holds the claim: no claim an earlier recovery took over
+	// describes the worktree now.
+	if err := forgetTook(info.Dir); err != nil {
+		return "", "", err
 	}
 	holder := held.RunID
 	owner = info.Dir
@@ -298,11 +355,25 @@ func takeClaim(info Info) (owner, took string, err error) {
 		}
 	}
 	// A run that is no longer live: its claim is taken over once every
-	// process it recorded has ended.
-	if _, err := claim.ReleaseEnded(gitDir, holder); errors.Is(err, claim.ErrAlive) {
-		return "", "", &RecoverRefusal{Reason: fmt.Sprintf("run %s holds the worktree claim of %s, and %v", holder, info.Worktree, err),
-			Next: fmt.Sprintf("wait for those processes to end, or end them, then %s", again)}
-	} else if err != nil {
+	// process it recorded has ended. Whose changes the worktree holds is
+	// recorded first, so a recovery stopped from here on keeps saving them in
+	// that run's folder.
+	if err := os.MkdirAll(filepath.Join(info.Dir, RecoveredDir), 0o700); err != nil {
+		return "", "", err
+	}
+	if err := stateio.WriteJSONDurable(tookPath(info.Dir), tookRecord{Run: holder, Owner: owner}); err != nil {
+		return "", "", err
+	}
+	if _, err := claim.ReleaseEnded(gitDir, holder); err != nil {
+		// Still the holder's: the record would name it as the owner of a
+		// claim this recovery never took.
+		if ferr := forgetTook(info.Dir); ferr != nil {
+			return "", "", errors.Join(err, ferr)
+		}
+		if errors.Is(err, claim.ErrAlive) {
+			return "", "", &RecoverRefusal{Reason: fmt.Sprintf("run %s holds the worktree claim of %s, and %v", holder, info.Worktree, err),
+				Next: fmt.Sprintf("wait for those processes to end, or end them, then %s", again)}
+		}
 		return "", "", err
 	}
 	if err := claim.Take(gitDir, info.ID); err != nil {
