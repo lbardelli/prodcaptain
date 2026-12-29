@@ -368,6 +368,10 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		return nextStep{Headline: "This step waits for you", Line: f.position() + "Continue to work on " + f.step() + " with the agent: its questions show here.",
 			Tone: toneAttention, Main: main(runs.ActionResume, "Continue here", "Continue")}
 	case string(model.ParkBlocked):
+		// Secret-scan findings wait for the operator's review (J3.11).
+		if p, ok := checks.SecretsPark(info.Dir, parkData(info.Park)); ok {
+			return secretsStep(p, main)
+		}
 		// Documents to approve lead, and Add a check shows beside the
 		// review while no check is required (J1.4).
 		var also *mainAction

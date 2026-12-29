@@ -15,6 +15,7 @@ import (
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
+	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/profile"
@@ -344,10 +345,11 @@ func TestCheckRepairExhausted(t *testing.T) {
 	}
 }
 
-// Secret scan hits that were all on the base branch already end the run on the
-// first pass, with a next action for the base branch and no repair. A hit of
-// the run's own gets a repair, as any failed check does (#316).
-func TestRepairStopsAtSecretsOfTheBase(t *testing.T) {
+// No repair is spent on a hit of the secret scan, whether the base branch
+// held it or the run added it: checks.run parks on it for the operator's
+// review (#322), and a hit recorded on the tree anyway ends the run, as no
+// agent may clear one.
+func TestRepairSpendsNoRepairOnSecrets(t *testing.T) {
 	r := newCycleRun(t, 2)
 	_, home := r.readyEnv(t)
 	planted := "hunter2" + "hunter2"
@@ -371,20 +373,21 @@ func TestRepairStopsAtSecretsOfTheBase(t *testing.T) {
 		return tree
 	}
 
-	res := r.failed(t, RepairName, map[string]string{"attempt": "0", "tree": failScan()}, SecretInBase)
-	if res.Captures["done"] != "false" || res.Captures["prompt"] != "" || res.Captures["failed_ids"] != "secret-scan" ||
-		!strings.Contains(res.Outcome.Next, "secret-scan allow <path>:<line>") || strings.Contains(res.Outcome.Reason+res.Outcome.Next, planted) {
-		t.Errorf("the base's hit: %+v, captures %v; want no repair, and how to accept or remove it", res.Outcome, res.Captures)
+	noRepair := func(name string) {
+		t.Helper()
+		res := r.failed(t, RepairName, map[string]string{"attempt": "0", "tree": failScan()}, secretscan.Findings)
+		if res.Captures["done"] != "false" || res.Captures["prompt"] != "" || res.Captures["failed_ids"] != "secret-scan" ||
+			!strings.Contains(res.Outcome.Next, "secret-scan allow <path>:<line>") || strings.Contains(res.Outcome.Reason+res.Outcome.Next, planted) {
+			t.Errorf("%s: %+v, captures %v; want no repair, and how to accept or remove it", name, res.Outcome, res.Captures)
+		}
+		if s := r.summaryAt(t, SummaryFile); s.Outcome != "failed" || !slices.Equal(s.UnresolvedIDs, []string{"secret-scan"}) {
+			t.Errorf("%s: summary = outcome %s, unresolved %v; want failed, with secret-scan", name, s.Outcome, s.UnresolvedIDs)
+		}
 	}
-	if s := r.summaryAt(t, SummaryFile); s.Outcome != "failed" || !slices.Equal(s.UnresolvedIDs, []string{"secret-scan"}) {
-		t.Errorf("summary = outcome %s, unresolved %v; want failed, with secret-scan", s.Outcome, s.UnresolvedIDs)
-	}
+	noRepair("the base's hit")
 
 	writeFile(t, filepath.Join(r.worktree, "new.yaml"), hit)
 	gittest.Git(t, r.worktree, "add", "new.yaml")
 	gittest.Git(t, r.worktree, "commit", "-q", "-m", "the run's own")
-	res = r.ok(t, RepairName, map[string]string{"attempt": "0", "tree": failScan()})
-	if !strings.Contains(res.Captures["prompt"], "Check repair 1 of 2") {
-		t.Errorf("the run's own hit: captures %v; want a repair", res.Captures)
-	}
+	noRepair("the run's own hit")
 }

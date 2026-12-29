@@ -12,6 +12,7 @@ import (
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/deliver"
+	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/runs"
@@ -278,18 +279,30 @@ func anyStrings(v any) []string {
 
 // P10: the secret scan runs on the docs before their commit, and a finding
 // stops it. An answer that puts a key in the journeys document passes the
-// gate, which only shows it, but no commit, push or pull request follows,
-// and the run fails naming the scan.
+// gate, which only shows it, but no commit, push or pull request follows:
+// the run parks at the review of the scan's findings (J3.11, #322), which
+// the operator decides by place, and nothing it prints holds the key.
 func TestJourneyDocsPRRunsSecretScan(t *testing.T) {
 	t.Parallel()
 	d := newJourneys(t, "")
 	r := d.result(t, "run", "journey-builder", "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
 	question(t, r)
-	r = d.answer(t, r, "answer", "Operator: key AKIA"+strings.Repeat("Q", 16))
+	key := "AKIA" + strings.Repeat("Q", 16)
+	r = d.answer(t, r, "answer", "Operator: key "+key)
 	r = d.finish(t, r)
 	r = d.approve(t, r)
-	want(t, r, runs.Failed, "docs/commit", "secret-scan", "")
+	want(t, r, string(model.ParkBlocked), "docs/checks", secretscan.Findings, "prodcaptain secret-scan review "+r.ID)
+	park, ok := secretscan.ParkOf(r.Park.Data)
+	if !ok || len(park.Findings) == 0 {
+		t.Fatalf("park data %v; want the scan's findings", r.Park.Data)
+	}
+	first := park.Findings[0].Place()
+	out := d.prodcaptain(t, "secret-scan", "review", r.ID, first, "threat")
+	status := d.prodcaptain(t, "status", r.ID)
+	if strings.Contains(out+status, key) || !strings.Contains(status, first+": Positive threat") {
+		t.Errorf("review %s, then status:\n%s\n%s\nwant it a positive threat, and no key", first, out, status)
+	}
 
 	tree := strings.TrimSpace(d.git(t, "write-tree")) // the index is HEAD: nothing was committed
 	if head := strings.TrimSpace(d.git(t, "rev-parse", "HEAD")); head != strings.TrimSpace(d.git(t, "rev-parse", "origin/main")) {

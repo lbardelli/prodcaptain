@@ -875,6 +875,35 @@ describe('extension against a real prodcaptain', function () {
     }
   });
 
+  it("opens a secret-scan finding at its line in the run's worktree, says when only the scanned tree holds it, and opens nothing else (issue 322)", async () => {
+    const a = await api();
+    await a.ready();
+    const read = (a as unknown as { read: (r: Request) => Promise<Envelope> }).read;
+    const cwd = process.cwd();
+    const finding = (place: string, open: string, file?: string) => ({ place, line: Number(place.split(':')[1]), open, file, open_note: `only the scanned tree t1 holds ${place}` });
+    try {
+      (a as unknown as { read: unknown }).read = () =>
+        Promise.resolve({
+          v: 1,
+          result: {
+            worktree: cwd,
+            secret_review: {
+              findings: [finding('package.json:3', 'file', `${cwd}/package.json`), finding('README.md:1', 'tree'), finding('x.json:1', 'file', resolve(cwd, '..', 'x.json'))],
+            },
+          },
+        });
+      assert.equal(await a.openFinding('r1', 'package.json:3'), 'file');
+      const editor = await until(() => (vscode.window.activeTextEditor?.document.uri.fsPath === vscode.Uri.file(`${cwd}/package.json`).fsPath ? vscode.window.activeTextEditor : undefined));
+      assert.equal(editor.selection.active.line, 2, 'the cursor on the finding\'s line');
+      assert.equal(await a.openFinding('r1', 'README.md:1'), 'tree');
+      await assert.rejects(a.openFinding('r1', 'other.json:1'), /lists no finding other.json:1/);
+      await assert.rejects(a.openFinding('r1', 'x.json:1'), /not inside the run's worktree/);
+    } finally {
+      (a as unknown as { read: unknown }).read = read;
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    }
+  });
+
   it('shows the Start a run another window left for this project once, and nothing left for another project or long ago (issue 182)', async () => {
     const a = await api();
     await a.ready();

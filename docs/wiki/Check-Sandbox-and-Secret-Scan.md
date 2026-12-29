@@ -64,7 +64,16 @@ git commit -m "Accept a false positive of the secret scan"
 - The entry holds only while the line is unchanged.
 - **A run uses the list from the base branch**, so merge the entry there first. An agent can't accept its own finding.
 - A tracked `.env` file can't be accepted.
-- `secret_in_base` means that everything found was already on the base branch. Fix it or accept it there, then start a new run.
+
+## Review a run's findings
+
+In a run, a finding stops the run before any other check or check repair, with the reason `secret_scan_findings`. The Run screen shows **Review secret-scan findings** in red: each finding's path and line, never its value.
+
+- **Positive threat**: remove the secret, and replace it at its provider if it was ever committed.
+- **False positive**: prints the entry to merge and stays pending until the base branch holds it. Merge the entry there through a pull request of its own, never the run's: the review writes nothing in the run's worktree.
+- **Open file**: opens the line in the editor, or says that only the scanned tree holds it.
+
+The command line does the same with `prodcaptain secret-scan review <run> <path>:<line> threat|false-positive`. Then **Rescan and resume** (`prodcaptain resume <run>`) scans the worktree again, with the base branch's list as it is then. A finding still found keeps its decision; a changed line is reviewed again.
 
 ## Next
 

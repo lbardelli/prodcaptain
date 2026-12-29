@@ -223,6 +223,17 @@ input, select, textarea {
 .gate-explanation dt { font: var(--pc-label); color: var(--pc-text-quiet); }
 .gate-explanation dd { margin: 0; }
 .gate-explanation .explained-source { display: block; }
+/* The review of a run's secret-scan findings, in red (J3.11, issue 322). */
+.secret-review { margin: var(--pc-space-3) var(--pc-space-6) 0; border: 2px solid var(--pc-danger); border-radius: var(--pc-radius-card); background: var(--pc-danger-soft); padding: var(--pc-space-4); }
+.secret-review h3 { margin: 0 0 var(--pc-space-2); color: var(--pc-danger); }
+.secret-findings { border: 1px solid var(--pc-danger); border-radius: var(--pc-radius-card); margin: var(--pc-space-3) 0; padding: 0; list-style: none; }
+.secret-findings > li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pc-space-3); padding: var(--pc-space-3) var(--pc-space-4); }
+.secret-findings > li + li { border-top: 1px solid var(--pc-danger); }
+.secret-findings .finding-actions { display: flex; flex-wrap: wrap; gap: var(--pc-space-2); margin-left: auto; }
+.secret-findings .finding-note { flex-basis: 100%; margin: 0; }
+.secret-findings button[aria-pressed="true"] { font-weight: 600; }
+.finding-undecided, .finding-remediate { color: var(--pc-danger); }
+.finding-pending { color: var(--pc-text-quiet); }
 
 /* Questions. */
 .form-options label { display: block; margin-bottom: var(--pc-space-1); }

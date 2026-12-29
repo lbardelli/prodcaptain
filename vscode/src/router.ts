@@ -83,6 +83,11 @@ export type WebviewMessage =
    */
   | { type: 'open-contract'; path: string }
   /**
+   * A finding of the run's secret-scan review, to open at its line: the shim
+   * reads the run again and opens only a file its review names (J3.11).
+   */
+  | { type: 'open-finding'; runId: string; place: string }
+  /**
    * The project that holds this project's contracts, to open in a window of
    * its own (#182): the shim reads `contracts` again and opens only the
    * project it names as their source.
@@ -245,6 +250,13 @@ export function parseMessage(raw: unknown): WebviewMessage {
         throw new Refusal('open-contract names a contract document by its path');
       }
       return { type: 'open-contract', path: raw.path };
+    }
+    case 'open-finding': {
+      const runId = runIdOf(raw.runId);
+      if (typeof raw.place !== 'string' || raw.place === '' || raw.place.length > 4096) {
+        throw new Refusal("open-finding names a finding of the run's secret-scan review by its place");
+      }
+      return { type: 'open-finding', runId, place: raw.place };
     }
     case 'open-project': {
       if (typeof raw.worktree !== 'string' || !raw.worktree.startsWith('/') || raw.worktree.length > 4096) {

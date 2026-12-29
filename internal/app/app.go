@@ -153,6 +153,7 @@ const usage = `usage:
   prodcaptain plan check <path> [--json]   (run by an agent: checks the plan's production criteria as the design run does, before the operator accepts it; changes nothing)
   prodcaptain secret-scan [--json]   (exits 0 clean, 1 with secrets found, 2 when the scan fails, 3 with staged changes)
   prodcaptain secret-scan allow <path>:<line> [--json]   (accepts one line the scan finds as a false positive, in .secret-scan-allow, which counts once you commit it; an agent step can't run it)
+  prodcaptain secret-scan review <run> <path>:<line> threat|false-positive [--json]   (decides one finding a run stopped on: a positive threat needs remediation, a false positive is pending until the base branch holds its entry; then resume the run, which scans again; an agent step can't run it)
   prodcaptain guard greenfield <profile-path> [--json]   (from the worktree root: exits 0 only when the greenfield selection record holds)
   prodcaptain onboarding verify-approval <approval-record> <profile> <base-sha> [--json]   (exits 0 verified, 1 not verified, 2 on a usage error)
   prodcaptain onboarding check-citations <base-sha> <head-sha> [--json]   (exits 0 with no reference into the onboarding run folder, 1 with some, 2 when it can't check)
