@@ -82,7 +82,7 @@
       "changes": []
     },
     "snapshot": {
-      "workflows/README.md": "5504165f126059177fa66f2ad0fd657e968b51e6c4c5779556ea48cf0df4476f",
+      "workflows/README.md": "d800798768181061e827d3eb7e2cdcfab91c831814d3feb3b4ca8b6cdf26ea7e",
       "workflows/approve-contracts-v1.0.yaml": "85887d3441b149a94a74d7d9718d708dc84d47101980bf4bb86bf76bcda8f7f4",
       "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
       "workflows/audit-tests-v1.0.yaml": "1c8f682517127afcd00199f96b106962a0f6965676d81d55ebe2ea0996a18deb",

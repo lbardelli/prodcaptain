@@ -183,7 +183,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 `
 
 // evidence is a done handoff's delivery evidence.
-const evidence = `"guide_disposition":{"status":"not_needed","detail":"none"},"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[]`
+const evidence = `"guide_disposition":{"status":"not_needed","detail":"none"},"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[],"review":null`
 
 // handoffJSON is a handoff with the given status and summary.
 func handoffJSON(status, summary string) string {

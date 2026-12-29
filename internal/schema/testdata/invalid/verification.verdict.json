@@ -5,7 +5,8 @@
     {
       "finding_id": "F-bbbbbbb-1",
       "verdict": "partial",
-      "evidence": "status is propagated"
+      "evidence": "status is propagated",
+      "criterion": null
     }
   ],
   "rejected_acted_on": [],

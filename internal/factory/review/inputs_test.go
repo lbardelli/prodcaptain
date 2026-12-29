@@ -191,7 +191,9 @@ func TestReviewRemediationAndVerifierInputs(t *testing.T) {
 	_, home := r.readyEnv(t)
 	r.ok(t, SelectName, nil)
 	r.ok(t, PromptName, cycleN("1"))
-	r.failed(t, RemediationName, cycleN("1"), "delivered no commit")
+	// A round with no commit is recorded too (#326), once its head is the
+	// one pushed to the PR.
+	r.failed(t, RemediationName, cycleN("1"), "is not the head pushed")
 
 	fixed := r.commit(t, "a.txt", "c.txt")
 	r.failed(t, RemediationName, cycleN("1"), "is not the head pushed")
@@ -312,7 +314,7 @@ func TestCheckRepairExhausted(t *testing.T) {
 	// J3.6: a blocked handoff from the last session parks the run, before a
 	// repair could replace it and when the budget is spent alike.
 	blocked := filepath.Join(r.worktree, handoff.Rel("run-1"))
-	writeFile(t, blocked, `{"status":"blocked","reason":"needs a technology outside the set","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[]}`)
+	writeFile(t, blocked, `{"status":"blocked","reason":"needs a technology outside the set","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[],"review":null}`)
 	for _, attempt := range []string{"0", "2"} {
 		res := r.run(t, RepairName, map[string]string{"attempt": attempt, "tree": tree})
 		if res.Outcome.Status != steps.StatusBlocked || res.Outcome.Reason != "the agent is blocked: needs a technology outside the set" ||

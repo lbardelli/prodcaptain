@@ -18,7 +18,7 @@ import (
 func reportingHandoff(problems, criteria string) string {
 	return `{"status":"done","reason":null,"summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],` +
 		`"guide_disposition":{"status":"not_needed","detail":"none"},"production_evidence":[],"release_checks_due":[],` +
-		`"unfixed_problems":` + problems + `,"criteria_not_confirmed":` + criteria + `}`
+		`"unfixed_problems":` + problems + `,"criteria_not_confirmed":` + criteria + `,"review":null}`
 }
 
 // answerWith writes the reviewer's answer: one finding, and the outcomes of

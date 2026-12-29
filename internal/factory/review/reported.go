@@ -276,14 +276,38 @@ func whatWasNotDone(s Reports, c criteria.Record) string {
 // handoff lists as not confirmed, in the issue's record under the ProdCaptain
 // home (criteria.Save), as deliver.pr did: a run whose deliver.pr ran before
 // the record existed gets it here. It keeps each outcome already recorded for
-// the same criterion of the same pull request.
-func (r *reviewRun) recordCriteria(issue, pr int) (criteria.Record, error) {
-	h, err := handoff.Read(r.in.RunDir)
-	if errors.Is(err, fs.ErrNotExist) || issue <= 0 {
+// the same criterion of the same pull request. The fix rounds' criteria not
+// confirmed join them, and so does each accepted finding the cycle c left as
+// one, with its finding's ID (#326).
+func (r *reviewRun) recordCriteria(issue, pr int, c *Cycle) (criteria.Record, error) {
+	if issue <= 0 {
 		return criteria.Record{}, nil
 	}
-	if err != nil {
+	h, err := handoff.Read(r.in.RunDir)
+	implemented := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return criteria.Record{}, err
+	}
+	var items []criteria.Item
+	for _, text := range h.CriteriaNotConfirmed {
+		items = append(items, criteria.Item{Criterion: text})
+	}
+	for n := 1; n <= schema.Budgets["remediation"].Ceiling; n++ {
+		round, ok, err := handoff.ReadRound(r.in.RunDir, n)
+		if err != nil {
+			return criteria.Record{}, err
+		}
+		if ok {
+			for _, text := range round.CriteriaNotConfirmed {
+				items = append(items, criteria.Item{Criterion: text})
+			}
+		}
+	}
+	for _, u := range c.Unconfirmed {
+		items = append(items, criteria.Item{Criterion: u.Criterion, Finding: u.FindingID})
+	}
+	if !implemented && len(items) == 0 {
+		return criteria.Record{}, nil
 	}
 	run, err := runs.ReadRun(r.in.RunDir)
 	if err != nil {
@@ -301,5 +325,5 @@ func (r *reviewRun) recordCriteria(issue, pr int) (criteria.Record, error) {
 	if err != nil {
 		return criteria.Record{}, err
 	}
-	return criteria.Save(home, run.Project, repo, issue, pr, r.in.RunID(), h.CriteriaNotConfirmed)
+	return criteria.SaveItems(home, run.Project, repo, issue, pr, r.in.RunID(), items)
 }

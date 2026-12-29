@@ -70,6 +70,90 @@ type Handoff struct {
 	// handoff of a run whose snapshot predates them has none: nil.
 	UnfixedProblems      []string `json:"unfixed_problems"`
 	CriteriaNotConfirmed []string `json:"criteria_not_confirmed"`
+	// A fix round's answer to the review cycle (#326), nil elsewhere and in a
+	// handoff whose snapshot predates it.
+	Review *Review `json:"review,omitempty"`
+}
+
+// Review is what a fix round says besides its file changes: the Summary of
+// ProdCaptain's block of the pull request's description as it must read
+// (nil leaves it), the proof it produced for a finding, the evidence no step
+// of the run can produce for an acceptance criterion, and what only the
+// operator can do. ProdCaptain writes the description; the agent never does.
+type Review struct {
+	Description     *string           `json:"description"`
+	Proof           []Proof           `json:"proof"`
+	MissingEvidence []MissingEvidence `json:"missing_evidence"`
+	OperatorNeeded  []OperatorNeed    `json:"operator_needed"`
+}
+
+// Proof is evidence a fix round produced for a finding, such as a command and
+// its result.
+type Proof struct {
+	FindingID string `json:"finding_id"`
+	Evidence  string `json:"evidence"`
+}
+
+// MissingEvidence is all that is left of a finding: evidence for an
+// acceptance criterion of the issue that no step of the run can produce, and
+// why.
+type MissingEvidence struct {
+	FindingID string `json:"finding_id"`
+	Criterion string `json:"criterion"`
+	Missing   string `json:"missing"`
+	Why       string `json:"why"`
+}
+
+// OperatorNeed is a finding no step can fix, and what the operator has to do.
+type OperatorNeed struct {
+	FindingID string `json:"finding_id"`
+	Action    string `json:"action"`
+}
+
+// Answers tells whether the round said anything besides its file changes: a
+// description, a proof or evidence no step can produce.
+func (r *Review) Answers() bool {
+	return r != nil && (r.Description != nil || len(r.Proof) > 0 || len(r.MissingEvidence) > 0)
+}
+
+// Marshal is h as a handoff document of the schema in schemas, a run's
+// snapshot: with review null when that schema has the field and h none,
+// without it when the schema predates it (#326).
+func Marshal(schemas fs.FS, h Handoff) ([]byte, error) {
+	data, err := json.MarshalIndent(h, "", "  ")
+	if err != nil || h.Review != nil {
+		return data, err
+	}
+	declared, err := schema.Declares(schemas, "handoff", "review")
+	if err != nil || !declared {
+		return data, err
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	doc["review"] = nil
+	return json.MarshalIndent(doc, "", "  ")
+}
+
+// RoundRecord is where handoff.validate records fix round n's handoff in the
+// run folder: never the implementation's handoff.json.
+func RoundRecord(n int) string { return filepath.Join(fmt.Sprintf("remediate-%d", n), File) }
+
+// ReadRound reads fix round n's validated handoff; ok is false when the run
+// recorded none.
+func ReadRound(runDir string, n int) (h Handoff, ok bool, err error) {
+	data, err := os.ReadFile(filepath.Join(runDir, RoundRecord(n))) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return h, false, nil
+	}
+	if err != nil {
+		return h, false, err
+	}
+	if err := json.Unmarshal(data, &h); err != nil {
+		return h, false, fmt.Errorf("%s: %w", filepath.Join(runDir, RoundRecord(n)), err)
+	}
+	return h, true, nil
 }
 
 // GuideDisposition says whether the change updated the user guide (status

@@ -27,7 +27,8 @@
         "required": [
           "finding_id",
           "verdict",
-          "evidence"
+          "evidence",
+          "criterion"
         ],
         "properties": {
           "finding_id": {
@@ -37,11 +38,18 @@
             "type": "string",
             "enum": [
               "resolved",
-              "unresolved"
+              "unresolved",
+              "not_confirmable"
             ]
           },
           "evidence": {
             "type": "string"
+          },
+          "criterion": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
