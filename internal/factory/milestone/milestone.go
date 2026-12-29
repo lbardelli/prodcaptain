@@ -110,7 +110,51 @@ type Ledger struct {
 	InARow int `json:"set_aside_in_a_row"`
 	// Warnings are what the run warns of, such as a Mac on battery, each once.
 	Warnings []string `json:"warnings,omitempty"`
+	// RC is the milestone's release-candidate branch, which the run delivers
+	// to, once milestone.round chose it (J3b.9, ADR-028). A run recorded
+	// before it has none, and delivers to the base branch.
+	RC *RC `json:"rc,omitempty"`
+	// Promotion is the promotion of RC to the base branch, once a
+	// promote-milestone run opened its pull request (J3b.11).
+	Promotion *Promotion `json:"promotion,omitempty"`
 }
+
+// RC is a milestone's release-candidate branch (J3b.9): its name on origin,
+// the base branch it starts from and is promoted to, and the link that
+// compares the two. Described is true once the milestone's description on
+// GitHub records it, so a later run of the milestone reuses it.
+type RC struct {
+	Branch    string `json:"branch"`
+	Base      string `json:"base"`
+	Compare   string `json:"compare"`
+	Described bool   `json:"described,omitempty"`
+}
+
+// Promotion is the promotion of a milestone's release-candidate branch to
+// the base branch (J3b.11): the promote-milestone run that made it, its pull
+// request, its state (open, merged or closed), the heads of the two
+// branches its description was written for, what keeps it from merging, and
+// once merged, its merge commit, the issues it closed, and the issues it
+// left open or out, each with why.
+type Promotion struct {
+	Run      string    `json:"run"`
+	PR       *PR       `json:"pr,omitempty"`
+	State    string    `json:"state"`
+	Head     string    `json:"head,omitempty"`
+	BaseHead string    `json:"base_head,omitempty"`
+	Conflict string    `json:"conflict,omitempty"`
+	Commit   string    `json:"commit,omitempty"`
+	Closed   []int     `json:"closed,omitempty"`
+	Open     []Waiting `json:"left_open,omitempty"`
+	Out      []Waiting `json:"left_out,omitempty"`
+}
+
+// The states of a promotion.
+const (
+	PromotionOpen   = "open"
+	PromotionMerged = "merged"
+	PromotionClosed = "closed"
+)
 
 // Milestone is the milestone the run delivers.
 type Milestone struct {
@@ -356,6 +400,8 @@ func (r Runner) builtins() map[string]steps.Func {
 		RoundListsName: r.step((*milestoneRun).roundLists),
 		RoundSaveName:  r.step((*milestoneRun).roundSave),
 		RoundMergeName: r.step((*milestoneRun).roundMerge),
+		PromoteName:    r.step((*milestoneRun).promote),
+		PromotedName:   r.step((*milestoneRun).promotedIssues),
 	}
 }
 
@@ -390,6 +436,10 @@ type milestoneRun struct {
 	git      gitx.Repo
 	ledger   Ledger
 	budgets  map[string]int
+	// ledgerDir is the folder of the milestone run whose ledger the step
+	// reads and writes, when it isn't the step's own run: a promotion's
+	// (J3b.11).
+	ledgerDir string
 }
 
 // refusal stops the step for a person: it fails with its next action.
@@ -503,6 +553,16 @@ func (r Runner) open(in steps.Input) (*milestoneRun, error) {
 	return m, nil
 }
 
+// target is the branch the run delivers to: the milestone's
+// release-candidate branch once milestone.round chose it (J3b.9), else the
+// base branch, as for a run recorded before it.
+func (m *milestoneRun) target() string {
+	if m.ledger.RC != nil && m.ledger.RC.Branch != "" {
+		return m.ledger.RC.Branch
+	}
+	return m.settings.GitHub.BaseBranch
+}
+
 // budget is the run's pinned budget name, within its ceiling.
 func (m *milestoneRun) budget(name string) (int, error) {
 	limits := schema.Budgets[name]
@@ -523,7 +583,11 @@ func (m *milestoneRun) budget(name string) (int, error) {
 
 // save writes the ledger, durably.
 func (m *milestoneRun) save() error {
-	return stateio.WriteJSONDurable(filepath.Join(m.in.RunDir, LedgerFile), m.ledger)
+	dir := m.in.RunDir
+	if m.ledgerDir != "" {
+		dir = m.ledgerDir
+	}
+	return stateio.WriteJSONDurable(filepath.Join(dir, LedgerFile), m.ledger)
 }
 
 // number is the input name as a positive number; a leading # is dropped.

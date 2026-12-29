@@ -151,6 +151,9 @@ func (f *fixture) milestone(t *testing.T, issues string) {
 	t.Helper()
 	f.gh.On(t, "api --include repos/o/r/milestones/6", ok(`{"number": 6, "title": "Stage 6", "html_url": "https://github.com/o/r/milestone/6", "state": "open"}`))
 	f.gh.On(t, "api --include --paginate repos/o/r/issues?milestone=6&state=open&per_page=100", ok(issues))
+	// No pull request of an earlier run is merged into the milestone's
+	// release-candidate branch (J3b.9).
+	f.gh.On(t, "api --include --paginate repos/o/r/pulls?state=closed", ok(`[]`))
 }
 
 // ghCalls are the stub's runs, each as its space-joined arguments.

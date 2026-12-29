@@ -1,0 +1,492 @@
+package milestone
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"prodcaptain/internal/factory/criteria"
+	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/runs"
+	"prodcaptain/internal/steps"
+)
+
+// Promotion (J3b.11, ADR-028): promote-milestone promotes a milestone run's
+// release-candidate branch to the base branch. milestone.promote opens one
+// pull request from the branch to the base branch, or reuses the open one,
+// with the run's overview and the exact changes it promotes, and parks the
+// run as blocked until the operator merges it on GitHub, where the base
+// branch's required checks and rules apply; milestone.promoted then closes
+// each issue whose change it promoted, unless it has criteria not
+// confirmed, and records the outcome in the milestone run's ledger. Neither
+// takes a worktree claim or edits a file: git only fetches and compares.
+const (
+	PromoteName     = "milestone.promote"
+	PromotedName    = "milestone.promoted"
+	PromoteWorkflow = "promote-milestone"
+)
+
+// PromoteCommand is the command that promotes the release-candidate branch
+// of the milestone run run.
+func PromoteCommand(run string) string {
+	return "prodcaptain run " + PromoteWorkflow + " run=" + run
+}
+
+// PromoteLabel is the label of the action that promotes a release-candidate
+// branch to base.
+func PromoteLabel(base string) string { return "Promote RC to " + base }
+
+// Promotable says why the milestone run info's release-candidate branch
+// can't be promoted now; "" when it can: the run has ended, records the
+// branch, and its promotion isn't merged yet.
+func Promotable(info runs.Info, led Ledger) string {
+	switch {
+	case info.Workflow != Workflow:
+		return "run " + info.ID + " is not a milestone run"
+	case led.RC == nil || led.RC.Branch == "":
+		return "run " + info.ID + " records no release-candidate branch: it delivered to the base branch"
+	case info.Status != runs.Completed && info.Status != runs.Failed && info.Status != runs.Abandoned:
+		return "run " + info.ID + " has not ended: it is " + info.Status
+	case led.Promotion != nil && led.Promotion.State == PromotionMerged:
+		return fmt.Sprintf("%s was promoted to %s already, in pull request #%d", led.RC.Branch, led.RC.Base, led.Promotion.PR.Number)
+	}
+	return ""
+}
+
+// promotion opens the milestone run with.run names, whose ledger the step
+// then reads and writes, in place of its own.
+func (m *milestoneRun) promotion() (runs.Info, error) {
+	id := strings.TrimSpace(m.in.With["run"])
+	if id == "" {
+		return runs.Info{}, errors.New("with.run must name the milestone run to promote")
+	}
+	home, ok := runs.HomeOf(m.in.RunDir)
+	if !ok {
+		return runs.Info{}, fmt.Errorf("the run folder %s is not in a ProdCaptain home", m.in.RunDir)
+	}
+	dir, err := runs.Find(home, id)
+	if err != nil {
+		return runs.Info{}, &refusal{reason: fmt.Sprintf("there is no run %s to promote: %v", id, err), next: "pick a milestone run that has ended, with `prodcaptain runs`, then start this one again for it"}
+	}
+	info, err := runs.Status(dir)
+	if err != nil {
+		return runs.Info{}, err
+	}
+	if info.Project != m.run.Project {
+		return runs.Info{}, &refusal{reason: fmt.Sprintf("run %s is of project %s, not %s", id, info.Project, m.run.Project), next: "start the promotion from that project's worktree"}
+	}
+	if m.ledger, err = ReadLedger(dir); err != nil {
+		return runs.Info{}, err
+	}
+	m.ledger.Repo = m.settings.GitHub.Repo
+	m.ledgerDir = dir
+	return info, nil
+}
+
+// promote is milestone.promote (J3b.11): with.run is the milestone run whose
+// release-candidate branch it promotes. It reads the promotion's pull
+// request the milestone run recorded, else the open one from the branch to
+// the base branch, else opens one; its description is the run's overview,
+// the commits and files it promotes, and the conflict with the base branch
+// when there is one, written again whenever the branch or the base branch
+// moved. It closes no issue: the issues are named without a closing
+// keyword, as ProdCaptain closes them after the merge, unless their
+// criteria aren't confirmed. Until the pull request is merged, the run
+// parks as blocked, and its resume reads it again; one closed without a
+// merge fails the step with its next action. Captures: pr, url and merged.
+func (m *milestoneRun) promote(ctx context.Context) (steps.Result, error) {
+	info, err := m.promotion()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	p := m.ledger.Promotion
+	if p == nil || p.State != PromotionMerged {
+		if why := Promotable(info, m.ledger); why != "" {
+			return steps.Result{}, &refusal{reason: why, next: "promote a milestone run that has ended and delivered to a release-candidate branch"}
+		}
+	}
+	rc, base := m.ledger.RC, m.ledger.RC.Base
+	if p == nil || p.Run == "" {
+		m.ledger.Promotion = &Promotion{Run: m.in.RunID(), State: PromotionOpen}
+		p = m.ledger.Promotion
+	}
+	result := func() steps.Result {
+		captures := map[string]string{"merged": strconv.FormatBool(p.State == PromotionMerged), "pr": "", "url": ""}
+		if p.PR != nil {
+			captures["pr"], captures["url"] = strconv.Itoa(p.PR.Number), p.PR.URL
+		}
+		return steps.Result{Outcome: steps.OK(), Output: p, Captures: captures}
+	}
+	if p.State == PromotionMerged {
+		return result(), nil
+	}
+	var pr *livePR
+	if p.PR != nil {
+		live, err := m.viewPR(ctx, p.PR.Number)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		pr = &live
+	} else if pr, err = m.openPromotion(ctx, rc.Branch, base); err != nil {
+		return steps.Result{}, err
+	}
+	if pr != nil {
+		switch strings.ToUpper(pr.State) {
+		case "MERGED":
+			p.PR, p.State, p.Conflict = &PR{Number: pr.Number, URL: pr.URL}, PromotionMerged, ""
+			if pr.MergeCommit != nil {
+				p.Commit = pr.MergeCommit.Oid
+			}
+			return result(), m.save()
+		case "CLOSED":
+			p.PR, p.State = &PR{Number: pr.Number, URL: pr.URL}, PromotionClosed
+			if err := m.save(); err != nil {
+				return steps.Result{}, err
+			}
+			return steps.Result{Outcome: steps.Failed(
+				fmt.Sprintf("pull request #%d, which promotes %s to %s, was closed without being merged", pr.Number, rc.Branch, base),
+				"reopen it on GitHub, then `"+m.resume()+"`")}, nil
+		}
+	}
+	ch, err := m.promoted(ctx, rc.Branch, base)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if pr == nil && ch.log == "" {
+		return steps.Result{Outcome: steps.Failed(
+			fmt.Sprintf("%s holds nothing that %s lacks, so there is nothing to promote", rc.Branch, base),
+			"nothing: the milestone's changes are on "+base+" already")}, nil
+	}
+	body := m.promotionBody(info, ch)
+	title := "Promote " + rc.Branch + " to " + base
+	if pr == nil {
+		out, err := m.gh.Do(ctx, ghx.Request{
+			Args:  []string{"pr", "create", "--repo", m.ledger.Repo, "--base", base, "--head", rc.Branch, "--title", title, "--body-file", "-"},
+			Stdin: []byte(body), Write: true,
+		})
+		if err != nil {
+			return steps.Result{}, err
+		}
+		mm := createdPR.FindStringSubmatch(string(out))
+		if mm == nil {
+			return steps.Result{}, &refusal{reason: "gh created a pull request but printed no URL", next: "check `gh pr list --repo " + m.ledger.Repo + " --head " + rc.Branch + "`, then `" + m.resume() + "`"}
+		}
+		n, _ := strconv.Atoi(mm[2])
+		p.PR = &PR{Number: n, URL: mm[1]}
+	} else {
+		p.PR = &PR{Number: pr.Number, URL: pr.URL}
+		// Written again when either branch moved, or on a pull request the
+		// run didn't write yet.
+		if p.Head != ch.head || p.BaseHead != ch.baseHead {
+			if _, err := m.gh.Do(ctx, ghx.Request{
+				Args:  []string{"pr", "edit", strconv.Itoa(pr.Number), "--repo", m.ledger.Repo, "--body-file", "-"},
+				Stdin: []byte(body), Write: true,
+			}); err != nil {
+				return steps.Result{}, err
+			}
+		}
+	}
+	p.Head, p.BaseHead, p.Conflict, p.State = ch.head, ch.baseHead, ch.conflict, PromotionOpen
+	if err := m.save(); err != nil {
+		return steps.Result{}, err
+	}
+	reason := fmt.Sprintf("pull request #%d promotes %s to %s; it waits for you to merge it on GitHub, where %s's required checks and rules apply", p.PR.Number, rc.Branch, base, base)
+	next := "merge it on GitHub (" + p.PR.URL + ") once its checks pass, then `" + m.resume() + "`, which records it and closes the promoted issues"
+	if ch.conflict != "" {
+		reason += "; " + ch.conflict
+		next = "resolve the conflict on " + rc.Branch + ", merge the pull request on GitHub (" + p.PR.URL + ") once its checks pass, then `" + m.resume() + "`"
+	}
+	res := result()
+	res.Outcome = steps.Blocked(reason, next)
+	return res, nil
+}
+
+// createdPR is the URL gh pr create prints.
+var createdPR = regexp.MustCompile(`(https?://\S+/pull/([0-9]+))\s*$`)
+
+// openPromotion is the open pull request from branch to base in the
+// repository itself; nil when there is none.
+func (m *milestoneRun) openPromotion(ctx context.Context, branch, base string) (*livePR, error) {
+	out, err := m.gh.Read(ctx, "pr", "list", "--repo", m.ledger.Repo, "--head", branch, "--base", base, "--state", "open", "--limit", "100",
+		"--json", "number,url,state,headRefOid,baseRefName,isCrossRepository,mergeCommit")
+	if err != nil {
+		return nil, err
+	}
+	var prs []livePR
+	if err := json.Unmarshal(out, &prs); err != nil || prs == nil {
+		return nil, fmt.Errorf("gh pr list --head %s printed no list of pull requests", branch)
+	}
+	for i := range prs {
+		if !prs[i].IsCrossRepository && prs[i].BaseRefName == base {
+			return &prs[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// changes are what a promotion promotes: the heads of the two branches, the
+// commits on the release-candidate branch that the base branch lacks, one
+// line each, the files they change, and the conflict with the base branch,
+// "" when the merge applies cleanly.
+type changes struct {
+	head, baseHead, log, stat, conflict string
+}
+
+// maxLogLines bounds the commits a promotion's description lists.
+const maxLogLines = 200
+
+// promoted reads what promoting branch to base promotes, in git, without
+// touching the worktree.
+func (m *milestoneRun) promoted(ctx context.Context, branch, base string) (changes, error) {
+	tracking, rcTracking := "refs/remotes/origin/"+base, "refs/remotes/origin/"+branch
+	if _, err := m.git.Run(ctx, "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/"+base+":"+tracking, "+refs/heads/"+branch+":"+rcTracking); err != nil {
+		return changes{}, err
+	}
+	var c changes
+	for _, x := range []struct {
+		ref string
+		to  *string
+	}{{tracking, &c.baseHead}, {rcTracking, &c.head}} {
+		sha, err := m.git.Run(ctx, "rev-parse", "--verify", x.ref+"^{commit}")
+		if err != nil {
+			return changes{}, err
+		}
+		*x.to = strings.TrimSpace(sha)
+	}
+	log, err := m.git.Run(ctx, "log", "--format=%h %s", "-n", strconv.Itoa(maxLogLines+1), c.baseHead+".."+c.head)
+	if err != nil {
+		return changes{}, err
+	}
+	c.log = strings.TrimRight(log, "\n")
+	if c.log == "" {
+		return c, nil
+	}
+	if c.stat, err = m.git.Run(ctx, "diff", "--stat", "--no-color", c.baseHead+"..."+c.head); err != nil {
+		return changes{}, err
+	}
+	c.stat = strings.TrimRight(c.stat, "\n")
+	if _, err := m.git.Run(ctx, "merge-tree", "--write-tree", "--no-messages", c.baseHead, c.head); err != nil {
+		var gitErr *gitx.Error
+		if !errors.As(err, &gitErr) || strings.TrimSpace(gitErr.Stderr) != "" {
+			return changes{}, err
+		}
+		c.conflict = fmt.Sprintf("%s conflicts with %s at %s: the pull request can't be merged until the conflict is resolved on %s", branch, base, short(c.baseHead), branch)
+	}
+	return c, nil
+}
+
+// promotionBody is the promotion pull request's description: the milestone
+// run's overview, then the exact changes it promotes. It names each issue
+// without a closing keyword.
+func (m *milestoneRun) promotionBody(info runs.Info, c changes) string {
+	var b strings.Builder
+	rc := m.ledger.RC
+	fmt.Fprintf(&b, "Promotes the release-candidate branch `%s` of milestone %s to `%s` (J3b.11), as milestone run %s delivered it. ProdCaptain closes each promoted issue once this pull request is merged, unless its criteria aren't all confirmed.\n\n",
+		rc.Branch, milestoneName(m.ledger.Milestone), rc.Base, info.ID)
+	fmt.Fprintf(&b, "Compare: %s\n", rc.Compare)
+	if c.conflict != "" {
+		fmt.Fprintf(&b, "\n**Conflict:** %s.\n", c.conflict)
+	}
+	b.WriteString(Overview(m.ledger, info, m.allRuns()))
+	commits := strings.Split(c.log, "\n")
+	more := ""
+	if len(commits) > maxLogLines {
+		commits, more = commits[:maxLogLines], "\n…and more: see the compare link.\n"
+	}
+	fmt.Fprintf(&b, "\n## Changes promoted\n\nAt `%s`, onto `%s` at `%s`:\n\n```\n%s\n```\n%s\n```\n%s\n```\n", short(c.head), rc.Base, short(c.baseHead), strings.Join(commits, "\n"), more, c.stat)
+	return unclose(b.String())
+}
+
+// allRuns are the runs of the home, for Approve and merge's merges; nil when
+// they can't be read.
+func (m *milestoneRun) allRuns() []runs.Info {
+	home, ok := runs.HomeOf(m.in.RunDir)
+	if !ok {
+		return nil
+	}
+	all, _ := runs.List(home)
+	return all
+}
+
+// milestoneName is a milestone's title, or its number.
+func milestoneName(ms Milestone) string {
+	if ms.Title != "" {
+		return ms.Title
+	}
+	return "#" + strconv.Itoa(ms.Number)
+}
+
+// closing is a closing keyword GitHub reads, before an issue reference.
+var closing = regexp.MustCompile(`(?i)\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#([0-9]+)\b`)
+
+// unclose writes each closing keyword before an issue reference so GitHub
+// doesn't read it, as a quoted commit subject may hold one: the promotion
+// closes no issue itself.
+func unclose(text string) string {
+	return closing.ReplaceAllString(text, "${1}${2}issue ${3}${4}")
+}
+
+// Overview is the Markdown overview of the milestone run info, with its
+// ledger led: its release-candidate branch, the round's pull request, and
+// each issue merged there, waiting or set aside, with its pull request,
+// reason and next action; then the issues that wait. all are the home's
+// runs, for the merges Approve and merge made.
+func Overview(led Ledger, info runs.Info, all []runs.Info) string {
+	var b strings.Builder
+	if r, ok, err := ReadRound(info.Dir); err == nil && ok && r.PR != nil {
+		state := "not merged"
+		if r.Merged() {
+			state = "merged"
+		}
+		fmt.Fprintf(&b, "\nContract round: pull request #%d, %s.\n", r.PR.Number, state)
+	}
+	b.WriteString("\n## Issues\n\n")
+	items := Settled(led.Items, all, info.Project)
+	if len(items) == 0 {
+		b.WriteString("None.\n")
+	}
+	for _, it := range items {
+		fmt.Fprintf(&b, "- #%d %s: %s", it.Issue, it.Title, StateWords(it.State))
+		if it.PR != nil {
+			fmt.Fprintf(&b, ", pull request #%d", it.PR.Number)
+		}
+		if it.State != StateMerged && it.Reason != "" {
+			fmt.Fprintf(&b, ". Why: %s", strings.TrimSuffix(it.Reason, "."))
+		}
+		if it.State != StateMerged && it.Next != "" {
+			fmt.Fprintf(&b, ". Next: %s", strings.TrimSuffix(it.Next, "."))
+		}
+		b.WriteString("\n")
+	}
+	if len(led.Waiting) > 0 {
+		b.WriteString("\n## Issues that wait\n\n")
+		for _, w := range led.Waiting {
+			if led.item(w.Issue) == nil {
+				fmt.Fprintf(&b, "- #%d %s: %s\n", w.Issue, w.Title, w.Reason)
+			}
+		}
+	}
+	return b.String()
+}
+
+// StateWords are an item's state in plain words, for the overview.
+func StateWords(state string) string {
+	switch state {
+	case StateMerged:
+		return "merged into the release-candidate branch"
+	case StateReady:
+		return "ready, not merged"
+	case StateWaitingApproval:
+		return "waits for the approval of its contract changes"
+	case StateSetAside:
+		return "set aside"
+	case StateSkipped:
+		return "skipped"
+	case StateDelivering:
+		return "not delivered"
+	}
+	return state
+}
+
+// promotedIssues is milestone.promoted (J3b.11), once the promotion's pull
+// request is merged: it closes, each with a comment, every open issue whose
+// change it promoted, the ones whose pull request is merged into the
+// release-candidate branch, by this run, Approve and merge or an earlier
+// run of the milestone; except one with criteria not confirmed, which stays
+// open (J3.10). It records in the milestone run's ledger the issues it
+// closed, the ones it left open, and the ones the promotion left out, each
+// with why. A resume closes only the ones left. With: run. Captures:
+// closed, left_open and left_out, their numbers.
+func (m *milestoneRun) promotedIssues(ctx context.Context) (steps.Result, error) {
+	info, err := m.promotion()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	p := m.ledger.Promotion
+	if p == nil || p.State != PromotionMerged || p.PR == nil {
+		return steps.Result{}, errors.New("the promotion's pull request is not merged: milestone.promote comes first")
+	}
+	rc := m.ledger.RC
+	inRC, err := m.mergedInto(ctx, rc.Branch)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	items := Settled(m.ledger.Items, m.allRuns(), info.Project)
+	promoted := map[int]int{} // issue → its pull request
+	for issue, pr := range inRC {
+		promoted[issue] = pr.Number
+	}
+	p.Out = []Waiting{}
+	for _, it := range items {
+		switch {
+		case it.State == StateMerged && it.PR != nil:
+			promoted[it.Issue] = it.PR.Number
+		case promoted[it.Issue] == 0:
+			why := StateWords(it.State)
+			if it.Reason != "" {
+				why += ": " + it.Reason
+			}
+			p.Out = append(p.Out, Waiting{Issue: it.Issue, Title: it.Title, Reason: why})
+		}
+	}
+	for _, w := range m.ledger.Waiting {
+		if m.ledger.item(w.Issue) == nil && promoted[w.Issue] == 0 {
+			p.Out = append(p.Out, w)
+		}
+	}
+	records, err := criteria.List(m.home, m.run.Project)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	p.Open = []Waiting{}
+	for _, issue := range slices.Sorted(maps.Keys(promoted)) {
+		if slices.Contains(p.Closed, issue) {
+			continue
+		}
+		if i := slices.IndexFunc(records, func(r criteria.Record) bool {
+			return r.Issue == issue && strings.EqualFold(r.Repo, m.ledger.Repo) && len(r.Open()) > 0
+		}); i >= 0 {
+			r := records[i]
+			p.Open = append(p.Open, Waiting{Issue: issue, Reason: fmt.Sprintf("criteria not confirmed: record each outcome with `prodcaptain criteria %s <n> %s|%s`, which closes it once all are confirmed", r.Run, criteria.Confirmed, criteria.NotMet)})
+			continue
+		}
+		state, err := m.issueState(ctx, m.ledger.Repo, issue)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if state == "open" {
+			comment := fmt.Sprintf("Promoted to %s in pull request #%d, with milestone %s's release-candidate branch %s, where pull request #%d delivered it.",
+				rc.Base, p.PR.Number, milestoneName(m.ledger.Milestone), rc.Branch, promoted[issue])
+			if _, err := m.gh.Write(ctx, "issue", "close", strconv.Itoa(issue), "--repo", m.ledger.Repo, "--comment", comment); err != nil {
+				return steps.Result{}, err
+			}
+		}
+		p.Closed = append(p.Closed, issue)
+		if err := m.save(); err != nil {
+			return steps.Result{}, err
+		}
+	}
+	if err := m.save(); err != nil {
+		return steps.Result{}, err
+	}
+	numbers := func(ws []Waiting) string {
+		out := make([]string, len(ws))
+		for i, w := range ws {
+			out[i] = "#" + strconv.Itoa(w.Issue)
+		}
+		return strings.Join(out, ", ")
+	}
+	closed := make([]string, len(p.Closed))
+	for i, n := range p.Closed {
+		closed[i] = "#" + strconv.Itoa(n)
+	}
+	return steps.Result{Outcome: steps.OK(), Output: p, Captures: map[string]string{
+		"closed": strings.Join(closed, ", "), "left_open": numbers(p.Open), "left_out": numbers(p.Out)}}, nil
+}

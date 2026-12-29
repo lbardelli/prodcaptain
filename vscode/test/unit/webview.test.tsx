@@ -1807,6 +1807,54 @@ describe('webview', function () {
       assert.equal(m.container.querySelector('.milestone-issues [data-issue="250"] .merged-edit') === null, true, 'nothing is listed for a pull request not merged');
     });
 
+    it("shows a milestone run's release-candidate branch and its promotion, and Promote RC to main starts it (J3b.10, J3b.11, issue 324)", () => {
+      const m = mount();
+      const envelope = fixture('status-completed');
+      const view = structuredClone(envelope.result as RunView);
+      view.workflow = 'deliver-milestone';
+      view.has_output = true;
+      const rc = { branch: 'RC/stage-10', base: 'main', compare: 'https://github.com/o/r/compare/main...RC/stage-10' };
+      view.milestone = {
+        milestone: { number: 10, title: 'Stage 10', url: '' },
+        warnings: [],
+        issues: [{ issue: 324, title: 'Stage milestones', state: 'merged', pr: { number: 340, url: 'https://github.com/o/r/pull/340' } }],
+        rc,
+      };
+      view.next_actions = [{ id: 'promote_rc', label: 'Promote RC to main', workflow: 'promote-milestone', values: { run: view.run_id }, why: 'opens the pull request' }];
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      tab(m, 'Output');
+      const text = (sel: string) => m.container.querySelector(sel)?.textContent ?? '';
+      assert.equal(text('.milestone-rc code'), 'RC/stage-10', 'the branch shows');
+      assert.equal(m.container.querySelector('.milestone-rc a')?.getAttribute('href'), rc.compare, 'its compare link');
+      assert.equal(text('.milestone-rc .pill'), 'Not promoted to main yet');
+      click(m.container.querySelector('.next-actions [data-next="promote_rc"] button.promote-rc')!);
+      assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'promote-milestone'], params: { run: view.run_id } }], 'it starts the promotion of this run');
+
+      // Once merged: the issues it closed, left open and left out.
+      const promoted = structuredClone(view);
+      promoted.next_actions = [];
+      promoted.milestone!.promotion = {
+        run: 'run-p1',
+        pr: { number: 350, url: 'https://github.com/o/r/pull/350' },
+        state: 'merged',
+        closed: [324],
+        left_open: [{ issue: 325, title: '', reason: 'criteria not confirmed' }],
+        left_out: [{ issue: 326, title: 'Findings', reason: 'set aside' }],
+      };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: promoted } });
+      assert.equal(text('.milestone-rc .pill'), 'Promoted to main');
+      assert.equal(m.container.querySelectorAll('.milestone-rc a')[1]?.getAttribute('href'), 'https://github.com/o/r/pull/350', 'its pull request');
+      assert.equal(text('.milestone-rc-closed'), 'Closed: #324');
+      assert.deepEqual(
+        all(m, '.milestone-rc-left').map((p) => [p.getAttribute('data-issue'), p.getAttribute('data-kind')]),
+        [
+          ['325', 'open'],
+          ['326', 'out'],
+        ],
+        'each issue left open or out, with why',
+      );
+    });
+
     it('says why a milestone run has no round (J3b.8)', () => {
       const m = mount();
       const envelope = fixture('status-completed');

@@ -13,7 +13,7 @@ import { AskPanel, isAskPark } from './Ask';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
 import { AddCheckForm, ChecksPanel, isChecksPark } from './Checks';
-import type { Action, Explained, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestoneRound, Publication, PublishedIssue, RunContract, RunForm, RunView, UnconfirmedCriterion } from './protocol';
+import type { Action, Explained, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestonePromotion, MilestoneRound, Publication, PublishedIssue, RunContract, RunForm, RunView, UnconfirmedCriterion } from './protocol';
 import type { Host } from './App';
 import { criterionText, skippedText } from './protocol';
 
@@ -1046,6 +1046,14 @@ function Output({ view, host, send, onAddCheck }: { view: RunView; host: Host; s
                 ) : a.workflow === 'save-contracts' ? (
                   // Hidden from Start a run: one confirmation opens the pull request (issue 191).
                   <button onClick={() => send(['run', 'save-contracts'], a.values)}>{a.label}</button>
+                ) : a.workflow === 'promote-milestone' ? (
+                  // Promote RC to the base branch (J3b.11, issue 324): hidden from Start a run.
+                  <>
+                    <button className="promote-rc" onClick={() => send(['run', 'promote-milestone'], a.values)}>
+                      {a.label}
+                    </button>
+                    {a.url ? <a href={a.url}>View pull request</a> : null}
+                  </>
                 ) : !a.workflow ? (
                   a.url ? (
                     <a href={a.url}>View pull request</a>
@@ -1168,6 +1176,44 @@ function Round({ round }: { round: MilestoneRound }) {
 }
 
 /**
+ * A milestone run's release-candidate branch (J3b.9, J3b.10, issue 324): its
+ * name, the link that compares it with the base branch, and its promotion
+ * (J3b.11): not yet, its pull request waiting for the operator's merge on
+ * GitHub, with the conflict that keeps it from merging, or merged, with the
+ * issues it closed, left open and left out. The run's next actions offer
+ * Promote RC to the base branch.
+ */
+function ReleaseCandidate({ rc, promotion }: { rc: NonNullable<MilestoneOutput['rc']>; promotion?: MilestonePromotion }) {
+  const state = !promotion?.pr
+    ? `Not promoted to ${rc.base} yet`
+    : promotion.state === 'merged'
+      ? `Promoted to ${rc.base}`
+      : promotion.state === 'closed'
+        ? 'Promotion closed without a merge'
+        : 'Promotion waits for your merge on GitHub';
+  return (
+    <>
+      <h3>Release-candidate branch</h3>
+      <p className="milestone-rc">
+        <code>{rc.branch}</code> <a href={rc.compare}>Compare with {rc.base}</a> <span className="pill">{state}</span>
+        {promotion?.pr ? <a href={promotion.pr.url}>Pull request #{promotion.pr.number}</a> : null}
+      </p>
+      {promotion?.conflict ? <p className="warning milestone-rc-conflict">{promotion.conflict}</p> : null}
+      {promotion?.state === 'merged' && (promotion.closed ?? []).length > 0 ? (
+        <p className="quiet milestone-rc-closed">Closed: {(promotion.closed ?? []).map((n) => `#${n}`).join(', ')}</p>
+      ) : null}
+      {promotion?.state === 'merged'
+        ? [...(promotion.left_open ?? []).map((w) => ['open', w] as const), ...(promotion.left_out ?? []).map((w) => ['out', w] as const)].map(([kind, w]) => (
+            <p key={`${kind}-${w.issue}`} className="quiet milestone-rc-left" data-issue={w.issue} data-kind={kind}>
+              {kind === 'open' ? 'Left open' : 'Left out'}: #{w.issue} {w.title} {w.reason}
+            </p>
+          ))
+        : null}
+    </>
+  );
+}
+
+/**
  * A milestone run's output (J3b): what it warns of, its report on each open
  * issue, its round, each issue it picked, with its state, pull request, reason, saved
  * changes and next action, and each other open issue that waits, with why
@@ -1178,6 +1224,7 @@ function Milestone({ milestone, navigate }: { milestone: MilestoneOutput; naviga
   const waiting = milestone.waiting ?? [];
   return (
     <>
+      {milestone.rc ? <ReleaseCandidate rc={milestone.rc} promotion={milestone.promotion} /> : null}
       {warnings.length > 0 ? (
         <ul className="milestone-warnings">
           {warnings.map((w, i) => (

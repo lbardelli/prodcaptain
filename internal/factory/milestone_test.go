@@ -26,6 +26,10 @@ import (
 	"prodcaptain/internal/runs"
 )
 
+// rcStage6 is the release-candidate branch of milestone 6, "Stage 6", which
+// every milestone run here delivers to (J3b.9).
+const rcStage6 = "RC/stage-6"
+
 // newMilestoneDelivery is a delivery project whose milestone 6 has two open
 // issues: #7, which develop-issue delivers as pull request #12, and the
 // release issue #8.
@@ -42,8 +46,10 @@ func newMilestoneDelivery(t *testing.T) delivery {
 	  {"number": 7, "title": "Add a thing", "body": "Make a.txt say fixed.", "html_url": "https://github.com/o/r/issues/7", "state": "open", "labels": []},
 	  {"number": 8, "title": "Verify release readiness", "body": "", "html_url": "https://github.com/o/r/issues/8", "state": "open", "labels": [{"name": "release"}]}]`))
 	d.gh.On(t, "api --include repos/o/r/issues/7", ok(`{"number": 7, "state": "open"}`))
-	// No pull request from an earlier run is open.
+	// No pull request from an earlier run is open, or merged into the
+	// milestone's release-candidate branch.
 	d.gh.On(t, "api --include --paginate repos/o/r/pulls?state=open&per_page=100", ok(`[]`))
+	d.gh.On(t, "api --include --paginate repos/o/r/pulls?state=closed", ok(`[]`))
 	// The report's read-only drafter (J3b.5).
 	write(t, filepath.Join(d.stub, "drafter.json"), `{"issues": [{"issue": 7, "result": "ready", "why": "It names the file and the text."}, {"issue": 8, "result": "unclear", "why": "No acceptance criteria."}]}`, 0o644)
 	// The round's designer (J3b.8, #288): #7, reported ready, is in the round,
@@ -185,7 +191,7 @@ func TestDeliverMilestoneAutoMerge(t *testing.T) {
 	pr := `case "$*" in
 ` + quote(view) + `)
   state=OPEN; [ -e ` + quote(merged) + ` ] && state=MERGED
-  printf '{"number":12,"url":"https://github.com/o/r/pull/12","state":"%s","headRefOid":"%s","baseRefName":"main","isCrossRepository":false}' "$state" "$(` + quote(realGit) + ` --git-dir=` + quote(d.remote) + ` rev-parse refs/heads/` + deliver.IssueBranch(7, "Add a thing") + `)"
+  printf '{"number":12,"url":"https://github.com/o/r/pull/12","state":"%s","headRefOid":"%s","baseRefName":"` + rcStage6 + `","isCrossRepository":false}' "$state" "$(` + quote(realGit) + ` --git-dir=` + quote(d.remote) + ` rev-parse refs/heads/` + deliver.IssueBranch(7, "Add a thing") + `)"
   exit 0 ;;
 "api --include -X PUT repos/o/r/pulls/12/merge "*) : > ` + quote(merged) + ` ;;
 esac
@@ -377,6 +383,7 @@ func newRoundDelivery(t *testing.T) delivery {
 	others := `{"number": 8, "title": "Verify release readiness", "body": "", "html_url": "https://github.com/o/r/issues/8", "state": "open", "labels": [{"name": "release"}]},
 	  {"number": 9, "title": "Use the thing", "body": "Use it.\n\n## Dependencies\n\n- Blocked by #7\n", "html_url": "https://github.com/o/r/issues/9", "state": "open", "labels": []}`
 	d.gh.On(t, "api --include --paginate repos/o/r/pulls?state=open&per_page=100", ok(`[]`))
+	d.gh.On(t, "api --include --paginate repos/o/r/pulls?state=closed", ok(`[]`))
 	d.gh.On(t, "api --include -X PUT repos/o/r/pulls/", ok(`{"merged": true}`))
 	// #9's child, as #7's in newDelivery.
 	d.gh.On(t, "issue view 9 --repo o/r --json", ghtest.Reply{Stdout: `{"number":9,"title":"Use the thing","body":"Use it.\n\n## Dependencies\n\n- Blocked by #7\n","url":"https://github.com/o/r/issues/9","labels":[]}`})
@@ -411,17 +418,18 @@ branch() { ` + remote + ` rev-parse "refs/heads/$1"; }
 view() {
   state=OPEN; commit=null
   if [ -e "$stubdir/merged-$1" ]; then state=MERGED; commit='{"oid":"'"$2"'"}'; fi
-  printf '{"number":%s,"url":"https://github.com/o/r/pull/%s","state":"%s","headRefOid":"%s","baseRefName":"main","isCrossRepository":false,"mergeCommit":%s}' "$1" "$1" "$state" "$2" "$commit"
+  printf '{"number":%s,"url":"https://github.com/o/r/pull/%s","state":"%s","headRefOid":"%s","baseRefName":"` + rcStage6 + `","isCrossRepository":false,"mergeCommit":%s}' "$1" "$1" "$state" "$2" "$commit"
   exit 0
 }
-# merged <number> <head>: main moves to the head, as the merge leaves it.
-merged() { ` + remote + ` update-ref refs/heads/main "$2" && : > "$stubdir/merged-$1"; }
+# merged <number> <head>: the milestone's release-candidate branch moves to
+# the head, as the merge leaves it; main doesn't (J3b.9).
+merged() { ` + remote + ` update-ref refs/heads/` + rcStage6 + ` "$2" && : > "$stubdir/merged-$1"; }
 case "$*" in
-"pr create --repo o/r --base main --head docs/milestone-"*)
+"pr create --repo o/r --base ` + rcStage6 + ` --head docs/milestone-"*)
   while [ ! -e "$stubdir/round-pr-go" ]; do : > "$stubdir/round-pr-waiting"; sleep 0.1; done
   cat >/dev/null; echo https://github.com/o/r/pull/30; exit 0 ;;
-"pr create --repo o/r --base main --head "` + quote(b7) + `*) cat >/dev/null; echo https://github.com/o/r/pull/12; exit 0 ;;
-"pr create --repo o/r --base main --head "` + quote(b9) + `*) cat >/dev/null; echo https://github.com/o/r/pull/13; exit 0 ;;
+"pr create --repo o/r --base ` + rcStage6 + ` --head "` + quote(b7) + `*) cat >/dev/null; echo https://github.com/o/r/pull/12; exit 0 ;;
+"pr create --repo o/r --base ` + rcStage6 + ` --head "` + quote(b9) + `*) cat >/dev/null; echo https://github.com/o/r/pull/13; exit 0 ;;
 ` + view("30") + `) view 30 "$(round)" ;;
 ` + view("12") + `) view 12 "$(branch ` + quote(b7) + `)" ;;
 ` + view("13") + `) view 13 "$(branch ` + quote(b9) + `)" ;;
@@ -509,7 +517,7 @@ func TestDeliverMilestoneFillsRound(t *testing.T) {
 		t.Fatal(err)
 	}
 	events, err := os.ReadFile(filepath.Join(d.result(t, "status", led.Items[0].Child).Dir, audit.EventsFile))
-	if err != nil || !strings.Contains(string(events), "moved the branch "+b7+" from "+left+" to origin/main's head ") {
+	if err != nil || !strings.Contains(string(events), "moved the branch "+b7+" from "+left+" to origin/"+rcStage6+"'s head ") {
 		t.Errorf("#7's events (%v) don't say its branch was moved from %s:\n%s", err, left, events)
 	}
 
@@ -788,8 +796,8 @@ echo delivered >> delivered.txt
 			t.Errorf("ledger item = %+v, want #%d merged by the runner, with %v merged under ADR-027", it, tc.issue, tc.described)
 		}
 	}
-	if got, want := gittest.Git(t, d.remote, "show", "main:docs/architecture.md"), describeArchRound+describeArchLine; got != want {
-		t.Errorf("main's architecture = %q, want the round's, with #7's line", got)
+	if got, want := gittest.Git(t, d.remote, "show", rcStage6+":docs/architecture.md"), describeArchRound+describeArchLine; got != want {
+		t.Errorf("%s's architecture = %q, want the round's, with #7's line", rcStage6, got)
 	}
 	schemas, err := handoff.Content(r.Dir)
 	if err != nil {

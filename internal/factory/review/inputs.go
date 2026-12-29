@@ -294,7 +294,12 @@ func (r *reviewRun) profileBase() (string, error) {
 	if err == nil && base == "" {
 		err = fmt.Errorf("the profile %s has no github.base_branch", p.Path)
 	}
-	return base, err
+	if err != nil {
+		return "", err
+	}
+	// A milestone's child reviews against its release-candidate branch
+	// (J3b.9, ADR-028).
+	return runs.TargetBranch(r.in.RunDir, base)
 }
 
 // rangeFiles are the diff from base to head and the paths it changes.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -339,6 +340,12 @@ func (m *milestoneRun) waits(ctx context.Context, i issue, round Round, statuses
 			}
 			states[key] = state
 		}
+		// An issue merged into the milestone's release-candidate branch, by
+		// this run or an earlier one, is delivered: the issues it blocks go
+		// on from that branch, and it closes at promotion (J3b.2, J3b.9).
+		if state == "open" && b.Repo == m.ledger.Repo && m.inRC(b.Number, earlier) {
+			continue
+		}
 		if state != "closed" {
 			if b.Repo == m.ledger.Repo {
 				key = "#" + strconv.Itoa(b.Number)
@@ -380,6 +387,9 @@ func (m *milestoneRun) outOfRun(i issue, statuses map[string]string, earlier ear
 			return "Project Status " + s
 		}
 	}
+	if pr, ok := earlier.inRC[i.Number]; ok {
+		return fmt.Sprintf("delivered: its pull request #%d is merged into %s, and it closes once %s is promoted to %s", pr.Number, m.target(), m.target(), m.settings.GitHub.BaseBranch)
+	}
 	if pr, ok := earlier.open[i.Number]; ok {
 		return fmt.Sprintf("pull request #%d from an earlier run is still open: merge or close it, and a new run delivers #%d only once it is closed", pr.Number, i.Number)
 	}
@@ -402,6 +412,23 @@ func (m *milestoneRun) outOfRun(i issue, statuses map[string]string, earlier ear
 type earlierWork struct {
 	open        map[int]openPR
 	unconfirmed map[int]criteria.Record
+	// inRC are the pull requests on the issues' delivery branches merged
+	// into the milestone's release-candidate branch, by issue (J3b.9).
+	inRC map[int]openPR
+}
+
+// inRC tells whether issue's pull request is merged into the milestone's
+// release-candidate branch: by this run, as its ledger records, or by an
+// earlier one.
+func (m *milestoneRun) inRC(issue int, earlier earlierWork) bool {
+	if m.ledger.RC == nil {
+		return false
+	}
+	if it := m.ledger.item(issue); it != nil && it.State == StateMerged {
+		return true
+	}
+	_, ok := earlier.inRC[issue]
+	return ok
 }
 
 // earlierWork reads what earlier runs left on the issues: the open pull
@@ -414,7 +441,12 @@ func (m *milestoneRun) earlierWork(ctx context.Context) (earlierWork, error) {
 	if err != nil {
 		return earlierWork{}, err
 	}
-	w := earlierWork{open: open, unconfirmed: map[int]criteria.Record{}}
+	w := earlierWork{open: open, unconfirmed: map[int]criteria.Record{}, inRC: map[int]openPR{}}
+	if m.ledger.RC != nil {
+		if w.inRC, err = m.mergedInto(ctx, m.ledger.RC.Branch); err != nil {
+			return earlierWork{}, err
+		}
+	}
 	records, err := criteria.List(m.home, m.run.Project)
 	if err != nil {
 		return earlierWork{}, err
@@ -446,9 +478,10 @@ func (m *milestoneRun) earlierWork(ctx context.Context) (earlierWork, error) {
 
 // openPR is an open pull request on an issue's delivery branch.
 type openPR struct {
-	Number int    `json:"number"`
-	URL    string `json:"html_url"`
-	Head   struct {
+	Number   int     `json:"number"`
+	URL      string  `json:"html_url"`
+	MergedAt *string `json:"merged_at"`
+	Head     struct {
 		Ref  string `json:"ref"`
 		Repo *struct {
 			FullName string `json:"full_name"`
@@ -465,17 +498,33 @@ var deliveryBranch = regexp.MustCompile(`^feat/issue-([0-9]+)(-|$)`)
 // of an earlier run, which a new run never delivers again (J3b.1). The
 // pull requests this run opened are its ledger's, which waits reads first.
 func (m *milestoneRun) openPRs(ctx context.Context) (map[int]openPR, error) {
-	out, err := m.gh.Read(ctx, "api", "--paginate", "--slurp", "repos/"+m.ledger.Repo+"/pulls?state=open&per_page=100")
+	return m.deliveryPRs(ctx, "state=open", false)
+}
+
+// mergedInto are the pull requests on the issues' delivery branches, in the
+// repository itself, merged into branch, by issue.
+func (m *milestoneRun) mergedInto(ctx context.Context, branch string) (map[int]openPR, error) {
+	return m.deliveryPRs(ctx, "state=closed&base="+url.QueryEscape(branch), true)
+}
+
+// deliveryPRs are the repository's pull requests that query selects whose
+// head is the delivery branch of an issue, in the repository itself, by
+// issue, the first one for each; with merged, only the merged ones.
+func (m *milestoneRun) deliveryPRs(ctx context.Context, query string, merged bool) (map[int]openPR, error) {
+	out, err := m.gh.Read(ctx, "api", "--paginate", "--slurp", "repos/"+m.ledger.Repo+"/pulls?"+query+"&per_page=100")
 	if err != nil {
 		return nil, err
 	}
 	var pages [][]openPR
 	if err := json.Unmarshal(out, &pages); err != nil {
-		return nil, fmt.Errorf("gh api open pull requests: %w", err)
+		return nil, fmt.Errorf("gh api pull requests (%s): %w", query, err)
 	}
 	byIssue := map[int]openPR{}
 	for _, page := range pages {
 		for _, pr := range page {
+			if merged && pr.MergedAt == nil {
+				continue
+			}
 			mm := deliveryBranch.FindStringSubmatch(pr.Head.Ref)
 			if mm == nil || pr.Head.Repo == nil || !strings.EqualFold(pr.Head.Repo.FullName, m.ledger.Repo) {
 				continue

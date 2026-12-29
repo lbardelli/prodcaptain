@@ -124,8 +124,8 @@ func (m *milestoneRun) merge(ctx context.Context) (steps.Result, error) {
 	case pr.HeadRefOid != it.Head:
 		return ready("pull request #%d of #%d is at %s, not at %s, the head its readiness approved: a head that moved since readiness is not merged",
 			pr.Number, it.Issue, short(pr.HeadRefOid), short(it.Head))
-	case pr.BaseRefName != m.settings.GitHub.BaseBranch:
-		return ready("pull request #%d of #%d targets %s, not %s", pr.Number, it.Issue, pr.BaseRefName, m.settings.GitHub.BaseBranch)
+	case pr.BaseRefName != m.target():
+		return ready("pull request #%d of #%d targets %s, not %s", pr.Number, it.Issue, pr.BaseRefName, m.target())
 	case pr.IsCrossRepository:
 		return ready("pull request #%d of #%d comes from another repository", pr.Number, it.Issue)
 	}
@@ -205,7 +205,7 @@ func (m *milestoneRun) leftUnmerged(it *Item) (steps.Result, error) {
 // (ADR-020). The head is fetched from the pull request when the worktree
 // doesn't have it.
 func (m *milestoneRun) changedFiles(ctx context.Context, number int, head string) ([]string, error) {
-	base := m.settings.GitHub.BaseBranch
+	base := m.target()
 	tracking := "refs/remotes/origin/" + base
 	fetch := []string{"fetch", "--quiet", "--no-tags", "origin", "+refs/heads/" + base + ":" + tracking}
 	if _, err := m.git.Run(ctx, "cat-file", "-e", head+"^{commit}"); err != nil {

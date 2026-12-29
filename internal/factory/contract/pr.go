@@ -17,6 +17,7 @@ import (
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
 
@@ -139,6 +140,11 @@ func (r *run) reviewPR(ctx context.Context, number int) (PRReview, map[string]st
 	pr, err := r.viewPR(ctx, repo, number)
 	if err != nil {
 		return PRReview{}, nil, err
+	}
+	// A milestone run's pull request targets its release-candidate branch,
+	// which Approve and merge merges it into (J3b.7, ADR-028).
+	if pr.BaseRefName != base && slices.Contains(runs.Targets(r.home, r.profile.ID), pr.BaseRefName) {
+		base = pr.BaseRefName
 	}
 	switch {
 	case !strings.EqualFold(pr.State, "open"):

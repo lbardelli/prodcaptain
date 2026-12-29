@@ -695,6 +695,22 @@ export interface MilestoneOutput {
   quota_wait?: { issue: number; title: string; child: string; retry_at?: string };
   /** The round that approves the contract changes the issues need, before the first one starts (J3b.8, issue 276), once the run decided it. Absent from a view of a build before issue 276. */
   round?: MilestoneRound;
+  /** The milestone's release-candidate branch the run delivered to, with the link that compares it with the base branch (J3b.9, J3b.10, issue 324). Absent for a run that delivered to the base branch. */
+  rc?: { branch: string; base: string; compare: string; described?: boolean };
+  /** The promotion of the release-candidate branch to the base branch, once a promote-milestone run opened its pull request (J3b.11, issue 324). */
+  promotion?: MilestonePromotion;
+}
+
+/** A release-candidate branch's promotion (J3b.11): its run and pull request, its state, the conflict that keeps it from merging, and once merged, the issues it closed, left open and left out, each with why. */
+export interface MilestonePromotion {
+  run: string;
+  pr?: { number: number; url: string };
+  state: 'open' | 'merged' | 'closed';
+  conflict?: string;
+  commit?: string;
+  closed?: number[];
+  left_open?: { issue: number; title: string; reason: string }[];
+  left_out?: { issue: number; title: string; reason: string }[];
 }
 
 /** A milestone run's round (J3b.8): none, and why; or its issues, whether the gate approved it, the documents it changed with their parts to be filled in later, its pull request, whether it is merged, and the issues whose contract changes it merged that the run didn't deliver. */

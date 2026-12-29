@@ -150,7 +150,7 @@ type delivery struct {
 	in         steps.Input
 	git        gitx.Repo
 	gh         ghx.Client
-	repo, base string // the profile's github.repo and github.base_branch
+	repo, base string // the profile's github.repo, and the branch the run delivers to: github.base_branch, or its target (runs.TargetBranch)
 	home       string // the ProdCaptain home
 	project    string // the run's project
 	ledger     Ledger
@@ -230,6 +230,11 @@ func (d Deliverer) open(in steps.Input) (*delivery, error) {
 	}
 	if repo == "" || base == "" {
 		return nil, fmt.Errorf("the profile %s has no github.repo or no github.base_branch: set both", p.Path)
+	}
+	// A milestone run, and each of its children, delivers to the milestone's
+	// release-candidate branch (J3b.9, ADR-028).
+	if base, err = runs.TargetBranch(in.RunDir, base); err != nil {
+		return nil, err
 	}
 	ledger, err := ReadLedger(in.RunDir)
 	if err != nil {

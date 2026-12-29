@@ -458,6 +458,18 @@ func (Runs) Start(runDir string, issue int) (string, error) {
 		Project: parent.Project, Worktree: parent.Worktree, Pins: child,
 		Version: parent.Version, Commit: parent.Commit, Within: parent.ID,
 	})
+	if err != nil {
+		return dir, err
+	}
+	// The child delivers to the milestone's release-candidate branch: its
+	// branch starts there, and its pull request targets it (J3b.9).
+	led, err := ReadLedger(runDir)
+	if err != nil {
+		return dir, err
+	}
+	if led.RC != nil && led.RC.Branch != "" {
+		err = runs.WriteTarget(dir, led.RC.Branch, parent.ID)
+	}
 	return dir, err
 }
 
