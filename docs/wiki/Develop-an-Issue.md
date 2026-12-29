@@ -64,7 +64,7 @@ flowchart TD
 
 **Blue:** ProdCaptain and its agents work. **Amber:** your turn. **Red:** stopped, blocked or ended. Pale: everything else.
 
-- The branch is `feat/issue-<n>-<title>`, created from the base branch on GitHub.
+- The branch is `feat/issue-<n>-<title>`, created from the base branch on GitHub. A branch an earlier run left with no commit of its own is moved to the base branch's latest commit. One with a commit of its own is never moved or deleted.
 - The commit is `feat: implement #<n> - <title>`. Fixes from the review are separate commits.
 - The pull request's body is the agent's handoff, with evidence and assumptions.
 - The review cycle is described in [Independent Review](Independent-Review.md).
@@ -74,6 +74,19 @@ flowchart TD
 ## After it completes
 
 The bar says the pull request is ready. Go to [Merge a Pull Request](Merge-a-Pull-Request.md).
+
+### Criteria the run couldn't confirm
+
+Some acceptance criteria need a person, such as one to try on a real device. The pull request lists them under **Criteria not confirmed** and says `Part of #<n>`, so merging it leaves the issue open. The run stays under **Waiting for you** until each one has an outcome.
+
+Try each one, then choose **Record outcomes** and press **Confirmed** or **Not met**, or run:
+
+```sh
+prodcaptain criteria <run> <n> confirmed
+prodcaptain criteria <run> <n> not-met --note="what you saw"
+```
+
+ProdCaptain posts each outcome on the issue. Once every criterion is confirmed, it closes the issue. If one isn't met, the issue stays open for a new delivery. **Merge the pull request before you confirm the last one:** recording an outcome doesn't check that it was merged.
 
 ## If something stops
 
@@ -89,7 +102,7 @@ The bar says the pull request is ready. Go to [Merge a Pull Request](Merge-a-Pul
 
 ## Deliver the same issue again
 
-Close the pull request without merging, keep the issue open, and start again. A new pull request opens. The old branch is reused if it still exists. To start clean, delete it on GitHub and in your checkout first.
+Close the pull request without merging, keep the issue open, and start again. A new pull request opens. The old branch is reused if it still exists and holds commits. To start clean, delete it on GitHub and in your checkout first.
 
 ## Next
 

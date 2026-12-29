@@ -14,6 +14,7 @@ All of these must hold:
 - [x] The secret scan passed on them
 - [x] The review covered this commit, or every accepted finding was fixed and verified up to it, and verification found nothing new
 - [x] Findings that cite the technology set or a `SEC-` requirement were accepted
+- [x] Each problem a step reported and didn't fix has an outcome from a review
 - [x] The commit on GitHub is the one that was checked
 
 If one doesn't, the run fails with `not ready:` and each reason. There is no "almost ready".
@@ -28,7 +29,10 @@ ProdCaptain posts one comment, starting with "Ready to merge". It contains:
 | --- | --- |
 | The commit | Confirm it is still the current one |
 | Checks and their state | See what was tested, and what optional check failed |
+| Skipped tests of each check | See what a passing check didn't run. *Unknown* means the check names no output format to read them from: see [Project Checks](Project-Checks.md) |
 | Findings and decisions | See what was rejected, and judge whether you agree |
+| Reported problems | See what a step noticed and didn't fix, and what the review decided |
+| Criteria not confirmed | Know which acceptance criteria you must confirm yourself |
 | User guide | See whether it was updated, or why not |
 | Production evidence | See which requirement was verified by which check |
 | Release checks due | Know what is still unproven |
@@ -44,7 +48,8 @@ If a requirement can't be tested by a check, for example "a new user can finish 
 ## What ready doesn't mean
 
 - that the feature is what you wanted;
-- that the untested parts work;
+- that the untested parts work, skipped tests included;
+- that the criteria listed as not confirmed are met;
 - that it can be released.
 
 ## Next

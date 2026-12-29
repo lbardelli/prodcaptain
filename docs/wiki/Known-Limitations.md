@@ -4,7 +4,7 @@
 
 [Home](Home.md) › Quality
 
-What this build can't do, what hasn't been proven, and what to do about it. It describes v1.0.0.
+What this build can't do, what hasn't been proven, and what to do about it. It describes v1.0.1.
 
 ## Not available yet
 
@@ -17,15 +17,13 @@ What this build can't do, what hasn't been proven, and what to do about it. It d
 | No `--help` for commands | See [Command Reference](Command-Reference.md) |
 | Model lists start empty | Name models yourself. See [Roles and Models](Roles-and-Models.md) |
 
-## Known faults in v1.0.0
+## Fixed since v1.0.0
 
-Each has a way around it, and an open issue in the repository.
+If you still run v1.0.0, update: v1.0.1 fixes its three known faults.
 
-| What happens | What to do |
-| --- | --- |
-| *Review pull request* stops because a required check failed for a reason outside the code. You fix the cause and resume, and it stops the same way ([#251](https://github.com/lbardelli/prodcaptain/issues/251)) | `prodcaptain rerun <run>` instead of resuming |
-| A run stops after you accept a plan, saying that production criteria have no number, when the plan only lists requirements that *don't apply* ([#260](https://github.com/lbardelli/prodcaptain/issues/260)) | In the plan, write those requirements as one sentence instead of bullets, then resume |
-| A design run changes a journey in `journeys.md`, and `journeys.json` keeps the old one. The next *journey builder* run is then blocked ([#248](https://github.com/lbardelli/prodcaptain/issues/248)) | In the design run, don't accept an offer to edit `journeys.json` too: the run stops. Before the next builder run, follow [Change a Journey](Change-a-Journey.md) to keep the edited document |
+- *Review pull request* recovers after a required check failed for a reason outside the code: its next action is now a re-run ([#251](https://github.com/lbardelli/prodcaptain/issues/251)).
+- A plan may list requirements that *don't apply*, each as `Not applicable — <requirement>: <reason>` ([#260](https://github.com/lbardelli/prodcaptain/issues/260)).
+- A design run that changes a journey keeps `journeys.json` in step with `journeys.md` ([#248](https://github.com/lbardelli/prodcaptain/issues/248)).
 
 ## Built, with limited practical evidence
 
@@ -34,6 +32,7 @@ These work in automated tests, but have had little or no use on real projects:
 - **A milestone's usage-limit wait** was qualified with a simulated limit, not a real one.
 - **Stopping after three issues set aside in a row** has only been tested automatically.
 - **Home's cards for milestones, doc triage and test audit** haven't been part of a recorded trial. The same workflows were tried from the command line.
+- **v1.0.1 as a whole** passed its checks and its live tests on real tools and devices, but release acceptance, which runs every journey, wasn't run for it.
 - **Large repositories.** The recorded trials used small ones.
 - **Independent review with two model families.** The recorded trials all ran with *reduced* independence.
 

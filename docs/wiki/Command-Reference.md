@@ -37,7 +37,13 @@ There is no `--help`. `prodcaptain` alone prints the list of commands and exits 
 | --- | --- |
 | `prodcaptain profile import <file> [--network <id,...>]` | Converts a Old Factory profile |
 | `prodcaptain profile show [<id>]` | Shows the profile, with the roles and budgets that apply |
-| `prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--for=<run>]` | Adds a check |
+| `prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--skips=go-test-json] [--runtime] [--setup=<task,...>] [--artifacts=<path,...>] [--devices=<ios,android>] [--for=<run>]` | Adds a check. See [Project Checks](Project-Checks.md) |
+| `prodcaptain profile add-task <id> [<profile>] --command=<command> [--timeout=<seconds>] [--runtime] [--service] [--ports=<port,...>]` | Adds a task, such as a database reset, that checks can run first |
+| `prodcaptain profile runtime lima\|none [<profile>] [--network] [--cpus=<n>] [--memory=<GiB>] [--disk=<GiB>]` | Gives the project its own Linux VM with Docker Engine, or removes it |
+| `prodcaptain profile devices ios [<profile>] --device-type=<id> --runtime=<id>` | Names the iOS Simulator for mobile checks |
+| `prodcaptain profile devices android [<profile>] --avd=<name>` | Names the Android emulator for mobile checks |
+| `prodcaptain profile devices ios\|android none [<profile>]` | Removes a test device |
+| `prodcaptain profile set <key> [--profile=<id>] [--] <value>` | Sets a role field or budget for one project. An empty value removes it |
 | `prodcaptain config get [<key>]` | Shows your settings, or one of them |
 | `prodcaptain config set <key> [--] <value>` | Changes one. An empty value removes it |
 
@@ -83,6 +89,7 @@ Any long value can come from a file: `<name>-file=<path>`.
 | --- | --- |
 | `prodcaptain approve <run> --sha256 <sha256>` | Approves the contracts gate |
 | `prodcaptain answer <run> [--] '<json>'` | Answers a question. See [Answer a Run's Questions](Answer-a-Runs-Questions.md) |
+| `prodcaptain criteria <run> <n> confirmed\|not-met [--note=<text>]` | Records the outcome of a criterion the run couldn't confirm. See [Develop an Issue](Develop-an-Issue.md#criteria-the-run-couldnt-confirm) |
 | `prodcaptain stop <run>` | Stops it. Can be resumed |
 | `prodcaptain resume <run>` | Continues it |
 | `prodcaptain resume <run> --attach` | Opens an agent conversation in this terminal |
@@ -106,7 +113,7 @@ Any long value can come from a file: `<name>-file=<path>`.
 
 ## Commands you don't run
 
-Agents, skills and the extension use these: `step complete`, `check`, `handoff validate`, `plan check`, `guard greenfield`, `onboarding verify-approval`, `onboarding check-citations`, `watch`, `text-file`, `dismiss newer-release`, and everything under `internal`.
+Agents, skills and the extension use these: `step complete`, `check`, `task`, `exec`, `device`, `handoff validate`, `plan check`, `guard greenfield`, `onboarding verify-approval`, `onboarding check-citations`, `watch`, `text-file`, `dismiss newer-release`, and everything under `internal`.
 
 `acceptance` and `doctor --leak-check` are for maintaining ProdCaptain itself. They are described in the repository, not here.
 
