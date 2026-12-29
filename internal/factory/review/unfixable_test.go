@@ -265,3 +265,65 @@ func TestAFindingOnlyTheOperatorCanFixParksTheRun(t *testing.T) {
 		}
 	}
 }
+
+// Every refusal of a changed or moved review leads to review-pr of the open
+// pull request, the first review's too, and never to abandon and re-run
+// (J3.8, #326): HEAD moved before the select step or a fix round, or at the
+// reviewer's binding, and decisions changed after the selection.
+func TestAStaleReviewReviewsThePRAgain(t *testing.T) {
+	r := newCycleRun(t, 2)
+	_, home := r.readyEnv(t)
+	r.delivered(t, home)
+	reviewPR := func(step string, res steps.Result) {
+		t.Helper()
+		if next := res.Outcome.Next; !strings.Contains(next, "`prodcaptain run review-pr pr=12`") || strings.Contains(next, "rerun") {
+			t.Errorf("%s's refusal names %q; want review-pr of PR #12 and no rerun", step, next)
+		}
+	}
+	r.ok(t, SelectName, nil)
+	decisions, err := os.ReadFile(filepath.Join(r.in.RunDir, DecisionsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(r.in.RunDir, DecisionsFile), string(decisions)+"\n")
+	reviewPR("the changed decisions", r.failed(t, PromptName, cycleN("1"), "changed after the accepted findings were selected"))
+	writeFile(t, filepath.Join(r.in.RunDir, DecisionsFile), string(decisions))
+	reviewed := r.reviewed
+	r.commit(t, "moved.txt")
+	reviewPR("select", r.failed(t, SelectName, nil, "stale findings: HEAD moved"))
+	reviewPR("the fix prompt", r.failed(t, PromptName, cycleN("1"), "stale findings: HEAD moved"))
+	reviewPR("bind", r.failed(t, BindName, map[string]string{"base_sha": reviewed, "head_sha": reviewed}, "is not "+reviewed))
+}
+
+// Evidence a registered check can produce is never moved to the criteria not
+// confirmed: the verifier is given every registered check, one with no result
+// included, beside the fix step's claim, with the rule that such evidence is
+// not not_confirmable; and its refusal leaves the finding accepted, for the
+// run to produce the evidence.
+func TestEvidenceARegisteredCheckCanProduceStays(t *testing.T) {
+	r := newCycleRun(t, 2)
+	_, home := r.readyEnv(t)
+	r.delivers(t, 538)
+	r.ok(t, SelectName, nil)
+	r.ok(t, PromptName, cycleN("1"))
+	claim := emptyReview()
+	claim.MissingEvidence = []handoff.MissingEvidence{{FindingID: f1, Criterion: "lint is clean", Missing: "the result of lint", Why: "it didn't run"}}
+	r.round(t, 1, home, claim, "a.txt")
+	res := r.ok(t, InputsName, map[string]string{"role": RoleVerifier, "cycle": "1"})
+	if table := r.readInput(t, res.Captures["inputs"], "checks.json"); !strings.Contains(table, `"lint"`) {
+		t.Errorf("the verifier's checks.json = %s; want the registered lint, which has no result", table)
+	}
+	if fix := r.readInput(t, res.Captures["inputs"], "fix-handoff.json"); !strings.Contains(fix, "the result of lint") {
+		t.Errorf("the verifier's fix-handoff.json = %s; want the claim", fix)
+	}
+	if note := res.Captures["note"]; !strings.Contains(note, "no step of the run, a registered check of checks.json included, can produce the evidence") {
+		t.Errorf("the verifier's note = %q; want the rule on registered checks", note)
+	}
+	r.verdicts(t, 1, [3]string{f1, "unresolved"})
+	if next := r.ok(t, NextName, cycleN("1")); next.Captures["done"] != "false" || next.Captures["unresolved"] != f1 {
+		t.Errorf("captures = %v; want F-1 still accepted", next.Captures)
+	}
+	if c := r.state(t); len(c.Unconfirmed) != 0 {
+		t.Errorf("unconfirmed = %+v; want none", c.Unconfirmed)
+	}
+}

@@ -260,7 +260,7 @@ func withPending(f runFacts, pending []string) runFacts {
 func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *contractsFacts, checks *checkFacts) {
 	f := withPending(runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info), approve: approvable(g.Info), doing: runs.Doing(g.Info), checks: checks}, pending)
 	f = withContracts(f, contracts).withOutput(runOutput{publication: g.Publication, approved: g.Approved, continued: g.Continued, milestone: g.Milestone})
-	f.merged = prMerged(g.Info)
+	f.merged, f.reviewPR = prMerged(g.Info), reviewAgainPR(g.Info)
 	if f.waitedBy, f.wait = waitedOnBy(g.Info); f.waitedBy != "" {
 		// Its park's own next action resumes it by hand, which would race
 		// the milestone run's resume.
@@ -360,7 +360,7 @@ func stepFacts(g *runGraph, step string, f *runFacts) map[string]bool {
 // one whose graph can't be read names its step by its path, as the CLI does.
 func rowFacts(info runs.Info) runFacts {
 	f := runFacts{stepLabel: info.Step, summary: runSummary(info), next: runNext(info), approve: approvable(info), doing: runs.Doing(info)}.withOutput(outputOf(info))
-	f.merged = prMerged(info)
+	f.merged, f.reviewPR = prMerged(info), reviewAgainPR(info)
 	f.waitedBy, f.wait = waitedOnBy(info)
 	if info.Status == string(model.ParkApproval) {
 		f.gateDocs = len(gateParkDocs(info.Park))
