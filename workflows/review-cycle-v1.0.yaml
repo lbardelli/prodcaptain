@@ -8,7 +8,9 @@ description: >-
   Each remediation cycle then fixes the accepted findings only, runs the
   checks with repair, commits and pushes, and a fresh read-only verifier
   checks the fix, until review.next ends the cycle or fails the run with
-  remediation_budget_exhausted.
+  remediation_budget_exhausted. Once the accepted findings are resolved, a
+  problem a fix round reported gets its outcome from a later review, whose
+  accepted findings the next cycles fix within the same budget.
 params:
   - name: pr
   # The issue the pull request delivers, or empty.
@@ -232,10 +234,99 @@ steps:
           schema: "{{verifyp.schema}}"
           answer: "{{verifyp.answer}}"
 
-      # Another cycle, done, or the run fails with the unresolved IDs.
+      # Another cycle, done, or the run fails with the unresolved IDs. With
+      # every accepted finding resolved and a problem a fix round reported
+      # with no outcome, a later review instead (review true).
       - id: next
         builtin: review.next
         with:
           cycle: "{{cycle.cycle}}"
+          later_review: "true"
         capture: next
         break_if: "{{next.done}} == true"
+
+      # The later review (#338, J3.8): a fresh read-only reviewer gives each
+      # problem the fix rounds reported its outcome, a fresh read-only
+      # challenger decides the findings it makes, and review.select adds the
+      # accepted ones for the next cycle, within the same budget. With none
+      # accepted, the cycle is done.
+      - id: later-review-inputs
+        skip_if: "{{next.review}} != true"
+        builtin: review.inputs
+        with:
+          role: reviewer
+          cycle: "{{cycle.cycle}}"
+        capture: laterin
+
+      - id: later-review-prompt
+        skip_if: "{{next.review}} != true"
+        builtin: prompt.compose
+        with:
+          skill: code-review
+          role: reviewer
+          class: read-only
+          schema: findings
+          answer: "review-{{cycle.cycle}}.json"
+          inputs: "{{laterin.inputs}}"
+          note: "{{laterin.note}}"
+        capture: laterp
+
+      - id: later-review
+        skip_if: "{{next.review}} != true"
+        agent: reviewer
+        mode: autonomous
+        autonomous_backend: headless
+        session: new
+        prompt: "{{laterp.prompt}}"
+        read_only:
+          schema: "{{laterp.schema}}"
+          answer: "{{laterp.answer}}"
+
+      - id: later-bind
+        skip_if: "{{next.review}} != true"
+        builtin: review.bind
+        with:
+          answer: "review-{{cycle.cycle}}.json"
+          base_sha: "{{laterin.base_sha}}"
+          head_sha: "{{laterin.head_sha}}"
+          cycle: "{{cycle.cycle}}"
+
+      - id: later-challenge-inputs
+        skip_if: "{{next.review}} != true"
+        builtin: review.inputs
+        with:
+          role: challenger
+          cycle: "{{cycle.cycle}}"
+        capture: laterchin
+
+      - id: later-challenge-prompt
+        skip_if: "{{next.review}} != true"
+        builtin: prompt.compose
+        with:
+          skill: challenge-cr
+          role: challenger
+          class: read-only
+          schema: challenge
+          answer: "decisions-{{cycle.cycle}}.json"
+          inputs: "{{laterchin.inputs}}"
+          note: "{{laterchin.note}}"
+        capture: laterchp
+
+      - id: later-challenge
+        skip_if: "{{next.review}} != true"
+        agent: challenger
+        mode: autonomous
+        autonomous_backend: headless
+        session: new
+        prompt: "{{laterchp.prompt}}"
+        read_only:
+          schema: "{{laterchp.schema}}"
+          answer: "{{laterchp.answer}}"
+
+      - id: later-select
+        skip_if: "{{next.review}} != true"
+        builtin: review.select
+        with:
+          cycle: "{{cycle.cycle}}"
+        capture: later
+        break_if: "{{later.done}} == true"

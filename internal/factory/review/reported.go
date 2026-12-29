@@ -26,11 +26,15 @@ import (
 //
 //   - A reported problem goes to the next review, which makes it a finding or
 //     rejects it with a reason: the implementation's to the run's review, a
-//     remediation's to the review of the run's re-run, as no review follows
-//     a remediation in the run. reported-problems.json, in the run folder,
-//     keeps each one with its outcome: a new review's binding removes the
-//     remediation handoffs that reported them. review.readiness refuses while
-//     one has no outcome, and the readiness comment lists each with it.
+//     remediation's to the later review the run makes once the accepted
+//     findings are resolved (#338). The reviewer also gets the problems
+//     that have an outcome, so a reworded one is rejected as decided. In a
+//     run pinned before the later review, a remediation's goes to the review
+//     of the next run on the pull request. reported-problems.json, in the
+//     run folder, keeps each one with its outcome: a new review's binding
+//     removes the remediation handoffs that reported them. review.readiness
+//     refuses while one has no outcome, and the readiness comment lists each
+//     with it.
 //   - The criteria not confirmed go to the issue's record under the
 //     ProdCaptain home (package criteria), which outlives the run: the run's
 //     result lists them as not confirmed, after the merge too, until
@@ -235,16 +239,72 @@ func pendingInput(s Reports) (*inputFile, string, error) {
 	return &inputFile{ReportedFile, data}, note, nil
 }
 
+// DecidedFile is the reviewer's input of the reported problems that have an
+// outcome already, with it (#338).
+const DecidedFile = "decided-problems.json"
+
+// decidedInput is the reviewer's input of the problems that have an outcome,
+// with their reasons, and the note on them; none when no problem has one.
+func decidedInput(s Reports) (*inputFile, string, error) {
+	type item struct {
+		ID      string `json:"id"`
+		From    string `json:"from"`
+		Problem string `json:"problem"`
+		Outcome string `json:"outcome"`
+		Reason  string `json:"reason"`
+	}
+	items := []item{}
+	for _, p := range s.Problems {
+		if p.Outcome != nil {
+			items = append(items, item{p.ID, p.From, p.Problem, *p.Outcome, p.Reason})
+		}
+	}
+	if len(items) == 0 {
+		return nil, "", nil
+	}
+	data, err := json.MarshalIndent(items, "", "  ")
+	if err != nil {
+		return nil, "", err
+	}
+	note := fmt.Sprintf(" %s lists the problems a review already gave an outcome, with its reason: reject a problem that says the same as one of them, in other words too, as already decided, naming that ID in the reason.", DecidedFile)
+	return &inputFile{DecidedFile, data}, note, nil
+}
+
 // recordOutcomes checks that the reviewer's answer gives exactly one outcome
-// for each problem with none, and records them in reported-problems.json.
+// for each problem with none, and records them in reported-problems.json. An
+// outcome it recorded already, as before a step that a resume runs again, is
+// given again as it was.
 func recordOutcomes(runDir string, s Reports, given []ProblemOutcome) error {
-	pending := map[string]bool{}
-	for _, p := range s.pending() {
-		pending[p.ID] = true
+	outcomes, err := checkOutcomes(s, given)
+	if err != nil || len(outcomes) == 0 {
+		return err
+	}
+	for i, p := range s.Problems {
+		if o, ok := outcomes[p.ID]; ok {
+			outcome := o.Outcome
+			s.Problems[i].Outcome, s.Problems[i].Reason = &outcome, o.Reason
+		}
+	}
+	return stateio.WriteJSONDurable(runDirPath(runDir, ReportedFile), s)
+}
+
+// checkOutcomes is recordOutcomes' check: the new outcomes the answer gives,
+// by problem ID, one for each problem with none.
+func checkOutcomes(s Reports, given []ProblemOutcome) (map[string]ProblemOutcome, error) {
+	pending, recorded := map[string]bool{}, map[ProblemOutcome]bool{}
+	for _, p := range s.Problems {
+		if p.Outcome == nil {
+			pending[p.ID] = true
+		} else {
+			recorded[ProblemOutcome{p.ID, *p.Outcome, p.Reason}] = true
+		}
 	}
 	outcomes := map[string]ProblemOutcome{}
 	var unknown []string
 	for _, o := range given {
+		if recorded[o] {
+			continue
+		}
 		if !pending[o.ID] {
 			unknown = append(unknown, o.ID)
 			continue
@@ -258,18 +318,9 @@ func recordOutcomes(runDir string, s Reports, given []ProblemOutcome) error {
 		}
 	}
 	if len(unknown) > 0 || len(missing) > 0 {
-		return fmt.Errorf("the reviewer must give one outcome for each reported problem with none: missing %s; not asked %s", orNone(sorted(missing)), orNone(unknown))
+		return nil, fmt.Errorf("the reviewer must give one outcome for each reported problem with none: missing %s; not asked %s", orNone(sorted(missing)), orNone(unknown))
 	}
-	if len(outcomes) == 0 {
-		return nil
-	}
-	for i, p := range s.Problems {
-		if o, ok := outcomes[p.ID]; ok {
-			outcome := o.Outcome
-			s.Problems[i].Outcome, s.Problems[i].Reason = &outcome, o.Reason
-		}
-	}
-	return stateio.WriteJSONDurable(runDirPath(runDir, ReportedFile), s)
+	return outcomes, nil
 }
 
 func sorted(ids []string) []string {

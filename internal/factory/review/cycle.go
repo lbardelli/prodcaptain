@@ -41,7 +41,15 @@ import (
 //   - review.next, after cycle n's verification: ends the cycle when every
 //     accepted finding is resolved, fails the run when the verifier found
 //     what another cycle can't fix or when the budget is spent, and otherwise
-//     lets the next cycle start.
+//     lets the next cycle start. With every accepted finding resolved and a
+//     problem a fix round reported with no outcome yet, it asks for a later
+//     review instead (#338, J3.8).
+//   - the later review, after cycle n: review.inputs, review.bind and
+//     review.select with the cycle. A fresh reviewer gives each such problem
+//     its outcome, a fresh challenger decides the findings it makes, and
+//     review.select adds the accepted ones to the selection: the next cycle,
+//     within the same budget, fixes them. The earlier findings, decisions,
+//     verifications and problem outcomes all stay.
 //   - review.readiness: writes readiness.json, the head the operator approves
 //     by merging the PR: the PR's recorded head, its tree certified by the
 //     required checks, after a cycle within the budget resolved every
@@ -84,6 +92,19 @@ const (
 // VerificationFile is cycle n's verification (schema verification), the
 // verifier's answer, in the run folder.
 func VerificationFile(n int) string { return fmt.Sprintf(prompt.AnswersDir+"/verification-%d.json", n) }
+
+// LaterFindingsFile is the bound later review after cycle n (schema
+// findings), in the run folder (#338).
+func LaterFindingsFile(n int) string { return fmt.Sprintf("findings-%d.json", n) }
+
+// LaterDecisionsFile is the challenger's decisions on the later review after
+// cycle n (schema challenge), its answer, in the run folder.
+func LaterDecisionsFile(n int) string { return fmt.Sprintf(prompt.AnswersDir+"/decisions-%d.json", n) }
+
+// LaterReviewKey is review.next's input that says the workflow runs a later
+// review: a snapshot from before #338 has none, and readiness then waits for
+// the next run's review, as it did.
+const LaterReviewKey = "later_review"
 
 // RemediationFile is the name of cycle n's delivered remediation (schema
 // remediation) in the run folder.
@@ -208,6 +229,35 @@ type Cycle struct {
 	// park, so the operator's work is checked again (#326).
 	Parked int `json:"parked,omitempty"`
 	Extra  int `json:"extra,omitempty"`
+	// Later is each later review, of the problems fix rounds reported
+	// (#338). Accepted, Rejected and Forced hold its findings too, and the
+	// record of the cycle it followed holds the ones it accepted as
+	// unresolved: the next cycle fixes them.
+	Later []LaterReview `json:"later,omitempty"`
+}
+
+// LaterReview is the later review after cycle Cycle: the head it reviewed,
+// the SHA-256 of its bound findings (LaterFindingsFile) and decisions
+// (LaterDecisionsFile) when they were selected, and what it accepted, forced
+// and rejected.
+type LaterReview struct {
+	Cycle           int      `json:"cycle"`
+	Reviewed        Reviewed `json:"reviewed"`
+	FindingsSHA256  string   `json:"findings_sha256"`
+	DecisionsSHA256 string   `json:"decisions_sha256"`
+	Accepted        []string `json:"accepted"`
+	Rejected        []string `json:"rejected"`
+	Forced          []string `json:"forced"`
+}
+
+// laterAt is the later review after cycle n, or nil.
+func laterAt(c *Cycle, n int) *LaterReview {
+	for i := range c.Later {
+		if c.Later[i].Cycle == n {
+			return &c.Later[i]
+		}
+	}
+	return nil
 }
 
 // budgetOf is the cycles c allows: the pinned budget, and those a resume
@@ -375,12 +425,15 @@ func (r *reviewRun) read(name, kind string, v any, next string) error {
 }
 
 // findings reads the bound review.
-func (r *reviewRun) findings() (*Findings, error) {
+func (r *reviewRun) findings() (*Findings, error) { return r.findingsAt(FindingsFile) }
+
+// findingsAt reads the bound review in the run folder's file name.
+func (r *reviewRun) findingsAt(name string) (*Findings, error) {
 	var f Findings
 	next := r.resumeAfter("run the review step")
-	err := r.read(FindingsFile, "findings", &f, next)
+	err := r.read(name, "findings", &f, next)
 	if errors.Is(err, fs.ErrNotExist) || (err == nil && f.Reviewed == nil) {
-		return nil, r.refuse(next, "no bound review in %s", FindingsFile)
+		return nil, r.refuse(next, "no bound review in %s", name)
 	}
 	return &f, err
 }
@@ -389,11 +442,15 @@ func (r *reviewRun) findings() (*Findings, error) {
 // other decision is refused before the schema is applied, so a run whose
 // snapshot still allows one is refused too: nothing would show such a
 // finding.
-func (r *reviewRun) decisions() (*Decisions, error) {
-	again := "run the challenge step again: " + r.in.AbandonThenRerun()
-	data, err := os.ReadFile(r.path(DecisionsFile)) // #nosec G304 -- the run's own folder
+func (r *reviewRun) decisions() (*Decisions, error) { return r.decisionsAt(DecisionsFile) }
+
+// decisionsAt reads the decisions in the run folder's file name, as
+// decisions does.
+func (r *reviewRun) decisionsAt(name string) (*Decisions, error) {
+	again := r.challengeAgain(name)
+	data, err := os.ReadFile(r.path(name)) // #nosec G304 -- the run's own folder
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, r.refuse(r.resumeAfter("run the challenge step"), "no %s", DecisionsFile)
+		return nil, r.refuse(r.resumeAfter("run the challenge step"), "no %s", name)
 	}
 	if err != nil {
 		return nil, err
@@ -408,7 +465,7 @@ func (r *reviewRun) decisions() (*Decisions, error) {
 		}
 	}
 	var d Decisions
-	if err := r.read(DecisionsFile, "challenge", &d, again); err != nil {
+	if err := r.read(name, "challenge", &d, again); err != nil {
 		return nil, err
 	}
 	return &d, nil
@@ -417,11 +474,37 @@ func (r *reviewRun) decisions() (*Decisions, error) {
 // load reads the bound review and the effective decisions, which must cover
 // exactly the findings' IDs.
 func (r *reviewRun) load() (*Findings, *Decisions, error) {
-	f, err := r.findings()
+	return r.loadAt(FindingsFile, DecisionsFile)
+}
+
+// all reads every review of the selection c and its decisions: the first
+// review's, then each later review's (#338), in the order they were made.
+// The findings keep the first review's reviewed range, from which every
+// cycle's verification starts.
+func (r *reviewRun) all(c *Cycle) (*Findings, *Decisions, error) {
+	f, d, err := r.load()
 	if err != nil {
 		return nil, nil, err
 	}
-	d, err := r.decisions()
+	for _, l := range c.Later {
+		lf, ld, err := r.loadAt(LaterFindingsFile(l.Cycle), LaterDecisionsFile(l.Cycle))
+		if err != nil {
+			return nil, nil, err
+		}
+		f.Findings = append(f.Findings, lf.Findings...)
+		d.Decisions = append(d.Decisions, ld.Decisions...)
+	}
+	return f, d, nil
+}
+
+// loadAt is load of the review and decisions in the run folder's files
+// findings and decisions.
+func (r *reviewRun) loadAt(findings, decisions string) (*Findings, *Decisions, error) {
+	f, err := r.findingsAt(findings)
+	if err != nil {
+		return nil, nil, err
+	}
+	d, err := r.decisionsAt(decisions)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -437,10 +520,20 @@ func (r *reviewRun) load() (*Findings, *Decisions, error) {
 	slices.Sort(ids)
 	slices.Sort(got)
 	if !slices.Equal(ids, got) {
-		return nil, nil, r.refuse("run the challenge step again: "+r.in.AbandonThenRerun(),
+		return nil, nil, r.refuse(r.challengeAgain(decisions),
 			"the decisions (%s) do not cover exactly the findings (%s)", orNone(got), orNone(ids))
 	}
 	return f, d, nil
+}
+
+// challengeAgain is the next action that has the challenge whose decisions
+// are the run folder's file name made again: a later review's (#338) with
+// laterAgain, the first review's with the run run again.
+func (r *reviewRun) challengeAgain(name string) string {
+	if name != DecisionsFile {
+		return "run the later review again: " + r.laterAgain()
+	}
+	return "run the challenge step again: " + r.in.AbandonThenRerun()
 }
 
 // budget is the run's pinned remediation budget, with every later pin change
@@ -485,7 +578,11 @@ func (r *reviewRun) state() (*Cycle, error) {
 	if err := json.Unmarshal(data, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", r.path(CycleFile), err)
 	}
-	for name, want := range map[string]string{FindingsFile: c.FindingsSHA256, DecisionsFile: c.DecisionsSHA256} {
+	selected := map[string]string{FindingsFile: c.FindingsSHA256, DecisionsFile: c.DecisionsSHA256}
+	for _, l := range c.Later {
+		selected[LaterFindingsFile(l.Cycle)], selected[LaterDecisionsFile(l.Cycle)] = l.FindingsSHA256, l.DecisionsSHA256
+	}
+	for name, want := range selected {
 		sum, err := fileSHA256(r.path(name))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
@@ -522,10 +619,34 @@ func cycle(in steps.Input) (int, error) {
 	return 0, errors.New("give the cycle as with.cycle (from 1) or with.index (a loop's index, from 0)")
 }
 
+// decide splits d's decisions on f's findings into the accepted, the forced
+// among them and the rejected. A blocking finding the challenge rejected is
+// accepted all the same, with its own remedy: a rejection narrows none.
+func decide(f *Findings, d *Decisions) (accepted, forced, rejected []string) {
+	accepted, forced, rejected = []string{}, []string{}, []string{}
+	why := blocking(f)
+	for _, x := range d.Decisions {
+		switch {
+		case x.Decision == Accepted:
+			accepted = append(accepted, x.FindingID)
+		case why[x.FindingID] != "":
+			accepted = append(accepted, x.FindingID)
+			forced = append(forced, x.FindingID)
+		default:
+			rejected = append(rejected, x.FindingID)
+		}
+	}
+	return accepted, forced, rejected
+}
+
 // selectFindings is review.select. It runs after the challenge, at the
 // reviewed head. A finding that cites the technology set or a SEC-<n> is
-// accepted whatever the challenge decided, and recorded as forced.
+// accepted whatever the challenge decided, and recorded as forced. With
+// with.cycle, it selects the later review after that cycle (selectLater).
 func (r *reviewRun) selectFindings() (steps.Result, error) {
+	if r.in.With["cycle"] != "" {
+		return r.selectLater()
+	}
 	f, d, err := r.load()
 	if err != nil {
 		return steps.Result{}, err
@@ -546,30 +667,22 @@ func (r *reviewRun) selectFindings() (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	c := Cycle{V: 1, Reviewed: *f.Reviewed, FindingsSHA256: fsum, DecisionsSHA256: sum, Accepted: []string{}, Rejected: []string{}, Forced: []string{}, Cycles: []CycleRecord{}}
-	// A blocking finding the challenge rejected is accepted all the same,
-	// with its own remedy: a rejection narrows none.
-	why := blocking(f)
-	for _, x := range d.Decisions {
-		switch {
-		case x.Decision == Accepted:
-			c.Accepted = append(c.Accepted, x.FindingID)
-		case why[x.FindingID] != "":
-			c.Accepted = append(c.Accepted, x.FindingID)
-			c.Forced = append(c.Forced, x.FindingID)
-		default:
-			c.Rejected = append(c.Rejected, x.FindingID)
-		}
-	}
-	// A resume of the same review keeps the budget, the cycles it counted and
-	// their evidence. A new selection starts with none: an earlier
-	// selection's evidence is removed before review-cycle.json names the new
-	// one, so an interrupted select removes it again on resume.
+	c := Cycle{V: 1, Reviewed: *f.Reviewed, FindingsSHA256: fsum, DecisionsSHA256: sum, Cycles: []CycleRecord{}}
+	c.Accepted, c.Forced, c.Rejected = decide(f, d)
+	// A resume of the same review keeps the budget, the cycles it counted,
+	// the later reviews and their evidence. A new selection starts with none:
+	// an earlier selection's evidence is removed before review-cycle.json
+	// names the new one, so an interrupted select removes it again on resume.
 	var old Cycle
 	if data, err := os.ReadFile(r.path(CycleFile)); err == nil && json.Unmarshal(data, &old) == nil && // #nosec G304 -- the run's own folder
 		old.Reviewed == c.Reviewed && old.FindingsSHA256 == c.FindingsSHA256 && old.DecisionsSHA256 == c.DecisionsSHA256 {
 		c.Budget, c.Cycles, c.Outcome = old.Budget, old.Cycles, old.Outcome
-		c.Unconfirmed, c.Parked, c.Extra = old.Unconfirmed, old.Parked, old.Extra
+		c.Unconfirmed, c.Parked, c.Extra, c.Later = old.Unconfirmed, old.Parked, old.Extra, old.Later
+		for _, l := range c.Later {
+			c.Accepted = append(c.Accepted, l.Accepted...)
+			c.Forced = append(c.Forced, l.Forced...)
+			c.Rejected = append(c.Rejected, l.Rejected...)
+		}
 	} else {
 		if c.Budget, err = r.budget(); err != nil {
 			return steps.Result{}, err
@@ -604,14 +717,127 @@ func (r *reviewRun) selectFindings() (steps.Result, error) {
 	return steps.Result{Outcome: steps.OK(), Output: c, Captures: captures}, nil
 }
 
+// selectLater is review.select of the later review after cycle n (#338),
+// which review.next asked for when cycle n resolved every accepted finding
+// and a fix round reported a problem with no outcome. It runs after that
+// review's challenge, at the head cycle n ended on, and adds its findings to
+// the selection, decided as the first review's are: the next cycle fixes the
+// accepted ones, within the same budget, and every cycle's verification
+// checks them with the earlier ones. It records the outcomes the review gave
+// the reported problems. The earlier findings, decisions, verifications and
+// problem outcomes stay. It is done when it accepted none:
+// a rejection uses no cycle. It fails the run with
+// remediation_budget_exhausted, naming them, when it accepted some and cycle
+// n was the last the budget allows. A resume after it recorded the selection
+// reads it back, so it is never made twice.
+func (r *reviewRun) selectLater() (steps.Result, error) {
+	n, err := cycle(r.in)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	c, err := r.state()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if l := laterAt(c, n); l != nil {
+		f, err := r.findingsAt(LaterFindingsFile(n))
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if err := r.recordLater(f); err != nil {
+			return steps.Result{}, err
+		}
+		return r.laterSelected(c, *l)
+	}
+	if len(c.Cycles) == 0 || c.Cycles[len(c.Cycles)-1].Cycle != n {
+		return steps.Result{}, r.refuse(r.resumeAfter(fmt.Sprintf("run review.next for cycle %d", n)),
+			"no later review follows cycle %d: it is not the last cycle %s records", n, CycleFile)
+	}
+	f, d, err := r.loadAt(LaterFindingsFile(n), LaterDecisionsFile(n))
+	if err != nil {
+		return steps.Result{}, err
+	}
+	head, err := r.head()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if head != f.Reviewed.HeadSHA {
+		return steps.Result{}, r.refuse(r.resumeAfter("restore HEAD to "+f.Reviewed.HeadSHA)+"; or "+r.in.AbandonThenRerun(),
+			"stale findings: HEAD moved (reviewed %s, now %s)", f.Reviewed.HeadSHA, head)
+	}
+	for _, x := range f.Findings {
+		if x.ID != nil && (slices.Contains(c.Accepted, *x.ID) || slices.Contains(c.Rejected, *x.ID)) {
+			return steps.Result{}, r.refuse("run the later review again: "+r.laterAgain(),
+				"%s of %s is a finding an earlier review made", *x.ID, LaterFindingsFile(n))
+		}
+	}
+	l := LaterReview{Cycle: n, Reviewed: *f.Reviewed}
+	if l.FindingsSHA256, err = fileSHA256(r.path(LaterFindingsFile(n))); err != nil {
+		return steps.Result{}, err
+	}
+	if l.DecisionsSHA256, err = fileSHA256(r.path(LaterDecisionsFile(n))); err != nil {
+		return steps.Result{}, err
+	}
+	l.Accepted, l.Forced, l.Rejected = decide(f, d)
+	c.Later = append(c.Later, l)
+	c.Accepted = append(c.Accepted, l.Accepted...)
+	c.Forced = append(c.Forced, l.Forced...)
+	c.Rejected = append(c.Rejected, l.Rejected...)
+	// Cycle n leaves them unresolved: the next cycle starts with them.
+	last := &c.Cycles[len(c.Cycles)-1]
+	last.Unresolved = append(nonNil(last.Unresolved), l.Accepted...)
+	if err := r.writeState(c); err != nil {
+		return steps.Result{}, err
+	}
+	if err := r.recordLater(f); err != nil {
+		return steps.Result{}, err
+	}
+	return r.laterSelected(c, l)
+}
+
+// recordLater records the problem outcomes the later review f gives, once it
+// is selected; a resume records them again as they were.
+func (r *reviewRun) recordLater(f *Findings) error {
+	if ok, err := r.reportsProblems(); err != nil || !ok {
+		return err
+	}
+	s, err := gatherReported(r.in.RunDir)
+	if err != nil {
+		return err
+	}
+	if err := recordOutcomes(r.in.RunDir, s, f.ReportedProblems); err != nil {
+		return r.refuse("run the later review again: "+r.laterAgain(), "%v", err)
+	}
+	return nil
+}
+
+// laterSelected is the result of the later review l's selection.
+func (r *reviewRun) laterSelected(c *Cycle, l LaterReview) (steps.Result, error) {
+	if len(l.Accepted) > 0 && l.Cycle >= budgetOf(c) {
+		return steps.Result{}, r.exhausted(c, l.Accepted)
+	}
+	captures := map[string]string{
+		"cycle":          strconv.Itoa(l.Cycle),
+		"done":           strconv.FormatBool(len(l.Accepted) == 0),
+		"accepted_count": strconv.Itoa(len(l.Accepted)),
+		"rejected_count": strconv.Itoa(len(l.Rejected)),
+		"accepted":       strings.Join(l.Accepted, " "),
+		"forced":         strings.Join(l.Forced, " "),
+		"budget":         strconv.Itoa(budgetOf(c)),
+		"reviewed_head":  l.Reviewed.HeadSHA,
+	}
+	return steps.Result{Outcome: steps.OK(), Output: l, Captures: captures}, nil
+}
+
 // removeEvidence removes every cycle's verification, remediation and
-// remediation handoff, and the readiness and summary records made from them:
-// they count only for the selection that produced them. The step that ends
-// the new selection writes the records again.
+// remediation handoff, every later review and its decisions, and the
+// readiness and summary records made from them: they count only for the
+// selection that produced them. The step that ends the new selection writes
+// the records again.
 func (r *reviewRun) removeEvidence() error {
 	names := []string{ReadinessFile, SummaryFile}
 	for n := 1; n <= schema.Budgets["remediation"].Ceiling; n++ {
-		names = append(names, VerificationFile(n), RemediationFile(n), RemediationHandoffFile(n))
+		names = append(names, VerificationFile(n), RemediationFile(n), RemediationHandoffFile(n), LaterFindingsFile(n), LaterDecisionsFile(n))
 	}
 	for _, name := range names {
 		if err := os.Remove(r.path(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -661,9 +887,15 @@ func (r *reviewRun) prompt() (steps.Result, error) {
 	if n > budgetOf(c) {
 		return steps.Result{}, r.exhausted(c, unresolvedSoFar(c))
 	}
-	f, d, err := r.load()
+	f, d, err := r.all(c)
 	if err != nil {
 		return steps.Result{}, err
+	}
+	// The findings the later review after cycle n-1 accepted have no
+	// verdict yet: no cycle has fixed them.
+	var fresh []string
+	if l := laterAt(c, n-1); l != nil {
+		fresh = l.Accepted
 	}
 	start, err := r.cycleStart(c, n)
 	if err != nil {
@@ -704,7 +936,7 @@ func (r *reviewRun) prompt() (steps.Result, error) {
 		if s, ok := narrowed[*x.ID]; ok {
 			e.Remedy = s
 		}
-		if n > 1 {
+		if n > 1 && !slices.Contains(fresh, *x.ID) {
 			e.PreviousVerdict, e.PreviousEvidence = verdicts[*x.ID], evidence[*x.ID]
 			if e.PreviousVerdict == "" {
 				e.PreviousVerdict = "missing"
@@ -806,6 +1038,14 @@ func (r *reviewRun) unexplained(f *Findings, c *Cycle, head string, v *Verificat
 // With no finding accepted, the cycle is done whatever the budget, and no
 // remediation cycle is recorded. A cycle beyond the budget is refused, and
 // nothing is recorded for it.
+//
+// With every accepted finding resolved, a problem a step reported with no
+// outcome yet, which only a fix round can have reported since the first
+// review, makes the cycle not done: the captured review is true, and the
+// workflow's later review gives each its outcome (#338, J3.8). That needs no
+// cycle of the budget. Only a workflow that runs a later review says so,
+// with LaterReviewKey: one pinned before it ends the cycle, and readiness
+// waits for the next run's review.
 func (r *reviewRun) next() (steps.Result, error) {
 	n, err := cycle(r.in)
 	if err != nil {
@@ -816,7 +1056,7 @@ func (r *reviewRun) next() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	if len(c.Accepted) == 0 {
-		captures := map[string]string{"cycle": strconv.Itoa(n), "done": "true", "unresolved": "", "unresolved_count": "0"}
+		captures := map[string]string{"cycle": strconv.Itoa(n), "done": "true", "review": "false", "unresolved": "", "unresolved_count": "0"}
 		return steps.Result{Outcome: steps.OK(), Output: map[string]any{"cycle": n, "done": true}, Captures: captures}, nil
 	}
 	if n > budgetOf(c) {
@@ -828,7 +1068,7 @@ func (r *reviewRun) next() (steps.Result, error) {
 	if c.Parked == n {
 		return r.afterOperator(c, n)
 	}
-	f, _, err := r.load()
+	f, _, err := r.all(c)
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -884,13 +1124,22 @@ func (r *reviewRun) next() (steps.Result, error) {
 	if !done && n >= budgetOf(c) {
 		return steps.Result{}, r.exhausted(c, unresolved)
 	}
+	var reported []string
+	if done && r.in.With[LaterReviewKey] == "true" {
+		if reported, err = r.pendingProblems(); err != nil {
+			return steps.Result{}, err
+		}
+	}
+	later := len(reported) > 0
 	c.Outcome = nil
 	if err := r.writeState(c); err != nil {
 		return steps.Result{}, err
 	}
 	captures := map[string]string{
 		"cycle":            strconv.Itoa(n),
-		"done":             strconv.FormatBool(done),
+		"done":             strconv.FormatBool(done && !later),
+		"review":           strconv.FormatBool(later),
+		"problems":         strings.Join(reported, " "),
 		"unresolved":       strings.Join(unresolved, " "),
 		"unresolved_count": strconv.Itoa(len(unresolved)),
 	}
@@ -898,6 +1147,24 @@ func (r *reviewRun) next() (steps.Result, error) {
 		captures["next_cycle"] = strconv.Itoa(n + 1)
 	}
 	return steps.Result{Outcome: steps.OK(), Output: rec, Captures: captures}, nil
+}
+
+// pendingProblems is the IDs of the reported problems with no outcome yet,
+// none when the run's snapshot has no place for an outcome.
+func (r *reviewRun) pendingProblems() ([]string, error) {
+	ok, err := r.reportsProblems()
+	if err != nil || !ok {
+		return nil, err
+	}
+	s, err := gatherReported(r.in.RunDir)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, p := range s.pending() {
+		ids = append(ids, p.ID)
+	}
+	return ids, nil
 }
 
 // unresolvedAt is what cycle n started with: what cycle n-1 left unresolved,
@@ -976,7 +1243,7 @@ func (r *reviewRun) parkForOperator(c *Cycle, n int, review *handoff.Review, unr
 	}
 	reason := "no step of the run can fix " + strings.Join(unresolved, " ") + ", which needs the operator: " + strings.Join(named, "; ")
 	next := strings.Join(todo, "; ") + "; then `prodcaptain resume " + r.in.RunID() + "`: the next fix round and its verifier check " + strings.Join(unresolved, " ") + " again, and the run goes on"
-	captures := map[string]string{"cycle": strconv.Itoa(n), "done": "false", "unresolved": strings.Join(unresolved, " "), "unresolved_count": strconv.Itoa(len(unresolved))}
+	captures := map[string]string{"cycle": strconv.Itoa(n), "done": "false", "review": "false", "unresolved": strings.Join(unresolved, " "), "unresolved_count": strconv.Itoa(len(unresolved))}
 	return steps.Result{Outcome: steps.Blocked(reason, next), Output: CycleRecord{Cycle: n, Unresolved: unresolved}, Captures: captures}, true, nil
 }
 
@@ -1001,7 +1268,7 @@ func (r *reviewRun) afterOperator(c *Cycle, n int) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	captures := map[string]string{
-		"cycle": strconv.Itoa(n), "done": "false", "next_cycle": strconv.Itoa(n + 1),
+		"cycle": strconv.Itoa(n), "done": "false", "review": "false", "next_cycle": strconv.Itoa(n + 1),
 		"unresolved": strings.Join(rec.Unresolved, " "), "unresolved_count": strconv.Itoa(len(rec.Unresolved)),
 	}
 	return steps.Result{Outcome: steps.OK(), Output: rec, Captures: captures}, nil
@@ -1019,6 +1286,21 @@ func (r *reviewRun) byHand() string {
 	}
 	return SummaryFile + " in the run folder; correct " + what + " by hand, then end this run with `prodcaptain abandon " + r.in.RunID() +
 		"` and review it again with " + review + ", which runs only its checks and review again"
+}
+
+// laterAgain is the next action that has a refused later review (#338)
+// made again. A fix round has pushed to the open pull request by then: it is
+// reviewed again with review-pr, which runs only its checks and review
+// again, never the whole delivery. With no pull request recorded, the run is
+// run again.
+func (r *reviewRun) laterAgain() string {
+	l, err := deliver.ReadLedger(r.in.RunDir)
+	if err != nil || l.PR == nil || l.PR.Number == 0 {
+		return r.in.AbandonThenRerun()
+	}
+	n := strconv.Itoa(l.PR.Number)
+	return "end this run with `prodcaptain abandon " + r.in.RunID() + "`, then `prodcaptain run review-pr pr=" + n +
+		"`, which runs only the checks and the review of pull request #" + n + " again"
 }
 
 // exhausted fails the run: the budget is spent with findings unresolved.
@@ -1047,7 +1329,7 @@ func (r *reviewRun) fail(c *Cycle, reason string, unresolved []string, next stri
 	if _, err := writeSummary(r.ctx, r.in, summaryOptions{outcome: outcome, reason: reason, unresolved: unresolved, file: SummaryFile}); err != nil {
 		return err
 	}
-	captures := map[string]string{"done": "false", "unresolved": strings.Join(unresolved, ","), "unresolved_count": strconv.Itoa(len(unresolved))}
+	captures := map[string]string{"done": "false", "review": "false", "unresolved": strings.Join(unresolved, ","), "unresolved_count": strconv.Itoa(len(unresolved))}
 	return &stop{reason: reason, next: next, output: Failure{Outcome: outcome, Reason: reason, Unresolved: unresolved, Next: next}, captures: captures}
 }
 
@@ -1116,7 +1398,7 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 	if c.Outcome != nil && *c.Outcome == "failed" {
 		return steps.Result{}, r.refuse("read "+r.byHand(), "not ready: the review cycle failed")
 	}
-	f, _, err := r.load()
+	f, _, err := r.all(c)
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -1155,7 +1437,9 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 		problems = append(problems, fmt.Sprintf("the head pushed to the PR, %s, is not HEAD %s", ledger.Pushed, head))
 	}
 	// Each problem a step reported and didn't fix needs the outcome a review
-	// gives it (J3.8): one reported by the last remediation has none yet.
+	// gives it (J3.8). The later review gives one a fix round reported its
+	// outcome (#338); in a run pinned before it, one reported by the last
+	// remediation has none yet.
 	var reports Reports
 	if ok, err := r.reportsProblems(); err != nil {
 		return steps.Result{}, err
@@ -1190,9 +1474,10 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 		next = "read each failed check's output in the run folder's " + checks.CertDir + "/" + tree + "/ and fix its cause, then run it again with `prodcaptain rerun " + r.in.RunID() + "`"
 	}
 	if len(pendingIDs) > 0 && len(failed) == 0 {
-		// No review follows a remediation in this run. The next run on the
-		// pull request reviews it and receives each problem this run left with
-		// no outcome (#289, gatherReported). With its checks passed, that is
+		// No review followed the remediation in this run, as in a run pinned
+		// before the later review (#338). The next run on the pull request
+		// reviews it and receives each problem this run left with no outcome
+		// (#289, gatherReported). With its checks passed, that is
 		// review-pr, which runs only the checks and the review again, never the
 		// whole delivery (J3.8, #326); with no pull request, the re-run.
 		next = "the problems are in " + ReportedFile + " in the run folder; `prodcaptain rerun " + r.in.RunID() + "` starts a run whose review gives each one its outcome"

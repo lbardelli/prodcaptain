@@ -677,7 +677,7 @@
       "state": "Approve the contracts",
       "next_step": {
         "headline": "This run needs you: approve the contracts",
-        "line": "Step 26 of 49. The run goes on once you approve them.",
+        "line": "Step 26 of 57. The run goes on once you approve them.",
         "tone": "attention",
         "main": {
           "id": "review",
@@ -742,7 +742,7 @@
       "state": "Running implement",
       "next_step": {
         "headline": "Working on implement",
-        "line": "Step 9 of 50. Nothing for you to do.",
+        "line": "Step 9 of 58. Nothing for you to do.",
         "tone": "working"
       }
     }

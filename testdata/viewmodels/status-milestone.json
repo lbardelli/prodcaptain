@@ -79,7 +79,7 @@
       "changes": []
     },
     "snapshot": {
-      "workflows/README.md": "d7629ac646baad8eb64e26e5adc9b022024497397540937b9f96b817b4c6e9e8",
+      "workflows/README.md": "6419e65529f48f6d77fdd242b1f9504470c865ceb5f80e4626474f142ef20a3a",
       "workflows/approve-contracts-v1.0.yaml": "85887d3441b149a94a74d7d9718d708dc84d47101980bf4bb86bf76bcda8f7f4",
       "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
       "workflows/audit-tests-v1.0.yaml": "1c8f682517127afcd00199f96b106962a0f6965676d81d55ebe2ea0996a18deb",
@@ -92,7 +92,7 @@
       "workflows/plan-to-issues-v1.0.yaml": "cd0684af9f86eaf2e5e5325a449eff6e4b1ad0f0f9275227cdd569676fb31e3f",
       "workflows/project-inception-v1.0.yaml": "a97a70b561c6e5adace15d5d325cf85cabb832b35c1950c37f3b3f3d1dc9d977",
       "workflows/promote-milestone-v1.0.yaml": "dba9cef091abb033e5b29396f7317bd4c43e537db3e312f78723b3bee8472661",
-      "workflows/review-cycle-v1.0.yaml": "b4a8bac13e69e5ad511a07be1cd0a7189f8f7e2131230e0c99abfc9e8e8bd80c",
+      "workflows/review-cycle-v1.0.yaml": "59be6b95117a76fda61c7286fe4bdb924c9f040ac3b2fff89eeb7bdafdee87a4",
       "workflows/review-pr-v1.0.yaml": "33f9bfd72acba760b5b6badb358535bf4bce2500eb30ac4f7bd82c26956fdf5d",
       "workflows/run-skill-v1.0.yaml": "bdb30294b9b008df621c994acd613aed127f8b057737db186e854c8f355c5702",
       "workflows/save-contracts-v1.0.yaml": "3dc6a2daf00b5e06c3bf3e93c8f6ce0b7803ee456bbeb18d9b7c7bb59fc2a04a",
