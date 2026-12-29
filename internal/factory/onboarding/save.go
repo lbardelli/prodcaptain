@@ -608,7 +608,7 @@ func writeSaveHandoff(runDir, summary, base string) error {
 		Assumptions:     []handoff.Assumption{}, FollowUps: []string{},
 		GuideDisposition: &handoff.GuideDisposition{Status: handoff.GuideNotNeeded,
 			Detail: "the files are the contracts approved at the setup's contracts gate and what the setup run wrote with them; the user guide is unchanged"},
-		ProductionEvidence: []handoff.Evidence{}, ReleaseChecksDue: []handoff.ReleaseCheck{}}
+		ProductionEvidence: []handoff.Evidence{}, ReleaseChecksDue: []handoff.ReleaseCheck{}, UnfixedProblems: []string{}, CriteriaNotConfirmed: []string{}}
 	data, err := json.MarshalIndent(h, "", "  ")
 	if err != nil {
 		return err

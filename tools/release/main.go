@@ -1,13 +1,17 @@
 // Command release builds, signs and publishes a ProdCaptain release on the
 // operator's Mac (ADR-010). It is repository tooling and is not shipped.
 //
-//	go run ./tools/release build [-key <path>] <tag>
+//	go run ./tools/release build [-key <path>] -ios=<device type>,<runtime> -avd=<name> <tag>
 //	go run ./tools/release publish <tag>
 //
 // build checks that the tag's SSH signature verifies against
 // release/allowed_signers, that the tag is at origin/main and that the tree
 // is clean. It then runs the profile's full check set, outside the check
-// sandbox, and the secret scan; builds the VSIX, then the binary; and writes
+// sandbox, so the tests the sandbox skips run, and lists each check's
+// skipped tests; and the secret scan. It then runs the live tests of the
+// device tools, on the simulator and the AVD -ios and -avd name, and of the
+// agent CLIs, and refuses unless each one passed (#289). It builds the VSIX,
+// then the binary; and writes
 // the binary, its tarball and checksums.txt to dist/<tag>/, and signs
 // checksums.txt with the release key.
 //
@@ -44,7 +48,7 @@ func main() {
 }
 
 const usage = `usage:
-  go run ./tools/release build [-key <path>] <tag>
+  go run ./tools/release build [-key <path>] -ios=<device type>,<runtime> -avd=<name> <tag>
   go run ./tools/release publish <tag>`
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -55,13 +59,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	cmd := args[0]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var key string
+	var key, ios, avd string
 	if cmd == "build" {
 		def := ""
 		if home, err := os.UserHomeDir(); err == nil {
 			def = filepath.Join(home, ".ssh", "prodcaptain_release")
 		}
 		fs.StringVar(&key, "key", def, "the release key's private half")
+		fs.StringVar(&ios, "ios", "", "the iOS simulator TestDevicesLive runs on: <device type>,<runtime>")
+		fs.StringVar(&avd, "avd", "", "the Android AVD TestDevicesLive runs on")
 	}
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 {
 		fmt.Fprintln(stderr, usage)
@@ -79,7 +85,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	t := &Tool{Dir: top, Out: stdout, Key: key}
+	t := &Tool{Dir: top, Out: stdout, Key: key, IOS: ios, AVD: avd}
 	if cmd == "build" {
 		err = t.Build(ctx, fs.Arg(0))
 	} else {

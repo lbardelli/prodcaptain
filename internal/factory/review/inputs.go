@@ -120,6 +120,24 @@ func (r *reviewRun) inputs() (steps.Result, error) {
 		}
 		files = append(append(files, table), r.copies()...)
 		note = fmt.Sprintf("Review %s..%s. Return `reviewed: null` and `id: null` on every finding: ProdCaptain binds the reviewed range and assigns the IDs.", base, head)
+		// Each problem a step reported and didn't fix, with no outcome yet,
+		// goes to this review (J3.8).
+		if ok, err := r.reportsProblems(); err != nil {
+			return steps.Result{}, err
+		} else if ok {
+			s, err := gatherReported(r.in.RunDir)
+			if err != nil {
+				return steps.Result{}, err
+			}
+			file, ask, err := pendingInput(s)
+			if err != nil {
+				return steps.Result{}, err
+			}
+			if file != nil {
+				files = append(files, *file)
+			}
+			note += ask
+		}
 		captures["base_sha"], captures["head_sha"], sub = base, head, "review"
 	case RoleChallenger:
 		f, err := r.findings()
@@ -505,6 +523,23 @@ func (r *reviewRun) bind() (steps.Result, error) {
 	}
 	if err := r.validate("findings", bound, again); err != nil {
 		return steps.Result{}, err
+	}
+	// Each reported problem with no outcome gets the reviewer's, before the
+	// remediation handoffs that reported them are removed below (J3.8).
+	if ok, err := r.reportsProblems(); err != nil {
+		return steps.Result{}, err
+	} else if ok {
+		s, err := gatherReported(r.in.RunDir)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		var answer Findings
+		if err := json.Unmarshal(bound, &answer); err != nil {
+			return steps.Result{}, r.refuse(again, "the reviewer's answer %s: %v", name, err)
+		}
+		if err := recordOutcomes(r.in.RunDir, s, answer.ReportedProblems); err != nil {
+			return steps.Result{}, r.refuse(again, "%v", err)
+		}
 	}
 	for _, stale := range []string{DecisionsFile, CycleFile, selection.IndependenceFile} {
 		if err := os.Remove(r.path(stale)); err != nil && !errors.Is(err, fs.ErrNotExist) {

@@ -24,5 +24,11 @@
       "verification": "the release tool verifies the tag's signature",
       "timing": "before release"
     }
+  ],
+  "unfixed_problems": [
+    "internal/vm/copy.go follows a linked folder out of the worktree, outside the issue"
+  ],
+  "criteria_not_confirmed": [
+    "The app launches on a real Mac"
   ]
 }

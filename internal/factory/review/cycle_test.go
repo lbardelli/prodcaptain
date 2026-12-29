@@ -98,8 +98,9 @@ func (r *cycleRun) review(t *testing.T, head string) {
 			{"id": f1, "path": "a.txt", "line": 1, "severity": "high", "evidence": "e1", "contract_ref": nil, "problem": "p1", "remedy": "fix everything"},
 			{"id": f2, "path": "b.txt", "line": 2, "severity": "low", "evidence": "e2", "contract_ref": nil, "problem": "p2", "remedy": "r2"},
 		},
-		"assumptions": []map[string]any{{"text": "the review covers the CLI", "source": nil}},
-		"follow_ups":  []string{"review the docs"},
+		"assumptions":       []map[string]any{{"text": "the review covers the CLI", "source": nil}},
+		"follow_ups":        []string{"review the docs"},
+		"reported_problems": []map[string]any{},
 	})
 }
 
@@ -376,7 +377,7 @@ func TestReviewSelectRefusesOtherDecisions(t *testing.T) {
 	})
 	t.Run("an unbound review", func(t *testing.T) {
 		r := newCycleRun(t, 2)
-		r.record(t, FindingsFile, map[string]any{"reviewed": nil, "findings": []any{}, "assumptions": []any{}, "follow_ups": []any{}})
+		r.record(t, FindingsFile, map[string]any{"reviewed": nil, "findings": []any{}, "assumptions": []any{}, "follow_ups": []any{}, "reported_problems": []any{}})
 		r.failed(t, SelectName, nil, "no bound review")
 	})
 }
@@ -998,7 +999,8 @@ func TestReviewReadiness(t *testing.T) {
 	comment := res.Captures["comment"]
 	for _, want := range []string{
 		"Pull request #12 is ready at `" + ledger.Pushed + "`",
-		"### Checks on the head tree `" + tree + "`\n- `go-test`: PASS\n- `lint` (optional): stale (it ran under the profile with sha256 " + strings.Repeat("0", 64) + ", and the profile is now ",
+		// A record with no skipped tests beside it has them unknown (#289).
+		"### Checks on the head tree `" + tree + "`\n- `go-test`: PASS; skipped tests unknown: its result has no record of them\n- `lint` (optional): stale (it ran under the profile with sha256 " + strings.Repeat("0", 64) + ", and the profile is now ",
 		"\n- `secret-scan`: PASS\n",
 		"- F-1 (high, `a.txt:1`): p1: accepted; resolved\n- F-2 (low, `b.txt:2`): p2: rejected\n",
 		"### User guide\n- handoff: updated: Runs: claims\n- remediation cycle 1: not recorded\n",

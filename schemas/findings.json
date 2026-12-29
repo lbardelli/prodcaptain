@@ -6,7 +6,8 @@
     "reviewed",
     "findings",
     "assumptions",
-    "follow_ups"
+    "follow_ups",
+    "reported_problems"
   ],
   "properties": {
     "reviewed": {
@@ -109,6 +110,33 @@
       "type": "array",
       "items": {
         "type": "string"
+      }
+    },
+    "reported_problems": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "outcome",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "finding",
+              "rejected"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
       }
     }
   }

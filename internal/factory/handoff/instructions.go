@@ -49,7 +49,9 @@ const (
   "follow_ups": [],
   "guide_disposition": {"status": "not_needed", "detail": "No user-facing change."},
   "production_evidence": [],
-  "release_checks_due": []
+  "release_checks_due": [],
+  "unfixed_problems": [],
+  "criteria_not_confirmed": []
 }`
 	ExampleBlocked = `{
   "status": "blocked",
@@ -62,9 +64,15 @@ const (
   "follow_ups": [],
   "guide_disposition": null,
   "production_evidence": [],
-  "release_checks_due": []
+  "release_checks_due": [],
+  "unfixed_problems": [],
+  "criteria_not_confirmed": []
 }`
 )
+
+// unreported drops the fields of #289 from an example, for a snapshot whose
+// schema predates them.
+var unreported = strings.NewReplacer(",\n  \"unfixed_problems\": [],\n  \"criteria_not_confirmed\": []", "")
 
 // Instructions is what the contract block says of the handoff whenever it
 // asks for one: the handoff schema in schemas, a run's snapshot, which is
@@ -105,7 +113,22 @@ func Instructions(schemas fs.FS) (string, error) {
 		s.WriteString("- Every field of an item of `production_evidence` or `release_checks_due` is\n")
 		s.WriteString("  not blank.\n")
 	}
+	reported, err := schema.Declares(schemas, "handoff", "unfixed_problems", "criteria_not_confirmed")
+	if err != nil {
+		return "", err
+	}
+	if reported {
+		s.WriteString("- `unfixed_problems`: each problem you found and didn't fix, such as one\n")
+		s.WriteString("  outside the issue or your findings, one line each: the review takes each\n")
+		s.WriteString("  one up. Never leave one only in `summary`.\n")
+		s.WriteString("- `criteria_not_confirmed`: each acceptance criterion of the issue you\n")
+		s.WriteString("  couldn't confirm, such as one that needs a real device, one line each:\n")
+		s.WriteString("  the pull request then doesn't close the issue.\n")
+	}
 	for _, ex := range []struct{ name, doc string }{{"done", ExampleDone}, {"blocked", ExampleBlocked}} {
+		if !reported {
+			ex.doc = unreported.Replace(ex.doc)
+		}
 		if _, fault, err := Check(schemas, []byte(ex.doc)); err != nil {
 			return "", err
 		} else if fault != nil {

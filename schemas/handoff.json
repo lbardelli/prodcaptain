@@ -13,7 +13,9 @@
     "follow_ups",
     "guide_disposition",
     "production_evidence",
-    "release_checks_due"
+    "release_checks_due",
+    "unfixed_problems",
+    "criteria_not_confirmed"
   ],
   "properties": {
     "status": {
@@ -145,6 +147,18 @@
             "type": "string"
           }
         }
+      }
+    },
+    "unfixed_problems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "criteria_not_confirmed": {
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     }
   }

@@ -15,6 +15,7 @@ import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Sen
 import { AddCheckForm, ChecksPanel, isChecksPark } from './Checks';
 import type { Action, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestoneRound, Publication, PublishedIssue, RunContract, RunView } from './protocol';
 import type { Host } from './App';
+import { criterionText, skippedText } from './protocol';
 
 /** The tabs of the right-hand side, and Steps, which is a tab when the panel is narrow. */
 type Tab = 'steps' | 'step' | 'output' | 'variables';
@@ -795,6 +796,36 @@ function Output({ view, host, send, onAddCheck }: { view: RunView; host: Host; s
       {handoff ? <p>{handoff.summary}</p> : null}
       {list('Database changes', handoff?.db_changes)}
       {list('For you to do', handoff?.operator_actions)}
+      {view.checks?.length ? (
+        <>
+          <h3>Checks</h3>
+          <ul className="run-checks">
+            {view.checks.map((c) => (
+              <li key={c.id} data-check={c.id}>
+                <strong className="mono">{c.id}</strong> <span className="pill">{c.status}</span>
+                {c.skipped ? <span className={c.skipped.known && c.skipped.tests.length === 0 ? 'quiet' : 'skipped'}> {skippedText(c.skipped)}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {view.criteria?.length ? (
+        <>
+          <h3>Criteria not confirmed</h3>
+          <ul className="run-criteria">
+            {view.criteria.map((c) => (
+              <li key={c.n} data-criterion={c.n} className={c.outcome === null ? 'skipped' : undefined}>
+                {criterionText(c)}
+              </li>
+            ))}
+          </ul>
+          {view.criteria.some((c) => c.outcome === null) ? (
+            <p className="quiet">
+              Record each outcome with <code>prodcaptain criteria {view.run_id} &lt;n&gt; confirmed|not-met</code>.
+            </p>
+          ) : null}
+        </>
+      ) : null}
       {answer ? (
         <>
           <p>

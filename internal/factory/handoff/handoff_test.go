@@ -46,14 +46,14 @@ func setup(t *testing.T, doc string) steps.Input {
 }
 
 // evidence is a handoff's delivery evidence fields, after its follow-ups.
-const evidence = `"guide_disposition":{"status":"not_needed","detail":"no user-facing change"},"production_evidence":[],"release_checks_due":[]`
+const evidence = `"guide_disposition":{"status":"not_needed","detail":"no user-facing change"},"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[]`
 
 const (
 	done    = `{"status":"done","reason":null,"summary":"go test: PASS","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],` + evidence + `}`
-	blocked = `{"status":"blocked","reason":"unapproved contract change: docs/brief.md","summary":"stopped","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[]}`
+	blocked = `{"status":"blocked","reason":"unapproved contract change: docs/brief.md","summary":"stopped","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[]}`
 	// outOfSet is how develop-gh and implement-cr stop on a technology outside
 	// the architecture's technology set (OldFactory #126).
-	outOfSet = `{"status":"blocked","reason":"out-of-set technology: Redis","summary":"the cache needs Redis","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[]}`
+	outOfSet = `{"status":"blocked","reason":"out-of-set technology: Redis","summary":"the cache needs Redis","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[]}`
 )
 
 // Discard leaves no handoff for handoff.validate to find. One it can't remove

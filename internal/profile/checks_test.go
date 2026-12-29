@@ -71,6 +71,8 @@ func TestAddChecks(t *testing.T) {
 		{"duplicate ID in another case", []Check{{ID: "unit", Command: "a", TimeoutS: 1}, {ID: "Unit", Command: "a", TimeoutS: 1}}, "give each check its own ID"},
 		// One good check with a bad one adds neither.
 		{"good then bad", []Check{{ID: "vet", Command: "go vet", TimeoutS: 60}, {ID: "x", Command: "", TimeoutS: 60}}, "has no command"},
+		// The one format whose skipped tests are read (#289).
+		{"unknown skips format", []Check{{ID: "unit", Command: "make", TimeoutS: 60, Skips: "junit"}}, "give --skips=go-test-json"},
 	} {
 		added, err := AddChecks(home, again, c.add)
 		if err == nil || !strings.Contains(err.Error(), c.want) || !IsCheckError(err) || len(added) != 0 {
@@ -80,5 +82,18 @@ func TestAddChecks(t *testing.T) {
 		if !bytes.Equal(after, before) {
 			t.Errorf("%s: the refused check changed the profile file", c.name)
 		}
+	}
+
+	// The refusal's fix: the one format, which the profile keeps and reads.
+	gotest := Check{ID: "gotest", Command: "go test -json ./...", Required: true, TimeoutS: 60, Skips: "go-test-json"}
+	if added, err := AddChecks(home, again, []Check{gotest}); err != nil || len(added) != 1 {
+		t.Fatalf("AddChecks with --skips=go-test-json = %+v, %v; want it added", added, err)
+	}
+	reread, err := Load(home, "p")
+	if err != nil {
+		t.Fatalf("the profile no longer loads: %v", err)
+	}
+	if list, _ := reread.Checks(); len(list) != 3 || list[2].Skips != "go-test-json" {
+		t.Errorf("checks = %+v; want gotest with skips go-test-json", list)
 	}
 }

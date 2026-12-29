@@ -120,7 +120,7 @@ const usage = `usage:
   prodcaptain account login <provider> <n> [--json]   (runs the CLI's own login for that account; --json answers with the terminal to run it in)
   prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json]
   prodcaptain profile show [<id>] [--json]
-  prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--runtime] [--setup=<task,...>] [--artifacts=<path,...>] [--devices=<ios,android>] [--for=<run>] [--json]   (adds one check, required unless --optional; --runtime runs it in the project's VM, after its --setup tasks when the factory certifies it; --devices makes it a mobile check, which uses the run's test devices through prodcaptain device; with --for, then continues that run if it is blocked because no check is required)
+  prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--skips=go-test-json] [--runtime] [--setup=<task,...>] [--artifacts=<path,...>] [--devices=<ios,android>] [--for=<run>] [--json]   (adds one check, required unless --optional; --skips=go-test-json reads its skipped tests from go test -json, which it shows as text; --runtime runs it in the project's VM, after its --setup tasks when the factory certifies it; --devices makes it a mobile check, which uses the run's test devices through prodcaptain device; with --for, then continues that run if it is blocked because no check is required)
   prodcaptain profile add-task <id> [<profile>] --command=<command> [--timeout=<seconds>] [--runtime] [--service] [--ports=<port,...>] [--json]   (adds one task, such as a database reset; --runtime runs it in the project's VM, --service keeps it running until the run stops it, and --ports names the service's ports in the VM, which a mobile check reaches on the Mac)
   prodcaptain profile runtime lima|none [<profile>] [--network] [--cpus=<n>] [--memory=<GiB>] [--disk=<GiB>] [--json]   (gives the project its own Lima VM, with Docker Engine, for its runtime checks and tasks; --network lets the VM reach the internet; none removes it)
   prodcaptain profile devices ios [<profile>] --device-type=<id> --runtime=<id> [--json]   (the iOS Simulator prodcaptain-<project> a run creates and boots for its mobile checks)
@@ -134,6 +134,7 @@ const usage = `usage:
   prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]   (a long value, such as goal, also as <param>-file=<path>: the run keeps the file's text)
   prodcaptain runs [--status <status>[,<status>...]] [--json]   (every run, the newest first; --status keeps those that show one of them)
   prodcaptain status <run> [--follow] [--graph] [--json]
+  prodcaptain criteria <run> <n> confirmed|not-met [--note=<text>] [--json]   (records the outcome of criterion n of those the run couldn't confirm, which status lists until each has one)
   prodcaptain watch --json   (one JSON line per change: runs_changed, run_event, config_changed, after a first runs_changed once it has looked; until stdin closes or its parent dies)
   prodcaptain delete <run> [--json]   (removes the folder of an abandoned or completed run; nothing in git or on GitHub)
   prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground; resume also --from <node>, --role <role>, --provider <provider>, --model <model> and --account <n>)
@@ -353,7 +354,7 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.dismiss(args[1:])
 		case "watch":
 			return a.watch(args[1:])
-		case "run", "runs", "status", "stop", "resume", "rerun", "abandon", "delete":
+		case "run", "runs", "status", "stop", "resume", "rerun", "abandon", "delete", "criteria":
 			return a.runCommand(args[0], args[1:])
 		case "approve":
 			return a.approve(args[1:])

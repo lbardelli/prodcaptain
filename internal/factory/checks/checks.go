@@ -25,6 +25,7 @@ import (
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/gotest"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/schema"
@@ -124,6 +125,8 @@ type ran struct {
 	exit     *int
 	duration *int64
 	next     string
+	// skips are its skipped tests, once a certification ran it.
+	skips *gotest.Skips
 }
 
 // ErrSandboxUnavailable is a check sandbox that can't apply a check's

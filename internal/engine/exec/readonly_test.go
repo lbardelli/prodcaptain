@@ -37,7 +37,7 @@ func (r *readOnlyRunner) RunAgent(o *AgentProcessOptions) (ProcessResult, error)
 const readOnlyTools = `["Read","Grep","Glob","StructuredOutput"]`
 
 // validFindings is an answer that meets the findings schema.
-const validFindings = `{"reviewed":null,"findings":[],"assumptions":[],"follow_ups":[]}`
+const validFindings = `{"reviewed":null,"findings":[],"assumptions":[],"follow_ups":[],"reported_problems":[]}`
 
 // readOnlyStep is a reviewer step of a run in a git worktree, which answers
 // to answer.json, with an earlier attempt's answer still there.

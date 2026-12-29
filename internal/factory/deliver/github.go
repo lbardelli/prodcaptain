@@ -295,10 +295,21 @@ func (d *delivery) delivered(p PR, result, body string) (steps.Result, error) {
 // (OldFactory #126). The reviewer reads the evidence here.
 func body(issue int, h handoff.Handoff) string {
 	var b strings.Builder
-	if issue != 0 {
+	// A criterion the run couldn't confirm keeps the issue open: the merge
+	// doesn't close it, and its outcome is recorded later (J3.7, J3.10).
+	switch {
+	case issue != 0 && len(h.CriteriaNotConfirmed) > 0:
+		fmt.Fprintf(&b, "Part of #%d\n\n", issue)
+	case issue != 0:
 		fmt.Fprintf(&b, "Closes #%d\n\n", issue)
 	}
 	fmt.Fprintf(&b, "## Summary\n%s\n", h.Summary)
+	if len(h.CriteriaNotConfirmed) > 0 {
+		b.WriteString("\n## Criteria not confirmed\n")
+		for _, c := range h.CriteriaNotConfirmed {
+			fmt.Fprintf(&b, "- %s\n", oneLine(c))
+		}
+	}
 	fmt.Fprintf(&b, "\n## User guide\n%s\n", h.GuideDisposition.Line())
 	var evidence, assumptions []string
 	for _, e := range h.ProductionEvidence {
@@ -319,9 +330,30 @@ func body(issue int, h handoff.Handoff) string {
 			b.WriteString("None.\n")
 		}
 	}
+	text := b.String()
+	if issue != 0 && len(h.CriteriaNotConfirmed) > 0 {
+		text = unclosing(text, issue)
+	}
 	// A marker quoted in the handoff's text would cut the block short, so
 	// it is written escaped: the block is always found whole.
-	return bodyStart + "\n" + quoteMarkers.Replace(b.String()) + bodyEnd + "\n"
+	return bodyStart + "\n" + quoteMarkers.Replace(text) + bodyEnd + "\n"
+}
+
+// closingRef is a closing keyword GitHub reads, followed by an issue number.
+var closingRef = regexp.MustCompile(`(?i)\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+)#([0-9]+)\b`)
+
+// unclosing writes each closing keyword the handoff's text quotes before
+// #issue as `issue <n>`, so a body that says `Part of #<n>` never closes the
+// issue all the same: GitHub closes it on any such line (J3.7).
+func unclosing(text string, issue int) string {
+	n := strconv.Itoa(issue)
+	return closingRef.ReplaceAllStringFunc(text, func(m string) string {
+		sub := closingRef.FindStringSubmatch(m)
+		if sub[3] != n {
+			return m
+		}
+		return sub[1] + sub[2] + "issue " + n
+	})
 }
 
 // The markers around the part of a pull request's body that deliver.pr writes.

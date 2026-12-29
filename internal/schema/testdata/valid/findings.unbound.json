@@ -20,5 +20,12 @@
   ],
   "follow_ups": [
     "document the exit codes"
+  ],
+  "reported_problems": [
+    {
+      "id": "P-1",
+      "outcome": "finding",
+      "reason": "the first finding: errors are lost"
+    }
   ]
 }

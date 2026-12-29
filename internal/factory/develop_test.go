@@ -140,7 +140,7 @@ while [ $# -gt 0 ]; do
   if [ "$1" = -o ]; then out=$2; fi
   shift
 done
-echo '{"reviewed":null,"findings":[{"id":null,"path":"a.txt","line":1,"severity":"high","evidence":"a.txt says broken","contract_ref":null,"problem":"it is broken","remedy":"say fixed twice"}],"assumptions":[],"follow_ups":[]}' > "$out"
+echo '{"reviewed":null,"findings":[{"id":null,"path":"a.txt","line":1,"severity":"high","evidence":"a.txt says broken","contract_ref":null,"problem":"it is broken","remedy":"say fixed twice"}],"assumptions":[],"follow_ups":[],"reported_problems":[]}' > "$out"
 echo '{"type":"thread.started","thread_id":"t-1"}'
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 `

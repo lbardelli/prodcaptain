@@ -64,6 +64,12 @@ type Handoff struct {
 	GuideDisposition   *GuideDisposition `json:"guide_disposition"`
 	ProductionEvidence []Evidence        `json:"production_evidence"`
 	ReleaseChecksDue   []ReleaseCheck    `json:"release_checks_due"`
+	// What the step didn't do (#289): each problem it found and didn't fix,
+	// which the review cycle takes up (J3.8), and each acceptance criterion
+	// it couldn't confirm, which keeps the issue open (J3.7, J3.10). A
+	// handoff of a run whose snapshot predates them has none: nil.
+	UnfixedProblems      []string `json:"unfixed_problems"`
+	CriteriaNotConfirmed []string `json:"criteria_not_confirmed"`
 }
 
 // GuideDisposition says whether the change updated the user guide (status
