@@ -447,7 +447,7 @@ func (r *reviewRun) decisions() (*Decisions, error) { return r.decisionsAt(Decis
 // decisionsAt reads the decisions in the run folder's file name, as
 // decisions does.
 func (r *reviewRun) decisionsAt(name string) (*Decisions, error) {
-	again := "run the challenge step again: " + r.in.AbandonThenRerun()
+	again := r.challengeAgain(name)
 	data, err := os.ReadFile(r.path(name)) // #nosec G304 -- the run's own folder
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, r.refuse(r.resumeAfter("run the challenge step"), "no %s", name)
@@ -520,10 +520,20 @@ func (r *reviewRun) loadAt(findings, decisions string) (*Findings, *Decisions, e
 	slices.Sort(ids)
 	slices.Sort(got)
 	if !slices.Equal(ids, got) {
-		return nil, nil, r.refuse("run the challenge step again: "+r.in.AbandonThenRerun(),
+		return nil, nil, r.refuse(r.challengeAgain(decisions),
 			"the decisions (%s) do not cover exactly the findings (%s)", orNone(got), orNone(ids))
 	}
 	return f, d, nil
+}
+
+// challengeAgain is the next action that has the challenge whose decisions
+// are the run folder's file name made again: a later review's (#338) with
+// laterAgain, the first review's with the run run again.
+func (r *reviewRun) challengeAgain(name string) string {
+	if name != DecisionsFile {
+		return "run the later review again: " + r.laterAgain()
+	}
+	return "run the challenge step again: " + r.in.AbandonThenRerun()
 }
 
 // budget is the run's pinned remediation budget, with every later pin change
@@ -757,7 +767,7 @@ func (r *reviewRun) selectLater() (steps.Result, error) {
 	}
 	for _, x := range f.Findings {
 		if x.ID != nil && (slices.Contains(c.Accepted, *x.ID) || slices.Contains(c.Rejected, *x.ID)) {
-			return steps.Result{}, r.refuse("run the later review again: "+r.in.AbandonThenRerun(),
+			return steps.Result{}, r.refuse("run the later review again: "+r.laterAgain(),
 				"%s of %s is a finding an earlier review made", *x.ID, LaterFindingsFile(n))
 		}
 	}
@@ -796,7 +806,7 @@ func (r *reviewRun) recordLater(f *Findings) error {
 		return err
 	}
 	if err := recordOutcomes(r.in.RunDir, s, f.ReportedProblems); err != nil {
-		return r.refuse("run the later review again: "+r.in.AbandonThenRerun(), "%v", err)
+		return r.refuse("run the later review again: "+r.laterAgain(), "%v", err)
 	}
 	return nil
 }
@@ -1276,6 +1286,21 @@ func (r *reviewRun) byHand() string {
 	}
 	return SummaryFile + " in the run folder; correct " + what + " by hand, then end this run with `prodcaptain abandon " + r.in.RunID() +
 		"` and review it again with " + review + ", which runs only its checks and review again"
+}
+
+// laterAgain is the next action that has a refused later review (#338)
+// made again. A fix round has pushed to the open pull request by then: it is
+// reviewed again with review-pr, which runs only its checks and review
+// again, never the whole delivery. With no pull request recorded, the run is
+// run again.
+func (r *reviewRun) laterAgain() string {
+	l, err := deliver.ReadLedger(r.in.RunDir)
+	if err != nil || l.PR == nil || l.PR.Number == 0 {
+		return r.in.AbandonThenRerun()
+	}
+	n := strconv.Itoa(l.PR.Number)
+	return "end this run with `prodcaptain abandon " + r.in.RunID() + "`, then `prodcaptain run review-pr pr=" + n +
+		"`, which runs only the checks and the review of pull request #" + n + " again"
 }
 
 // exhausted fails the run: the budget is spent with findings unresolved.

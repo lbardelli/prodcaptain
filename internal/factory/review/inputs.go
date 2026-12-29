@@ -612,6 +612,9 @@ func (r *reviewRun) bind() (steps.Result, error) {
 		}
 	}
 	again := "run the review again: " + r.in.AbandonThenRerun()
+	if later > 0 {
+		again = "run the later review again: " + r.laterAgain()
+	}
 	name = filepath.Join(prompt.AnswersDir, name)
 	data, err := os.ReadFile(r.path(name)) // #nosec G304 -- the run's own folder
 	if errors.Is(err, fs.ErrNotExist) {
@@ -794,18 +797,33 @@ func pushedOrNone(sha string) string {
 	return sha
 }
 
-// CheckRewind refuses `prodcaptain resume <runID> --from` of the challenge, node,
+// LaterChallengeStep is the review cycle's step that challenges the later
+// review (#338): the later review of the last cycle review-cycle.json
+// records.
+const LaterChallengeStep = "later-challenge"
+
+// CheckRewind refuses `prodcaptain resume <runID> --from` of a challenge, node,
 // while the review it reads, bound in the run folder runDir, is of a head
 // other than the worktree's HEAD, as after a commit made outside the run (a
 // remediation's edits refuse the rewind itself): review.inputs could
-// not make its inputs, and would park the run. Only a re-run of the review
-// reviews HEAD first. Any other node, or a challenge with no bound review,
-// which review.inputs refuses itself, passes.
+// not make its inputs, and would park the run. The challenge reads
+// findings.json; LaterChallengeStep reads the later review of the last cycle
+// review-cycle.json records. Only a re-run of the review reviews HEAD first.
+// Any other node, or a challenge with no bound review, which review.inputs
+// refuses itself, passes.
 func CheckRewind(ctx context.Context, runDir, worktree, runID string, node *model.Step) error {
 	if node == nil || node.Agent != RoleChallenger {
 		return nil
 	}
-	data, err := os.ReadFile(filepath.Join(runDir, FindingsFile)) // #nosec G304 -- the run's own folder
+	name := FindingsFile
+	if node.ID == LaterChallengeStep {
+		var c Cycle
+		if !readJSON(filepath.Join(runDir, CycleFile), &c) || len(c.Cycles) == 0 {
+			return nil
+		}
+		name = LaterFindingsFile(c.Cycles[len(c.Cycles)-1].Cycle)
+	}
+	data, err := os.ReadFile(filepath.Join(runDir, name)) // #nosec G304 -- the run's own folder
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -819,14 +837,6 @@ func CheckRewind(ctx context.Context, runDir, worktree, runID string, node *mode
 	out, err := gitx.Repo{Dir: worktree}.Run(ctx, "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return err
-	}
-	// A later review's challenge reads that review, made at a later head
-	// (#338).
-	for n := 1; n <= schema.Budgets["remediation"].Ceiling; n++ {
-		var later Findings
-		if readJSON(filepath.Join(runDir, LaterFindingsFile(n)), &later) && later.Reviewed != nil && later.Reviewed.HeadSHA == strings.TrimSpace(out) {
-			return nil
-		}
 	}
 	if head := strings.TrimSpace(out); head != f.Reviewed.HeadSHA {
 		return fmt.Errorf("the challenge reads the review of %s, and HEAD is %s now, so it can't run again alone; run prodcaptain resume %s --from review, which reviews HEAD, then challenges that review",

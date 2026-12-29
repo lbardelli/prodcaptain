@@ -1,7 +1,9 @@
 package review
 
 import (
+	"context"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
+	"prodcaptain"
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
@@ -105,6 +111,73 @@ func (r *cycleRun) laterReview(t *testing.T, n int, findings [][2]string, outcom
 	}
 	r.record(t, LaterDecisionsFile(n), map[string]any{"decisions": ds})
 	return in, ids, r.run(t, SelectName, cycleN(ns))
+}
+
+// The shipped review cycle runs the later review as the scenarios below run
+// its built-ins: review.next asks for it, every later-review step runs only
+// when review.next asks for one, later-bind binds the later reviewer's range
+// for the cycle, the later challenge is the step CheckRewind knows, and the
+// remediation loop ends when later-select accepts nothing.
+func TestTheReviewCycleRunsTheLaterReview(t *testing.T) {
+	t.Parallel()
+	data, err := fs.ReadFile(prodcaptain.Content, "workflows/review-cycle-v1.0.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf model.Workflow
+	if err := yaml.Unmarshal(data, &wf); err != nil {
+		t.Fatal(err)
+	}
+	index := func(list []model.Step, id string) int {
+		t.Helper()
+		for i := range list {
+			if list[i].ID == id {
+				return i
+			}
+		}
+		t.Fatalf("the review cycle has no step %s", id)
+		return -1
+	}
+	remediation := wf.Steps[index(wf.Steps, "remediation")].Steps
+	next := remediation[index(remediation, "next")]
+	if next.Builtin != NextName || next.With[LaterReviewKey] != "true" || next.Capture != "next" {
+		t.Errorf("next = %s with %v, capture %q; want %s with %s \"true\", capture next", next.Builtin, next.With, next.Capture, NextName, LaterReviewKey)
+	}
+	first, last := index(remediation, "later-review-inputs"), index(remediation, "later-select")
+	if first <= index(remediation, "next") || last <= first {
+		t.Fatalf("the later review runs from step %d to %d of the loop; want it after next", first, last)
+	}
+	for _, s := range remediation[first : last+1] {
+		if s.SkipIf != "{{next.review}} != true" {
+			t.Errorf("%s skip_if = %q; want it to run only when review.next asks for the later review", s.ID, s.SkipIf)
+		}
+	}
+	byID := map[string]model.Step{}
+	for _, s := range remediation[first : last+1] {
+		byID[s.ID] = s
+	}
+	in := byID["later-review-inputs"]
+	if in.Builtin != InputsName || in.With["role"] != RoleReviewer || in.With["cycle"] != "{{cycle.cycle}}" || in.Capture != "laterin" {
+		t.Errorf("later-review-inputs = %s with %v, capture %q; want %s of the reviewer for {{cycle.cycle}}, capture laterin", in.Builtin, in.With, in.Capture, InputsName)
+	}
+	bind := byID["later-bind"]
+	want := map[string]string{"base_sha": "{{laterin.base_sha}}", "head_sha": "{{laterin.head_sha}}", "cycle": "{{cycle.cycle}}"}
+	for k, v := range want {
+		if bind.With[k] != v {
+			t.Errorf("later-bind's with.%s = %q; want %q", k, bind.With[k], v)
+		}
+	}
+	if bind.Builtin != BindName {
+		t.Errorf("later-bind runs %s; want %s", bind.Builtin, BindName)
+	}
+	if ch, ok := byID[LaterChallengeStep]; !ok || ch.Agent != RoleChallenger {
+		t.Errorf("the later review's challenge = %+v (%v); want the %s step %s", ch, ok, RoleChallenger, LaterChallengeStep)
+	}
+	sel := byID["later-select"]
+	if sel.Builtin != SelectName || sel.With["cycle"] != "{{cycle.cycle}}" || sel.Capture != "later" || sel.BreakIf != "{{later.done}} == true" {
+		t.Errorf("later-select = %s with %v, capture %q, break_if %q; want %s for {{cycle.cycle}}, capture later, break_if {{later.done}} == true",
+			sel.Builtin, sel.With, sel.Capture, sel.BreakIf, SelectName)
+	}
 }
 
 // readiness passes, and its comment holds each of want.
@@ -262,6 +335,102 @@ func TestALaterReviewRejectsAProblemRewordedAfterItsOutcome(t *testing.T) {
 	r.readyWith(t,
 		"- P-1 (implementation): "+first+": rejected: an optional check its environment fails\n",
 		"- P-2 (remediation cycle 1): lint, an optional check, can't reach the network here: rejected: already decided as P-1\n")
+}
+
+// J5.4 with the later review: a rewind to a challenge passes only at the
+// head of the review that challenge reads. Once a later review is bound at
+// the head cycle 1 ended on, the first challenge, which reads findings.json
+// of the first review's head, is refused; the later challenge passes. A
+// commit made after the later review refuses the later challenge too.
+func TestCheckRewindOfTheLaterChallenge(t *testing.T) {
+	r := newCycleRun(t, 2)
+	_, home := r.readyEnv(t)
+	r.ok(t, SelectName, nil)
+	r.ok(t, PromptName, cycleN("1"))
+	r.reportingRound(t, 1, home, []string{"lint fails in the sandbox"}, []string{f1}, "a.txt")
+	r.ok(t, NextName, laterNext(1))
+	in, _, _ := r.laterReview(t, 1, nil, []map[string]any{{"id": "P-1", "outcome": "rejected", "reason": "the sandbox has no network"}})
+	laterHead := in.Captures["head_sha"]
+	if laterHead == r.reviewed {
+		t.Fatalf("the later review is of the first review's head %s; want the head cycle 1 ended on", laterHead)
+	}
+	check := func(id string) error {
+		return CheckRewind(context.Background(), r.in.RunDir, r.worktree, "run-1", &model.Step{ID: id, Agent: RoleChallenger})
+	}
+	if err := check("challenge"); err == nil || !strings.Contains(err.Error(), r.reviewed) || !strings.Contains(err.Error(), laterHead) {
+		t.Errorf("CheckRewind(challenge) at the later review's head = %v; want a refusal naming the first review's head %s and HEAD %s", err, r.reviewed, laterHead)
+	}
+	if err := check(LaterChallengeStep); err != nil {
+		t.Errorf("CheckRewind(%s) at the later review's head = %v; want nil", LaterChallengeStep, err)
+	}
+	moved := r.commit(t, "d.txt")
+	if err := check(LaterChallengeStep); err == nil || !strings.Contains(err.Error(), laterHead) || !strings.Contains(err.Error(), moved) {
+		t.Errorf("CheckRewind(%s) after a commit = %v; want a refusal naming the later review's head %s and HEAD %s", LaterChallengeStep, err, laterHead, moved)
+	}
+}
+
+// A refused later review is made again with review-pr while the run's PR is
+// open, never with a re-run of the whole delivery: the binding of an answer
+// that leaves out a problem's outcome, decisions that don't cover the later
+// findings, a later finding with an earlier review's ID, and a selected
+// review whose outcomes can't be recorded. With no PR recorded, the run is
+// run again.
+func TestALaterReviewRefusalReviewsThePRAgain(t *testing.T) {
+	r := newCycleRun(t, 2)
+	_, home := r.readyEnv(t)
+	r.ok(t, SelectName, nil)
+	r.ok(t, PromptName, cycleN("1"))
+	r.reportingRound(t, 1, home, []string{"lint fails in the sandbox"}, []string{f1}, "a.txt")
+	r.ok(t, NextName, laterNext(1))
+	in := r.ok(t, InputsName, map[string]string{"role": RoleReviewer, "cycle": "1"})
+	reviewPR := func(step string, res steps.Result) {
+		t.Helper()
+		if next := res.Outcome.Next; !strings.Contains(next, "prodcaptain run review-pr pr=12") || strings.Contains(next, "rerun") {
+			t.Errorf("%s's refusal names %q; want review-pr of PR #12 and no rerun", step, next)
+		}
+	}
+	answer := func(findings []map[string]any, outcomes []map[string]any) map[string]any {
+		return map[string]any{"reviewed": nil, "findings": findings, "assumptions": []any{}, "follow_ups": []string{}, "reported_problems": outcomes}
+	}
+	r.record(t, filepath.Join(prompt.AnswersDir, "review-1.json"), answer([]map[string]any{}, []map[string]any{}))
+	bind := map[string]string{"answer": "review-1.json", "base_sha": in.Captures["base_sha"], "head_sha": in.Captures["head_sha"], "cycle": "1"}
+	reviewPR("later-bind", r.failed(t, BindName, bind, "missing P-1"))
+
+	// The later review's own files, as a resume finds them: its findings and
+	// its challenger's decisions.
+	finding := func(id string) map[string]any {
+		return map[string]any{"id": id, "path": "c.txt", "line": 1, "severity": "high", "evidence": "e", "contract_ref": nil, "problem": "p", "remedy": "r"}
+	}
+	bound := func(findings []map[string]any, outcomes []map[string]any, decided ...string) {
+		t.Helper()
+		doc := answer(findings, outcomes)
+		doc["reviewed"] = map[string]string{"base_sha": in.Captures["base_sha"], "head_sha": in.Captures["head_sha"]}
+		r.record(t, LaterFindingsFile(1), doc)
+		ds := []map[string]any{}
+		for _, id := range decided {
+			ds = append(ds, map[string]any{"finding_id": id, "decision": Accepted, "rationale": "r", "invariant": "i",
+				"narrowed_remedy": nil, "assumptions": []any{}, "follow_ups": []any{}})
+		}
+		r.record(t, LaterDecisionsFile(1), map[string]any{"decisions": ds})
+	}
+	rejected := []map[string]any{{"id": "P-1", "outcome": "rejected", "reason": "r"}}
+	bound([]map[string]any{finding("F-later-1")}, rejected)
+	reviewPR("later-select", r.failed(t, SelectName, cycleN("1"), "do not cover exactly the findings"))
+	bound([]map[string]any{finding(f1)}, rejected, f1)
+	reviewPR("later-select", r.failed(t, SelectName, cycleN("1"), "a finding an earlier review made"))
+	bound([]map[string]any{}, []map[string]any{})
+	reviewPR("later-select", r.failed(t, SelectName, cycleN("1"), "missing P-1"))
+
+	// With no PR recorded, nothing reviews it again but the run's re-run.
+	l, err := deliver.ReadLedger(r.in.RunDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.PR = nil
+	r.record(t, deliver.LedgerFile, l)
+	if next := r.failed(t, SelectName, cycleN("1"), "missing P-1").Outcome.Next; !strings.Contains(next, "prodcaptain rerun run-1") {
+		t.Errorf("the refusal with no PR names %q; want the run's rerun", next)
+	}
 }
 
 // A later review that accepts a finding after the last cycle of the budget
