@@ -162,9 +162,12 @@ input, select, textarea {
 .step-badges { display: none; }
 
 /* The Run screen. */
-.run-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--pc-space-4);
+.run-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--pc-space-4); flex-wrap: wrap;
   padding: var(--pc-space-4) var(--pc-space-6); border-bottom: 1px solid var(--pc-line); }
+/* A long issue title wraps; the run's controls keep their place beside it, or go below it in a narrow panel (issue 320). */
+.run-heading { flex: 1 1 16rem; min-width: 0; }
 .run-title { display: flex; align-items: center; gap: var(--pc-space-3); flex-wrap: wrap; }
+.run-title h1 { min-width: 0; overflow-wrap: anywhere; }
 .run-controls { display: flex; gap: var(--pc-space-2); align-items: flex-start; flex-wrap: wrap; }
 .more-actions { position: relative; }
 .menu { position: absolute; right: 0; top: calc(100% + var(--pc-space-1)); z-index: 10; min-width: 280px;

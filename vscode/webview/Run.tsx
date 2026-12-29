@@ -119,16 +119,31 @@ export function Run({
       onFollow={follow}
     />
   );
+  const context = runContext(view);
+  const time = runTime(view);
   return (
     <div className="run-screen" data-display={view.display_status}>
       <header className="run-header">
-        <div>
+        <div className="run-heading">
           <div className="run-title">
-            <h1>{view.title || view.workflow}</h1>
+            <h1>{runHeading(view)}</h1>
             <StatusPill status={view.display_status} />
           </div>
           <p className="subtitle quiet">
-            <span className="mono">{view.run_id}</span> · started {view.created_at}
+            {context ? (
+              <>
+                <span className="run-context">{context}</span> ·{' '}
+              </>
+            ) : null}
+            <span className="mono run-id">{view.run_id}</span>
+            {time ? (
+              <>
+                {' · '}
+                <time dateTime={time.at} title={time.at}>
+                  {time.text}
+                </time>
+              </>
+            ) : null}
           </p>
         </div>
         <div className="run-controls">
@@ -190,6 +205,49 @@ export function Run({
       </div>
     </div>
   );
+}
+
+/**
+ * The header's heading (issue 320): the issue the run works on, its number
+ * after a number sign and then its title, or its number alone before a saved
+ * file gives its title; a run without a single issue shows its workflow.
+ */
+export function runHeading(view: Pick<RunView, 'issue' | 'title' | 'workflow'>): string {
+  if (view.issue) {
+    return view.issue.title ? `#${view.issue.number} ${view.issue.title}` : `#${view.issue.number}`;
+  }
+  return view.title || view.workflow;
+}
+
+/** What the header says of the run's work besides its heading: an issue run's workflow, or a milestone run's milestone. */
+function runContext(view: RunView): string | undefined {
+  if (view.issue) {
+    return view.title || view.workflow;
+  }
+  const milestone = view.milestone?.milestone.title ?? view.params?.milestone;
+  return milestone ? `Milestone ${milestone}` : undefined;
+}
+
+/**
+ * The header's time (issue 320): when the run first started, which a resume
+ * keeps, else when it was created, in the operator's locale and time zone,
+ * as `Started 29 Dec 2026 at 08:26`; at is the recorded UTC time. Undefined
+ * with neither. locale and timeZone are the operator's unless given.
+ */
+export function runTime(view: Pick<RunView, 'started_at' | 'created_at'>, locale?: string, timeZone?: string): { text: string; at: string } | undefined {
+  const parse = (s?: string): Date | undefined => {
+    const d = s ? new Date(s) : undefined;
+    // Go writes a time it doesn't have as year 1.
+    return d && !Number.isNaN(d.getTime()) && d.getUTCFullYear() > 1 ? d : undefined;
+  };
+  const started = parse(view.started_at);
+  const d = started ?? parse(view.created_at);
+  if (!d) {
+    return undefined;
+  }
+  const day = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric', timeZone }).format(d);
+  const clock = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', timeZone }).format(d);
+  return { text: `${started ? 'Started' : 'Created'} ${day} at ${clock}`, at: (started ? view.started_at : view.created_at) ?? '' };
 }
 
 /** The step the screen opens on: the one the run waits at, else the one it is at. */

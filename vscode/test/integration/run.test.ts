@@ -223,6 +223,57 @@ describe('the Run screen against a real run', function () {
     await shows(id, 'abandoned');
   });
 
+  // Issue 320: a long issue title wraps in the header, in a narrow panel and
+  // a wide one, and never runs past the panel or over the run's controls.
+  // The stopped run's own view is given the issue, as a develop-issue run's
+  // status gives it, and delivered to the page as the extension delivers it.
+  it('wraps a long issue title in the header without covering the run controls (issue 320)', async () => {
+    const id = await launch();
+    await click('controls', 'stop');
+    await shows(id, 'stopped');
+    try {
+      const env = await a.runner!.run(request('status-graph', { run: id }));
+      const title = Array(4).fill('Recover runs blocked by dirty worktrees or branches held by another checkout').join(' and ');
+      (env.result as RunView).issue = { number: 319, title };
+      const message = { type: 'snapshot', route: { screen: 'run', runId: id }, envelope: env };
+      for (const [width, height] of [
+        [480, 700],
+        [1000, 700],
+      ] as const) {
+        await panelSize(width, height);
+        const header = await until(
+          async () => {
+            // A late refresh of the run shows its own view again: deliver this one until it shows.
+            await page.evaluate((data) => window.dispatchEvent(new MessageEvent('message', { data })), message);
+            const got = await page.evaluate(() => {
+              const h1 = document.querySelector('.run-header h1')!;
+              const box = h1.getBoundingClientRect();
+              const crosses = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+              const controls = [...document.querySelectorAll('.run-header .run-controls > *')].map((c) => c.getBoundingClientRect());
+              return {
+                text: h1.textContent,
+                past: box.right > innerWidth + 0.5 || h1.scrollWidth > h1.clientWidth + 1,
+                covered: controls.filter((c) => crosses(box, c) || c.right > innerWidth + 0.5).length,
+                controls: controls.length,
+                lines: Math.round(box.height / parseFloat(getComputedStyle(h1).fontSize)),
+              };
+            });
+            return got.text === `#319 ${title}` && got;
+          },
+          5000,
+          `the header to show the long title at ${width}×${height}`,
+        );
+        assert.ok(header.controls > 0, 'the run controls show');
+        assert.deepEqual([header.past, header.covered], [false, 0], `at ${width}×${height}: the title runs past the panel, or covers a control`);
+        assert.ok(header.lines > 1, `at ${width}×${height}: the title wraps`);
+      }
+    } finally {
+      await panelSize();
+      await click('controls', 'abandon');
+      await shows(id, 'abandoned');
+    }
+  });
+
   // ADR-019: from the extension, an interactive step asks in the box on its
   // Run screen and opens no terminal; the answer goes back to the agent,
   // which then proposes to finish.

@@ -73,6 +73,12 @@ type graphView struct {
 	// HasOutput says whether the Output tab has something to show: a
 	// completed run without any doesn't offer Open output (#190).
 	HasOutput bool `json:"has_output"`
+	// Issue is the GitHub issue the run works on, which the Run screen's
+	// header names; absent for a run without a single issue. StartedAt is
+	// when the run first started, which a resume keeps; absent before its
+	// driver started, when the header shows created_at instead (#320).
+	Issue     *runIssue `json:"issue,omitempty"`
+	StartedAt string    `json:"started_at,omitempty"`
 }
 
 // runVariable is one captured value: a string, a list, or a map of strings.
@@ -196,6 +202,7 @@ func (a *app) graphView(view runView, dir string, state model.RunState, journeyG
 		all, _ = runs.List(home)
 	}
 	describeGraph(&g, all, a.pendingApprovals(g.Info), a.runContracts(g.Info), a.checkFactsOf(g.Info))
+	g.Issue, g.StartedAt = issueOf(g.Info, all), startedAt(log)
 	for _, n := range g.Graph.Nodes {
 		a.text("  %-9s %s", n.State, n.ID)
 	}

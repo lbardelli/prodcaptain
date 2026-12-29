@@ -1537,6 +1537,9 @@
       "delete": "Delete becomes available once the run is completed or abandoned.",
       "stop": "Stop is available while the run is running or waiting for you."
     },
-    "has_output": false
+    "has_output": false,
+    "issue": {
+      "number": 7
+    }
   }
 }

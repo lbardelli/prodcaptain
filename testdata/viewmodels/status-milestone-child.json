@@ -1453,6 +1453,10 @@
       "resume": "An ended run can't resume. Re-run it instead.",
       "stop": "The run has ended: there is nothing to stop."
     },
-    "has_output": true
+    "has_output": true,
+    "issue": {
+      "number": 4,
+      "title": "Issue 4"
+    }
   }
 }

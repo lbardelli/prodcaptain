@@ -733,7 +733,7 @@ const journeysDoc = `# Sample — User journeys
 `
 
 var (
-	createdAt  = regexp.MustCompile(`"(created_at|checked_at|at)":"[^"]*"`)
+	createdAt  = regexp.MustCompile(`"(created_at|started_at|checked_at|at)":"[^"]*"`)
 	profileSum = regexp.MustCompile(`"profile_sha256":"[0-9a-f]*"`)
 )
 
