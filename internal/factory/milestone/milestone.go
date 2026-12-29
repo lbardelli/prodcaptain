@@ -37,6 +37,7 @@ import (
 
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
@@ -201,6 +202,10 @@ type Item struct {
 	// origin/<base> after the issue.
 	Patch string `json:"patch,omitempty"`
 	Left  bool   `json:"left,omitempty"`
+	// Secrets are the secret-scan findings the child parked on, by place and
+	// decision, never by value, when it was set aside on them: its review
+	// decides each (J3.11, #322).
+	Secrets []secretscan.ParkFinding `json:"secrets,omitempty"`
 }
 
 // PR is a child's pull request.

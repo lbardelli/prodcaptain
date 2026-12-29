@@ -25,6 +25,8 @@ export type WebviewMessage =
   | { type: 'open-doc'; runId: string; path: string }
   /** Opens a contract document the Contracts screen lists, in the editor (J11.1). */
   | { type: 'open-contract'; path: string }
+  /** Opens a secret-scan finding the run's review lists at its line, or says only the scanned tree holds it (J3.11, issue 322). */
+  | { type: 'open-finding'; runId: string; place: string }
   /**
    * Opens the project that holds this project's contracts, in a window of its
    * own, on Start a run prefilled with start when given (issue 182).
@@ -515,6 +517,8 @@ export interface RunView {
   issue?: { number: number; title?: string };
   /** When the run first started, which a resume keeps; absent before its driver started (issue 320). */
   started_at?: string;
+  /** The secret-scan findings the run waits on, or was set aside on (J3.11, issue 322). */
+  secret_review?: SecretReview;
 }
 
 /** A check's skipped tests: known, with their names, or unknown, with why; unknown is never none (issue 289). */
@@ -743,6 +747,37 @@ export interface MilestoneIssue {
   filled?: string[];
   /** The contract documents its pull request changed, merged without a separate approval: it only added lines that describe the issue to the architecture, under ADR-027 (issue 288). */
   described?: string[];
+  /** The secret-scan findings its child stopped on, by place, never by value: its run's review decides each (J3.11, issue 322). */
+  secrets?: { path: string; line?: number; decision?: string; state: string }[];
+}
+
+/**
+ * The review of the secret-scan findings a run waits on, or was set aside on
+ * (J3.11, issue 322): each by its place and state, never its value, with the
+ * commands that decide it, and where Open file opens it.
+ */
+export interface SecretReview {
+  title: string;
+  line: string;
+  tree: string;
+  base?: string;
+  findings: SecretFinding[];
+  footer: string;
+}
+
+/** One finding: open is 'file' when the worktree holds its line as scanned, else 'tree', which open_note explains. */
+export interface SecretFinding {
+  path: string;
+  line?: number;
+  place: string;
+  decision?: 'threat' | 'false-positive';
+  state: 'undecided' | 'remediate' | 'pending';
+  status: string;
+  open: 'file' | 'tree';
+  file?: string;
+  open_note?: string;
+  /** threat and false_positive, each as its command; an env file has no false_positive. */
+  actions: Action[];
 }
 
 /** What an approve-contracts run's contract.continue did for the run it was started for (J11.3). */

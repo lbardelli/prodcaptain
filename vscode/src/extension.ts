@@ -92,6 +92,8 @@ export interface Api {
   openJourneysDocument(): Promise<string>;
   /** Opens a contract document `contracts` lists as one to open, and returns its path (J11.1). */
   openContract(path: string): Promise<string>;
+  /** Opens a finding of the run's secret-scan review at its line, or says only the scanned tree holds it (J3.11, issue 322). */
+  openFinding(runId: string, place: string): Promise<'file' | 'tree'>;
   /** Opens the project `contracts` names as the source of its documents, once the operator agrees (#182). */
   openProject(worktree: string, start?: StartRoute): Promise<boolean>;
   /** Shows the Start a run another window left for this one, once (issue 182). */
@@ -150,6 +152,7 @@ class Shim implements Api {
       log: (m) => this.log(m),
       openDoc: async (runId, path) => void (await this.openDoc(runId, path)),
       openContract: async (path) => void (await this.openContract(path)),
+      openFinding: async (runId, place) => void (await this.openFinding(runId, place)),
       openProject: async (worktree, start) => void (await this.openProject(worktree, start)),
       hostCommand: (c) => this.hostCommand(c),
       bulk: (action, runs) => this.runsAction(action, runs),
@@ -687,6 +690,45 @@ class Shim implements Api {
   }
 
   /**
+   * Opens a finding of the run's secret-scan review (J3.11, issue 322), as
+   * `status --graph` gives it now: when the worktree holds its line as
+   * scanned, the file Go names, inside the run's worktree, at that line; else
+   * Go's note on where only the scanned tree holds it. A place the review
+   * doesn't list is refused. Nothing it shows holds the matched value.
+   */
+  async openFinding(runId: string, place: string): Promise<'file' | 'tree'> {
+    const env = await this.read(request('status-graph', { run: runId }));
+    if (env.error) {
+      throw new CommandFailure(env.error.message);
+    }
+    const view = env.result as
+      | { worktree?: unknown; secret_review?: { findings?: { place?: unknown; line?: unknown; open?: unknown; file?: unknown; open_note?: unknown }[] } }
+      | undefined;
+    const finding = view?.secret_review?.findings?.find((f) => f.place === place);
+    if (!finding) {
+      throw new Refusal(`the review of run ${runId} lists no finding ${place}`);
+    }
+    if (finding.open !== 'file') {
+      const note = typeof finding.open_note === 'string' ? finding.open_note : `Only the scanned tree holds ${place}.`;
+      void vscode.window.showInformationMessage(note);
+      return 'tree';
+    }
+    const worktree = view?.worktree;
+    const file = finding.file;
+    if (typeof worktree !== 'string' || !isAbsolute(worktree) || typeof file !== 'string' || !isAbsolute(file)) {
+      throw new Refusal(`the review of run ${runId} names no file for ${place}`);
+    }
+    const rel = relative(worktree, file);
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+      throw new Refusal(`the finding ${place} is not inside the run's worktree`);
+    }
+    const line = typeof finding.line === 'number' && finding.line > 0 ? finding.line - 1 : 0;
+    const at = new vscode.Range(line, 0, line, 0);
+    await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: false, selection: at });
+    return 'file';
+  }
+
+  /**
    * Opens worktree, the project that holds this project's contracts (#182),
    * in a window of its own: only the one `contracts` names now as their
    * source, and only once the operator agrees. With start, that window shows
@@ -774,6 +816,9 @@ class Shim implements Api {
           return;
         case 'open-contract':
           await this.openContract(msg.path);
+          return;
+        case 'open-finding':
+          await this.openFinding(msg.runId, msg.place);
           return;
         case 'open-project':
           await this.openProject(msg.worktree, msg.start);

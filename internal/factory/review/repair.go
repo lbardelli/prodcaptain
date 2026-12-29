@@ -28,10 +28,6 @@ const RepairName = "checks.repair"
 // is spent with a required check still failing.
 const CheckRepairExhausted = "check_repair_exhausted"
 
-// SecretInBase starts the reason of a run whose only secret scan hits were
-// already on its base branch, where no repair of its own change can clear them.
-const SecretInBase = "secret_in_base"
-
 // evidenceTail is how much of each failed check's output a repair prompt
 // quotes.
 const evidenceTail = 4 << 10
@@ -43,9 +39,10 @@ const evidenceTail = 4 << 10
 // done. While the pinned budgets.check_repair allows another repair, it
 // composes the repair prompt: the checks that failed, the end of each one's
 // output as evidence, and the instruction to fix them and write the handoff
-// again, since the driver discards it before every agent step. Secret scan
-// hits that were all on the base branch already end the run at once, as failed,
-// with no repair spent on them (#316). A blocked
+// again, since the driver discards it before every agent step. checks.run
+// parks on a hit of the secret scan for the operator's review (#322); a hit
+// recorded on the tree anyway ends the run at once, as failed, with no repair
+// spent on it, as no agent may clear one. A blocked
 // handoff from the last session parks the run instead of a repair. Once the
 // budget is spent, it ends the run as failed with the IDs still failing,
 // recorded in summary.json. Captures: done (true or false), prompt and
@@ -88,16 +85,11 @@ func (r *reviewRun) repair() (steps.Result, error) {
 		ids = append(ids, f.ID)
 	}
 	if slices.Contains(ids, secretscan.CheckID) {
-		inherited, err := checks.SecretsInherited(r.ctx, r.in, tree)
-		if err != nil {
-			return steps.Result{}, err
-		}
-		if inherited {
-			reason := SecretInBase + ": every place the secret scan found was already on the base branch, so no check repair can clear it"
-			next := "for each place in the run folder's checks/" + tree + "/" + secretscan.CheckID + ".out, on the base branch: remove the secret, and replace it at its provider, " +
-				"or accept a false positive with `prodcaptain secret-scan allow <path>:<line>` and commit " + secretscan.AllowFile + "; the run's edits stay uncommitted in the worktree: keep them, then start a new run: " + r.in.AbandonThenRerun()
-			return r.unrepaired(reason, next, ids)
-		}
+		// checks.run parks on a hit before this gate runs (J3.11); one recorded
+		// on the tree otherwise is never repaired: no agent may clear it.
+		reason := secretscan.Findings + ": the secret scan failed on the tree " + tree + ", and no check repair may change what it found"
+		next := "remove each secret listed in the run folder's checks/" + tree + "/" + secretscan.CheckID + ".out, or accept a false positive on the base branch with `prodcaptain secret-scan allow <path>:<line>`; the run's edits stay in the worktree: " + r.in.AbandonThenRerun()
+		return r.unrepaired(reason, next, ids)
 	}
 	budget, err := r.repairBudget()
 	if err != nil {

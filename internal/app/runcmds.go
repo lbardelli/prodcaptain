@@ -653,6 +653,9 @@ type runView struct {
 	// Criteria are the criteria the run couldn't confirm, each with its
 	// outcome once recorded: listed after the merge too (J3.10, #289).
 	Criteria []criteria.Criterion `json:"criteria,omitempty"`
+	// SecretReview is the review of the secret-scan findings the run waits
+	// on, or was set aside on (J3.11, #322).
+	SecretReview *secretReviewView `json:"secret_review,omitempty"`
 }
 
 // showDelivered adds to view, and prints, what the run's delivery proved and
@@ -748,6 +751,9 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 		a.text("  %s. %s", done.Headline, done.Line)
 	}
 	a.printOutput(view)
+	if view.SecretReview = secretReviewOf(info); view.SecretReview != nil {
+		a.showSecretReview(view.SecretReview)
+	}
 	if err := a.showDelivered(&view, info.ID, dir); err != nil {
 		return view, err
 	}

@@ -13,7 +13,7 @@ import { AskPanel, isAskPark } from './Ask';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
 import { AddCheckForm, ChecksPanel, isChecksPark } from './Checks';
-import type { Action, Explained, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestonePromotion, MilestoneRound, Publication, PublishedIssue, RunContract, RunForm, RunView, UnconfirmedCriterion } from './protocol';
+import type { Action, Explained, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestonePromotion, MilestoneRound, Publication, PublishedIssue, RunContract, RunForm, RunView, SecretReview, UnconfirmedCriterion } from './protocol';
 import type { Host } from './App';
 import { criterionText, skippedText } from './protocol';
 
@@ -162,6 +162,7 @@ export function Run({
           </button>
         ) : null}
       </NextStepBar>
+      {view.secret_review ? <SecretReviewPanel runId={view.run_id} review={view.secret_review} pending={pending} send={send} host={host} /> : null}
       {adding ? <AddCheckForm main={adding} pending={pending} send={send} onDone={() => setAdding(undefined)} /> : null}
       {confirming ? (
         <ConfirmDialog
@@ -716,6 +717,63 @@ export function ParkPanel({ view, main, pending, send, host, done }: { view: Run
     return <FormPanel key={form.n} form={form} answer={answer} pending={pending} send={send} done={done} />;
   }
   return null;
+}
+
+/** The labels of a finding's decisions, by the action Go gives for each. */
+const DECISIONS: [string, string, string][] = [
+  ['threat', 'threat', 'Positive threat'],
+  ['false_positive', 'false-positive', 'False positive'],
+];
+
+/**
+ * The review of the secret-scan findings the run waits on, or was set aside
+ * on (J3.11, issue 322), in red: each finding by its path and line, never
+ * what it matched, with its state; Positive threat and False positive, each
+ * the command Go gives, pressed for the finding's decision; and Open file,
+ * which opens its line in the editor, or says only the scanned tree holds it.
+ * Rescan and resume is the run's main action.
+ */
+export function SecretReviewPanel({ runId, review, pending, send, host }: { runId: string; review: SecretReview; pending: boolean; send: Send; host?: Host }) {
+  return (
+    <section className="secret-review" aria-label={review.title}>
+      <h3>{review.title}</h3>
+      <p>{review.line}</p>
+      <ul className="secret-findings">
+        {review.findings.map((f) => (
+          <li key={f.place} data-place={f.place} data-state={f.state}>
+            <span className="row-main">
+              <code>{f.place}</code>
+              <span className={`finding-state finding-${f.state}`}>{f.status}</span>
+            </span>
+            <span className="finding-actions">
+              {DECISIONS.map(([id, decision, label]) => {
+                const action = f.actions.find((a) => a.id === id);
+                return action ? (
+                  <button
+                    key={id}
+                    className={id === 'threat' ? 'danger' : undefined}
+                    data-action={id}
+                    aria-pressed={f.decision === decision}
+                    disabled={pending}
+                    onClick={() => send(action.argv)}
+                  >
+                    {label}
+                  </button>
+                ) : null;
+              })}
+              {host ? (
+                <button className="open-finding" data-open={f.open} onClick={() => host.openFinding(runId, f.place)}>
+                  Open file
+                </button>
+              ) : null}
+            </span>
+            {f.open === 'tree' && f.open_note ? <p className="finding-note helper">{f.open_note}</p> : null}
+          </li>
+        ))}
+      </ul>
+      <p className="helper">{review.footer}</p>
+    </section>
+  );
 }
 
 /** What each document's change reads as. */
@@ -1278,6 +1336,17 @@ function Milestone({ milestone, navigate }: { milestone: MilestoneOutput; naviga
                       Uncommitted changes: <code>{i.patch}</code>
                     </span>
                   ) : null}
+                  {i.secrets && i.secrets.length > 0 ? (
+                    <span className="milestone-secrets">
+                      Secret-scan findings, by place:{' '}
+                      {i.secrets.map((s, k) => (
+                        <span key={k}>
+                          {k > 0 ? ', ' : null}
+                          <code>{s.line ? `${s.path}:${s.line}` : s.path}</code>
+                        </span>
+                      ))}
+                    </span>
+                  ) : null}
                   {i.next ? (
                     <span className="quiet">
                       Next: <code>{i.next}</code>
@@ -1285,7 +1354,11 @@ function Milestone({ milestone, navigate }: { milestone: MilestoneOutput; naviga
                   ) : null}
                 </span>
                 {i.pr ? <a href={i.pr.url}>Pull request #{i.pr.number}</a> : null}
-                {i.child ? <button onClick={() => navigate({ screen: 'run', runId: i.child })}>Open run</button> : null}
+                {i.child ? (
+                  <button className={i.secrets && i.secrets.length > 0 ? 'danger review-secrets' : undefined} onClick={() => navigate({ screen: 'run', runId: i.child })}>
+                    {i.secrets && i.secrets.length > 0 ? 'Review secret-scan findings' : 'Open run'}
+                  </button>
+                ) : null}
               </li>
             ))}
           </ul>

@@ -25,6 +25,8 @@ export interface Host {
   openDoc(runId: string, path: string): void;
   /** Opens a contract document the Contracts screen lists, in the editor. */
   openContract(path: string): void;
+  /** Opens a finding of the run's secret-scan review at its line, or says only the scanned tree holds it (issue 322). */
+  openFinding(runId: string, place: string): void;
   /** Opens the project that holds this project's contracts, in a window of its own (issue 182). */
   openProject(worktree: string, start?: StartRoute): void;
   command(c: HostCommand): void;
@@ -186,6 +188,7 @@ export function App({ api }: { api: VsCodeApi }) {
     navigate: (route) => api.postMessage({ type: 'navigate', route }),
     openDoc: (runId, path) => api.postMessage({ type: 'open-doc', runId, path }),
     openContract: (path) => api.postMessage({ type: 'open-contract', path }),
+    openFinding: (runId, place) => api.postMessage({ type: 'open-finding', runId, place }),
     openProject: (worktree, start) => api.postMessage(start ? { type: 'open-project', worktree, start } : { type: 'open-project', worktree }),
     command: (command) => api.postMessage({ type: 'host', command }),
   };
