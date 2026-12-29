@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,16 +11,21 @@ import (
 	"testing"
 
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/factory/secretscan"
+	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
+	"prodcaptain/internal/steps"
 )
 
 // A run parked on secret-scan findings (J3.11, #322): status --graph gives
 // the red panel's review, each finding by place with Positive threat, False
 // positive and Open file, and Rescan and resume as the main action. Each
-// finding is decided on its own; a false positive gets its entry in the
-// worktree's allow list and stays pending; a line that changed opens only in
+// finding is decided on its own; a false positive gives its entry to merge
+// into the base branch and stays pending, and no decision changes the
+// worktree, so a resume's guard.scope passes under a profile whose
+// allowed_paths leave out the allow list; a line that changed opens only in
 // the scanned tree. Neither a decision nor anything printed holds a value, an
 // agent step can't decide, and a run not parked on findings has none to
 // decide.
@@ -86,6 +92,7 @@ func TestSecretScanReview(t *testing.T) {
 		t.Errorf("next step %+v (main %+v); want Rescan and resume, with 2 findings not reviewed", g.NextStep, g.NextStep.Main)
 	}
 
+	before := w.gitState(t)
 	d := w.call(t, "secret-scan", "review", id, "a.yaml:1", "threat")
 	var res secretReviewResult
 	if d.Error != nil || json.Unmarshal(d.Result, &res) != nil || res.Finding.State != secretscan.StateRemediate || !strings.Contains(res.Next, "`prodcaptain resume "+id+"`") {
@@ -93,13 +100,17 @@ func TestSecretScanReview(t *testing.T) {
 	}
 	// As the extension's command table sends it: the place after --.
 	d = w.call(t, "secret-scan", "review", id, "false-positive", "--", "b.yaml:2")
-	if d.Error != nil || json.Unmarshal(d.Result, &res) != nil || res.Allowed != "added" || res.Finding.State != secretscan.StatePending ||
-		!strings.HasSuffix(res.Entry, " b.yaml") || !strings.Contains(res.Next, "origin/main") {
-		t.Fatalf("review b.yaml:2 false-positive: %+v, %s; want its entry added, pending until origin/main holds it", d.Error, d.Result)
+	if d.Error != nil || json.Unmarshal(d.Result, &res) != nil || res.Finding.State != secretscan.StatePending ||
+		!strings.HasSuffix(res.Entry, " b.yaml") || !strings.Contains(res.Next, "origin/main") || !strings.Contains(res.Next, "never the run's") {
+		t.Fatalf("review b.yaml:2 false-positive: %+v, %s; want its entry to merge through its own pull request, pending until origin/main holds it", d.Error, d.Result)
 	}
-	list, err := os.ReadFile(filepath.Join(w.repo, secretscan.AllowFile))
-	if err != nil || string(list) != res.Entry+"\n" {
-		t.Errorf("the worktree's allow list is %q, %v; want the entry %q", list, err, res.Entry)
+	// Neither decision changes the worktree: the run's guard.scope and its
+	// commit see only the run's own changes.
+	if after := w.gitState(t); after != before {
+		t.Errorf("git status after the decisions:\n%s\nwant it unchanged:\n%s", after, before)
+	}
+	if _, err := os.Lstat(filepath.Join(w.repo, secretscan.AllowFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the worktree has %s (%v); want none: the entry goes to the base branch through its own pull request", secretscan.AllowFile, err)
 	}
 	g = graph()
 	if want := []string{"a.yaml:1 remediate file", "b.yaml:2 pending file"}; !slices.Equal(states(g), want) || strings.Contains(g.NextStep.Line, "not reviewed") {
@@ -151,5 +162,38 @@ func TestSecretScanReview(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// The operator merges the entry into origin/main through its own pull
+	// request, and the run resumes under a profile whose allowed_paths leave
+	// out the allow list: guard.scope sees only the run's own changes.
+	clone := filepath.Join(t.TempDir(), "clone")
+	gittest.Git(t, "", "clone", "-q", strings.TrimSpace(gittest.Git(t, w.repo, "remote", "get-url", "origin")), clone)
+	writeFiles(t, clone, map[string]string{secretscan.AllowFile: res.Entry + "\n"})
+	gittest.Git(t, clone, "add", "-A")
+	gittest.Git(t, clone, "commit", "-q", "-m", "accept a false positive")
+	gittest.Git(t, clone, "push", "-q", "origin", "HEAD:main")
+	gittest.Git(t, w.repo, "fetch", "-q", "origin")
+	var source map[string]any
+	if raw, err := os.ReadFile(filepath.Join(w.vars["HOME"], "demo.json")); err != nil || json.Unmarshal(raw, &source) != nil {
+		t.Fatalf("the profile's source: %v", err)
+	}
+	source["allowed_paths"] = []string{"*.yaml"}
+	scoped, _ := json.Marshal(source)
+	writeFiles(t, w.vars["HOME"], map[string]string{"scoped.json": string(scoped)})
+	if err := os.Remove(filepath.Join(w.vars["PRODCAPTAIN_HOME"], "projects", "demo.json")); err != nil {
+		t.Fatal(err)
+	}
+	if d := w.call(t, "profile", "import", filepath.Join(w.vars["HOME"], "scoped.json")); d.Error != nil {
+		t.Fatalf("profile import with allowed_paths: %+v", d.Error)
+	}
+	guard.Register()
+	scope, ok := steps.Lookup(guard.ScopeName)
+	if !ok {
+		t.Fatalf("%s is not registered", guard.ScopeName)
+	}
+	sr, err := scope(t.Context(), steps.Input{StepID: "scope", WorkingDir: w.repo, ProjectRoot: w.repo, RunDir: dir})
+	if err != nil || sr.Outcome.Status != steps.StatusOK {
+		t.Errorf("guard.scope on resume: %+v, %v; want it to pass, with no change the review made", sr, err)
 	}
 }

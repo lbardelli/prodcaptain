@@ -3,7 +3,6 @@ package secretscan
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -240,9 +239,9 @@ func TestReviewKeepsDecisionsByLine(t *testing.T) {
 	}
 }
 
-// A finding is accepted only as the line its review recorded: once the line
-// changes in the worktree, AllowFinding refuses it and writes nothing.
-func TestAllowFinding(t *testing.T) {
+// A finding opens in the worktree only as the line its review recorded: once
+// the line changes or moves, only the scanned tree holds it.
+func TestInWorktree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	root, _ := gittest.Clone(t)
@@ -256,21 +255,8 @@ func TestAllowFinding(t *testing.T) {
 	if !InWorktree(root, f) || InWorktree(root, Finding{Path: "a.txt", Line: 2, SHA256: f.SHA256}) || InWorktree(root, Finding{Path: "../a.txt", Line: 1, SHA256: f.SHA256}) {
 		t.Errorf("InWorktree: want only the line as recorded")
 	}
-
 	write(t, root, "a.txt", "y\n"+line+" # changed\n")
-	var refused *Refusal
-	if _, err := AllowFinding(ctx, root, f); !errors.As(err, &refused) || InWorktree(root, f) {
-		t.Errorf("a changed line: %v; want a refusal", err)
-	}
-	if _, err := os.Lstat(filepath.Join(root, AllowFile)); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the refusal wrote %s: %v", AllowFile, err)
-	}
-
-	write(t, root, "a.txt", "y\n"+line+"\n")
-	if added, err := AllowFinding(ctx, root, f); err != nil || !added {
-		t.Errorf("the line, moved: %v, %v; want it added", added, err)
-	}
-	if _, err := AllowFinding(ctx, root, Finding{Path: ".env"}); !errors.As(err, &refused) {
-		t.Errorf("an env file: %v; want a refusal", err)
+	if InWorktree(root, f) {
+		t.Errorf("a changed line: want it no longer in the worktree")
 	}
 }

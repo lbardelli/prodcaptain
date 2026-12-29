@@ -534,11 +534,9 @@ func TestSecretScanReview(t *testing.T) {
 	}
 	fp, _ := review.Find("b.yaml:2")
 	// Mixed decisions, kept by the rescan, which fetches origin/main for the
-	// false positive's entry; the entry on disk, as `secret-scan allow`
-	// writes it, accepts nothing.
-	if added, err := secretscan.AllowFinding(ctx, root, fp); err != nil || !added {
-		t.Fatalf("AllowFinding: %v, %v", added, err)
-	}
+	// false positive's entry; an entry on the worktree's disk, as the
+	// operator's own `secret-scan allow` would write it, accepts nothing.
+	writeFile(t, filepath.Join(root, secretscan.AllowFile), fp.Entry()+"\n")
 	parked("decided, entry uncommitted", map[string]string{"a.yaml:1": "remediate", "b.yaml:2": "pending"})
 	gittest.Git(t, root, "add", "-A")
 	gittest.Git(t, root, "commit", "-q", "-m", "the run's own entry")

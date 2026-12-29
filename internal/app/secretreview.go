@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -106,7 +105,7 @@ func secretReviewOf(info runs.Info) *secretReviewView {
 	if parked {
 		v.Line = "The secret scan found " + n + " on the run's candidate tree, and the run stopped before any other check or repair. " +
 			"Decide each one: " + labelThreat + ", then remove it, and replace it at its provider if it was ever committed; or " + labelFalsePositive +
-			", which adds its entry to " + secretscan.AllowFile + ": it counts once " + where + " holds it. Then " + labelRescan + " scans the worktree again."
+			", which gives its entry of " + secretscan.AllowFile + " to merge into " + where + " through a pull request of its own, never the run's: it counts once " + where + " holds it. Then " + labelRescan + " scans the worktree again."
 	} else {
 		v.Line = "The run stopped on " + n + ", and its changes were saved in its folder. Decide each one; once the worktree is free, Re-run delivers the issue again, reusing its branch and pull request."
 	}
@@ -178,13 +177,12 @@ func secretsStep(park secretscan.Park, main func(id, label, short string) *mainA
 }
 
 // secretReviewResult is what `prodcaptain secret-scan review` answers: the
-// finding and its decision, the allow list's entry of a false positive and
-// whether it was added in the worktree, the review as it is now, and next.
+// finding and its decision, the allow list's entry of a false positive to
+// merge into the base branch, the review as it is now, and next.
 type secretReviewResult struct {
 	RunID    string            `json:"run_id"`
 	Finding  secretFindingView `json:"finding"`
 	Entry    string            `json:"entry,omitempty"`
-	Allowed  string            `json:"allowed,omitempty"`
 	Review   *secretReviewView `json:"review,omitempty"`
 	Next     string            `json:"next"`
 	Decision string            `json:"decision"`
@@ -194,11 +192,10 @@ const secretReviewUsage = "usage: prodcaptain secret-scan review <run> <path>:<l
 
 // secretScanReview is `prodcaptain secret-scan review <run> <path>:<line>
 // threat|false-positive` (J3.11): the operator's decision on one finding of a
-// run parked on them, or of a run set aside on them. A false positive of a
-// parked run whose worktree holds its line unchanged also gets its entry in
-// the worktree's allow list, as `secret-scan allow` adds it; one whose
-// worktree doesn't, as a child the milestone run cleaned up after, only gets
-// the entry to merge. An agent step can't decide one.
+// run parked on them, or of a run set aside on them. A false positive gets
+// its entry of the allow list to merge into the base branch through a pull
+// request of its own, never in the run's worktree. An agent step can't
+// decide one.
 func (a *app) secretScanReview(args []string) (any, error) {
 	if a.env.getenv("PRODCAPTAIN_EXECUTABLE") != "" {
 		return nil, &Error{Kind: KindSecretAllowRefused, exit: secretscan.ExitFailed,
@@ -245,7 +242,7 @@ func (a *app) secretScanReview(args []string) (any, error) {
 	}
 	parked := info.Status == string(model.ParkBlocked)
 	res := secretReviewResult{RunID: a.runID, Decision: decision}
-	if err := a.decideFinding(info, parked, place, decision, &res); err != nil {
+	if err := a.decideFinding(info, place, decision, &res); err != nil {
 		return nil, err
 	}
 	if after, err := runs.Status(dir); err == nil {
@@ -272,25 +269,19 @@ func (a *app) secretScanReview(args []string) (any, error) {
 		a.text("%s: %s, recorded: it needs remediation", place, strings.ToLower(labelThreat))
 		res.Next = "remove the secret at " + place + ", and replace it at its provider if it was ever committed; then " + then
 	default:
-		switch res.Allowed {
-		case "added":
-			a.text("%s: %s, recorded; its entry is added to %s in the worktree", place, strings.ToLower(labelFalsePositive), secretscan.AllowFile)
-		case "already":
-			a.text("%s: %s, recorded; the worktree's %s already has its entry", place, strings.ToLower(labelFalsePositive), secretscan.AllowFile)
-		default:
-			a.text("%s: %s, recorded", place, strings.ToLower(labelFalsePositive))
-		}
+		a.text("%s: %s, recorded", place, strings.ToLower(labelFalsePositive))
 		a.text("It is pending until %s holds this line of %s:\n  %s", where, secretscan.AllowFile, res.Entry)
-		res.Next = "merge the line `" + res.Entry + "` of " + secretscan.AllowFile + " into " + where + ", through a pull request; then " + then
+		res.Next = "merge the line `" + res.Entry + "` of " + secretscan.AllowFile + " into " + where + ", through a pull request of its own, never the run's; then " + then
 	}
 	a.text("next: %s", res.Next)
 	return res, nil
 }
 
 // decideFinding records the decision under the run's lock, so no driver
-// starts the run meanwhile, adding a parked run's false positive to its
-// worktree's allow list first.
-func (a *app) decideFinding(info runs.Info, parked bool, place, decision string, res *secretReviewResult) error {
+// starts the run meanwhile, and gives a false positive's entry to merge. It
+// writes nothing in the run's worktree: a change there would be the run's
+// own, which guard.scope checks and the run's commit takes.
+func (a *app) decideFinding(info runs.Info, place, decision string, res *secretReviewResult) error {
 	active, err := runlock.Acquire(info.Dir)
 	if err != nil {
 		return fmt.Errorf("lock the run: %w", err)
@@ -312,21 +303,10 @@ func (a *app) decideFinding(info runs.Info, parked bool, place, decision string,
 		if f.Entry() == "" {
 			return &Error{Kind: KindSecretAllowRefused, Message: place + " is an env file, which no entry of " + secretscan.AllowFile + " accepts: remove it from the repository, and decide it " + secretscan.Threat}
 		}
-		res.Entry = f.Entry()
-		if parked && secretscan.InWorktree(info.Worktree, f) {
-			added, err := secretscan.AllowFinding(context.Background(), info.Worktree, f)
-			var refused *secretscan.Refusal
-			switch {
-			case errors.As(err, &refused):
-				return &Error{Kind: KindSecretAllowRefused, Message: refused.Reason}
-			case err != nil:
-				return scanError(err)
-			case added:
-				res.Allowed = "added"
-			default:
-				res.Allowed = "already"
-			}
+		if strings.ContainsAny(f.Path, "\n\r") {
+			return &Error{Kind: KindSecretAllowRefused, Message: "a path with a line break can't be in " + secretscan.AllowFile + ": rename the file, or decide it " + secretscan.Threat}
 		}
+		res.Entry = f.Entry()
 	}
 	if _, _, err := secretscan.Decide(info.Dir, place, decision, time.Now()); err != nil {
 		var refused *secretscan.Refusal

@@ -113,23 +113,7 @@ func Allow(ctx context.Context, dir, place string) (Hit, bool, error) {
 		return Hit{}, false, &Refusal{"name the line to accept as <path>:<line>, as the scan prints it; an env file, which is a hit by its name, can't be accepted"}
 	}
 	path := place[:i]
-	return allow(ctx, dir, func(h Hit) bool { return h.Path == path && h.Line == line })
-}
-
-// AllowFinding is Allow for a finding of a run's review: the line of its file
-// whose SHA-256 is the finding's, wherever it is in the file now. A finding
-// the worktree doesn't hold unchanged, and an env file, are a *Refusal.
-func AllowFinding(ctx context.Context, dir string, f Finding) (bool, error) {
-	if f.Entry() == "" {
-		return false, &Refusal{"an env file, which is a hit by its name, can't be accepted"}
-	}
-	_, added, err := allow(ctx, dir, func(h Hit) bool { return h.Path == f.Path && h.sum == f.SHA256 })
-	return added, err
-}
-
-// allow adds an entry for the first hit of the worktree that holds dir that
-// is accepts, to its allow list on disk.
-func allow(ctx context.Context, dir string, is func(Hit) bool) (Hit, bool, error) {
+	is := func(h Hit) bool { return h.Path == path && h.Line == line }
 	res, err := Worktree(ctx, dir)
 	if err != nil {
 		return Hit{}, false, err

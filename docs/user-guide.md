@@ -1469,7 +1469,7 @@ This adds the line to `.secret-scan-allow`, at the top of the repository. Commit
 **Reviewing a run's findings.** In a run, a scan that finds anything stops the run before any other check runs or any check repair is spent: the run is blocked with the reason `secret_scan_findings`, and the Run screen shows **Review secret-scan findings**, a red panel with each finding's path and line, never what it matched. `prodcaptain status <run>` lists them the same way. Decide each finding on its own:
 
 - **Positive threat** records that it needs remediation. Remove the secret, and replace it at its provider if it was ever committed.
-- **False positive** adds the line's entry to `.secret-scan-allow` in the worktree, as `secret-scan allow` does, and shows the finding as pending: it counts only once the run's base branch on GitHub holds that entry. Merge the entry into the base branch through a pull request of its own; the command prints the line to merge.
+- **False positive** records the decision and prints the line's entry of `.secret-scan-allow` to merge, and shows the finding as pending: it counts only once the run's base branch on GitHub holds that entry. Merge the entry into the base branch through a pull request of its own, never the run's: the review writes nothing in the run's worktree, so the run's commit and its scope check see only the run's own changes.
 - **Open file** opens the file at its line in the editor. When the worktree no longer holds the line as the scan found it, it says so and gives the `git show` command that shows the scanned tree's copy.
 
 From the command line, the same decisions are:
