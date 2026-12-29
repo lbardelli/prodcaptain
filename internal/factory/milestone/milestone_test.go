@@ -83,9 +83,11 @@ func newFixtureGH(t *testing.T, profileExtra string, budgets map[string]int) *fi
 	f.power = &fakePower{}
 	f.runner = Runner{Env: append(os.Environ(), "PRODCAPTAIN_HOME="+f.home, f.gh.Env()), Clock: f.clock, Children: f.children, Power: f.power}
 	// The run's round is done, with no change and nothing to do by hand, so
-	// milestone.next picks issues (J3b.8); the round's own tests start
+	// milestone.next picks issues (J3b.8): the operator accepted its lists,
+	// with no contracts gate and no manifest. The round's own tests start
 	// without one (reported).
-	f.setRound(t, Round{V: 1, Needed: true, Approved: true, Listed: true, Manifest: "milestone-6-m-1.contracts.json", ManifestSHA256: strings.Repeat("e", 64)})
+	f.setRound(t, Round{V: 1, Needed: true, Approved: true, Listed: true, Unchanged: true,
+		Input: ".prodcaptain/runs/m-1/" + RoundInput, ListsSHA256: strings.Repeat("e", 64)})
 	return f
 }
 

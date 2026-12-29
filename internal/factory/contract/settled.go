@@ -59,7 +59,9 @@ type FilledDoc struct {
 // Filled is what RecordFilled records: the approval of the filled-in
 // documents, by the round's approval.
 type Filled struct {
-	// Round is the round's approved manifest, a worktree path, at Round256.
+	// Round is the round's approved manifest, a worktree path, at Round256,
+	// or, for a round that changed nothing and so had no gate, the lists the
+	// operator accepted (J3b.8).
 	Round    string
 	Round256 string
 	// RunID is the milestone run whose round approved them.

@@ -14,7 +14,9 @@ description: >-
   install or proof by hand an issue needs first, which the operator answers
   is done or not yet; the contracts gate approves the changes, and one pull
   request merges them to the base branch before the first issue starts; the
-  run keeps the approval for the parts it marked to be filled in later. An
+  run keeps the approval for the parts it marked to be filled in later.
+  When the designer changed nothing, the operator's accepting its lists
+  approves the round: no gate opens and no pull request is made. An
   issue with an install or a proof not done yet waits. A child that
   fails, blocks or asks is set aside with its reason and
   next action, its uncommitted changes saved in its run folder, and the
@@ -129,7 +131,7 @@ steps:
       report: report
     capture: round
 
-  # Until the gate approves the round: a resume never asks again.
+  # Until the round is approved: a resume never asks again.
   - id: draft
     skip_if: "{{round.ask}} != true"
     steps:
@@ -171,16 +173,20 @@ steps:
 
       # The issues that need no change, and each install or proof by hand
       # with the operator's answer; lists that aren't valid go back to the
-      # designer, as an invalid handoff does.
+      # designer, as an invalid handoff does. With no file changed, the
+      # operator accepted the lists in the interactive step: no gate opens,
+      # and milestone.round_save approves the round on them (J3b.8).
       - id: lists
         builtin: milestone.round_lists
         with:
           agent: designer
           handoff: "{{roundp.handoff}}"
+        capture: roundlists
 
       # Every contract document with its sha256, and each new ADR; any
       # other file changed since origin/<base> fails it.
       - id: manifest
+        skip_if: "{{roundlists.changed}} != true"
         builtin: contract.manifest
         with:
           base_git_sha: "{{round.base_git_sha}}"
@@ -189,6 +195,7 @@ steps:
         capture: roundmanifest
 
       - id: gate
+        skip_if: "{{roundlists.changed}} != true"
         builtin: gate.contracts
         with:
           manifest: "{{roundmanifest.manifest}}"

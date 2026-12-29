@@ -29,8 +29,10 @@ import (
 // the contract changes the milestone's eligible issues need, asks the
 // operator about each journey they serve in one interactive step, with what
 // must be installed or proved by hand first, approves them at the contracts
-// gate, and merges them to the base branch in one pull request. Every issue
-// then works from the approved contracts. milestone.round decides whether
+// gate, and merges them to the base branch in one pull request. With no
+// change, the operator accepts the round's lists: no gate opens and no pull
+// request is made. Every issue then works from the approved contracts.
+// milestone.round decides whether
 // there is one, milestone.round_lists records the designer's lists,
 // milestone.round_save keeps its approval in the run folder, and
 // milestone.round_merge merges its pull request; between them run the
@@ -75,10 +77,15 @@ type Round struct {
 	// Listed is true once milestone.round_lists recorded the designer's lists:
 	// NoChange, the issues that need no contract change, and ByHand, each
 	// install or proof by hand an issue needs before its delivery, with the
-	// operator's answer.
-	Listed   bool     `json:"listed,omitempty"`
-	NoChange []int    `json:"no_change,omitempty"`
-	ByHand   []ByHand `json:"by_hand,omitempty"`
+	// operator's answer. ListsSHA256 is the sha256 of the lists the
+	// operator accepted, and Unchanged is true when the designer changed no
+	// file since Base: no contracts gate opens then, and accepting the lists
+	// approves the round (J3b.8).
+	Listed      bool     `json:"listed,omitempty"`
+	NoChange    []int    `json:"no_change,omitempty"`
+	ByHand      []ByHand `json:"by_hand,omitempty"`
+	ListsSHA256 string   `json:"lists_sha256,omitempty"`
+	Unchanged   bool     `json:"unchanged,omitempty"`
 	// Base is origin/<base>'s commit the round drafted at, Branch its pull
 	// request's branch, Slug its manifest's name and Input the designer's
 	// input, a worktree path.
@@ -87,7 +94,9 @@ type Round struct {
 	Slug   string `json:"slug,omitempty"`
 	Input  string `json:"input,omitempty"`
 	// Approved is true once the contracts gate approved the round's
-	// manifest, Manifest at ManifestSHA256.
+	// manifest, Manifest at ManifestSHA256, or, for a round Unchanged, once
+	// milestone.round_save recorded the lists the operator accepted, with no
+	// manifest.
 	Approved       bool       `json:"approved"`
 	Manifest       string     `json:"manifest,omitempty"`
 	ManifestSHA256 string     `json:"manifest_sha256,omitempty"`
@@ -257,7 +266,7 @@ var notSlug = regexp.MustCompile(`[^a-z0-9-]+`)
 // detached, where each issue starts, and writes RoundInput for the designer.
 // A resume reads the decision RoundFile recorded. With: report (optional),
 // the report's agent step, which a resume --from runs again. Captures: needed,
-// ask (true until the gate approved the round), input, lists, base_git_sha,
+// ask (true until the round is approved), input, lists, base_git_sha,
 // branch, slug and issues.
 func (m *milestoneRun) round(ctx context.Context) (steps.Result, error) {
 	r, ok, err := ReadRound(m.in.RunDir)
@@ -405,7 +414,10 @@ func (m *milestoneRun) toBase(ctx context.Context, why string) (string, error) {
 // its parts marked to be filled in later, and copies its approved text to
 // RoundTemplates. A document that changed since the approval is refused:
 // the gate opens again on resume. A round that changed no document is
-// settled: its manifest leaves the worktree, and no pull request opens.
+// settled: its manifest leaves the worktree, and no pull request opens. A
+// round whose designer changed no file (Unchanged) has no gate: the operator
+// accepted its lists in the interactive step, and that approves it, with no
+// manifest and no pull request.
 // Captures: pr (true while the round's pull request is to be opened and
 // merged), carry (the files its branch takes: the changed documents and the
 // manifest), changed (their number), subject and title.
@@ -414,7 +426,14 @@ func (m *milestoneRun) roundSave(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	if r.Needed && !r.Approved {
+	switch {
+	case !r.Needed || r.Approved:
+	case r.Listed && r.Unchanged:
+		r.Approved, r.Docs = true, []RoundDoc{}
+		if err := m.saveRound(r); err != nil {
+			return steps.Result{}, err
+		}
+	default:
 		if err := m.approveRound(&r); err != nil {
 			return steps.Result{}, err
 		}
@@ -755,8 +774,14 @@ func (m *milestoneRun) covered(ctx context.Context, number int, head string, doc
 	if err != nil {
 		return nil, nil, "", err
 	}
-	if !found || !r.Approved || r.Manifest == "" {
+	if !found || !r.Approved {
 		return nil, nil, "; the run's round approved nothing, so neither its approval nor ADR-027's rule covers it", nil
+	}
+	// What the round's approval is of: its manifest, or, for a round that
+	// changed nothing and so had no gate, the lists the operator accepted.
+	round, round256 := r.Manifest, r.ManifestSHA256
+	if round == "" {
+		round, round256 = r.lists(), r.ListsSHA256
 	}
 	tree, base, err := m.mergeTree(ctx, number, head)
 	if err != nil {
@@ -816,7 +841,7 @@ func (m *milestoneRun) covered(ctx context.Context, number int, head string, doc
 			continue
 		}
 		if _, err := contract.RecordFilled(ctx, m.git, schemas, home, m.run.Project, contract.Filled{
-			Round: r.Manifest, Round256: r.ManifestSHA256, RunID: m.in.RunID(), Base: base, Head: head, Docs: set.docs, Described: set.described,
+			Round: round, Round256: round256, RunID: m.in.RunID(), Base: base, Head: head, Docs: set.docs, Described: set.described,
 		}); err != nil {
 			return nil, nil, "", err
 		}

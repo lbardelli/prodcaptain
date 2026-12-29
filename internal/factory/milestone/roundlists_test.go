@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/steps"
 )
 
@@ -48,19 +50,26 @@ func TestRoundLists(t *testing.T) {
   {"issue": 3, "kind": "install", "what": "Install Lima 1.0 on the Mac.", "answer": "done"},
   {"issue": 3, "kind": "proof", "what": "Run ADR-023's proof on a real Mac.", "answer": "not_yet"}]}`)
 		res := f.lists(t)
-		if res.Outcome.Status != steps.StatusOK || res.Captures["no_change"] != "1" || res.Captures["not_yet"] != "1" {
-			t.Fatalf("round_lists = %+v %v, want ok, with one issue needing no change and one answer not yet", res.Outcome, res.Captures)
+		if res.Outcome.Status != steps.StatusOK || res.Captures["no_change"] != "1" || res.Captures["not_yet"] != "1" || res.Captures["changed"] != "false" {
+			t.Fatalf("round_lists = %+v %v, want ok, with one issue needing no change, one answer not yet, and no file changed", res.Outcome, res.Captures)
 		}
 		r := f.readRound(t)
 		if !r.Listed || !slices.Equal(r.NoChange, []int{4}) || len(r.ByHand) != 2 || len(r.NotYet(3)) != 1 || r.NotYet(3)[0].Kind != "proof" || len(r.NotYet(4)) != 0 {
 			t.Fatalf("round = %+v, want the lists recorded", r)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.Unchanged || r.ListsSHA256 != contract.SHA256(data) {
+			t.Errorf("round = %+v, want it unchanged, with the sha256 of the lists the operator accepted", r)
 		}
 
 		// The round approved and done: #3 waits for its proof, and #4 is
 		// picked.
 		r.Approved = true
 		f.setRound(t, r)
-		res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
+		res, err = f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
 		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["issue"] != "4" {
 			t.Fatalf("next = %+v %v, %v; want #4 picked, #3 waiting", res.Outcome, res.Captures, err)
 		}
@@ -99,6 +108,27 @@ func TestRoundLists(t *testing.T) {
 			write(t, path, `{"no_change": [3, 4], "by_hand": []}`)
 			if res := f.lists(t); res.Outcome.Status != steps.StatusOK || res.Captures["no_change"] != "2" {
 				t.Errorf("round_lists after the designer wrote them again = %+v %v, want ok", res.Outcome, res.Captures)
+			}
+		})
+	}
+
+	// A designer that changed a document, or wrote a new ADR, has a change for
+	// the contracts gate; then, once it undid it, none (J3b.8).
+	for name, file := range map[string]string{"a document changed": "docs/journeys.md", "a new ADR": roundADR} {
+		t.Run(name, func(t *testing.T) {
+			f, path := listsRound(t)
+			write(t, path, `{"no_change": [4], "by_hand": []}`)
+			write(t, filepath.Join(f.worktree, filepath.FromSlash(file)), roundJourneys)
+			if res := f.lists(t); res.Outcome.Status != steps.StatusOK || res.Captures["changed"] != "true" {
+				t.Fatalf("round_lists = %+v %v, want ok, with a file changed", res.Outcome, res.Captures)
+			}
+			if r := f.readRound(t); r.Unchanged {
+				t.Errorf("round = %+v, want it changed", r)
+			}
+			gittest.Git(t, f.worktree, "checkout", "-q", "--", "docs")
+			gittest.Git(t, f.worktree, "clean", "-q", "-fd", "--", "docs")
+			if res := f.lists(t); res.Captures["changed"] != "false" || !f.readRound(t).Unchanged {
+				t.Errorf("round_lists after the change was undone = %v, want no file changed", res.Captures)
 			}
 		})
 	}

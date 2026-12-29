@@ -60,7 +60,7 @@ Say so to the operator when you finish: after this round, with auto-merge on, a 
 When a `FACTORY CONTRACT` block is present, it runs as the interactive step of a milestone run's round, before the first issue starts. The block overrides the rest of this skill:
 
 - Take the round's input, its issues, the marker lines and the `lists` path from the input manifest the contract block names, and the contract documents from its context.
-- Ask in the session, as steps 5 and 6 say. The operator's answers are input; the contracts gate after this step is the approval, and it shows every document you changed.
+- Ask in the session, as steps 5 and 6 say. The operator's answers are input; the contracts gate after this step is the approval, and it shows every document you changed. When you changed none, no gate opens: the operator's accepting your lists approves the round.
 - Run no `git` or `gh` writes. ProdCaptain builds the manifest after this step, opens one pull request with the approved changes and merges it before the first issue starts.
 - Write the lists of step 7, then the handoff the contract block names, per the handoff schema the contract block shows, with every key it requires, and check it as the block says: `done`, with `reason` null, the summary of step 8 in the `summary` and the `guide_disposition`; or `blocked` with the `reason`, as when the contract documents are another project's.
 

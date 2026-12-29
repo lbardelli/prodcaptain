@@ -486,7 +486,9 @@ func TestRoundMergeRefused(t *testing.T) {
 
 // TestRoundNoChange: a round whose approval changed no document opens no
 // pull request; its manifest leaves the worktree, so the first issue starts
-// in a clean one, and the round is done (J3b.8).
+// in a clean one, and the round is done (J3b.8). A round whose designer
+// changed nothing has no gate at all: the lists the operator accepted approve
+// it.
 func TestRoundNoChange(t *testing.T) {
 	f := newRound(t)
 	manifest := f.approvedRound(t, map[string]string{})
@@ -502,6 +504,35 @@ func TestRoundNoChange(t *testing.T) {
 	}
 	if r := f.readRound(t); !r.Done() {
 		t.Errorf("round = %+v, want done", r)
+	}
+
+	// A designer that changed nothing has no gate (J3b.8): the operator
+	// accepted its lists, which approve the round, with no manifest and no
+	// pull request, also on a resume.
+	f = newRound(t)
+	f.schemas(t, "round-lists")
+	write(t, filepath.Join(f.worktree, filepath.FromSlash(f.readRound(t).lists())), `{"no_change": [3, 4], "by_hand": []}`)
+	if res := f.lists(t); res.Captures["changed"] != "false" {
+		t.Fatalf("round_lists = %+v %v, want no file changed", res.Outcome, res.Captures)
+	}
+	for range 2 {
+		res, err := f.call(t, context.Background(), RoundSaveName, nil)
+		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["pr"] != "false" || res.Captures["changed"] != "0" || res.Captures["carry"] != "" {
+			t.Fatalf("round_save with no gate = %+v %v, %v; want the round approved, with no pull request", res.Outcome, res.Captures, err)
+		}
+	}
+	if res, err := f.call(t, context.Background(), RoundMergeName, nil); err != nil || res.Captures["merged"] != "false" {
+		t.Errorf("round_merge = %+v %v, %v; want nothing to merge", res.Outcome, res.Captures, err)
+	}
+	if r := f.readRound(t); !r.Approved || !r.Done() || r.Manifest != "" || len(r.Docs) != 0 {
+		t.Errorf("round = %+v, want approved on its lists and done, with no manifest", r)
+	}
+	if res, err := f.call(t, context.Background(), RoundName, nil); err != nil || res.Captures["ask"] != "false" {
+		t.Errorf("a resumed round = %+v %v, %v; want it not to ask again", res.Outcome, res.Captures, err)
+	}
+	res, err = f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
+	if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["issue"] != "3" {
+		t.Errorf("next = %+v %v, %v; want #3 picked after the round", res.Outcome, res.Captures, err)
 	}
 }
 

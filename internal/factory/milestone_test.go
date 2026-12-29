@@ -59,12 +59,16 @@ func roundLists(lists string) string {
 `
 }
 
-// approveRound starts deliver-milestone on milestone 6 with params, answers
-// the round's designer, approves its gate, and returns the run as it is then.
-func (d delivery) approveRound(t *testing.T, params ...string) result {
+// acceptRound starts deliver-milestone on milestone 6 with params, and
+// answers the round's designer, which changes no contract document: the
+// operator accepts its lists in the interactive step, and the run goes on
+// with no contracts gate (J3b.8). It returns the run once no driver runs it.
+func (d delivery) acceptRound(t *testing.T, params ...string) result {
 	t.Helper()
-	r, park := d.toGate(t, params...)
-	d.result(t, "approve", r.ID, "--sha256", park.ManifestSHA256, "--wait")
+	r := d.result(t, append([]string{"run", "deliver-milestone", "milestone=6"}, append(params, "--wait")...)...)
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, string(model.ParkTerminal), "draft/designer", "is interactive", "--attach")
+	d.attach(t, r)
 	return d.result(t, "status", r.ID)
 }
 
@@ -101,8 +105,13 @@ func (d delivery) deliveredItem(t *testing.T, r result, state string) milestone.
 	if got := d.recorded(t, "phases"); got != "interactive milestone-contracts\nimplement\nrepair\nremediate\n" {
 		t.Errorf("agent phases = %q, want the round, then one delivery", got)
 	}
-	if round, ok, err := milestone.ReadRound(r.Dir); err != nil || !ok || !round.Done() || len(round.Issues) != 1 || round.Issues[0].Issue != 7 || !slices.Equal(round.NoChange, []int{7}) {
-		t.Errorf("round = %+v (%v, %v), want #7 alone, needing no change, and done", round, ok, err)
+	if round, ok, err := milestone.ReadRound(r.Dir); err != nil || !ok || !round.Done() || len(round.Issues) != 1 || round.Issues[0].Issue != 7 || !slices.Equal(round.NoChange, []int{7}) ||
+		!round.Approved || !round.Unchanged || round.Manifest != "" || len(round.Docs) != 0 || round.PR != nil {
+		t.Errorf("round = %+v (%v, %v), want #7 alone, needing no change, and approved on its lists, with no manifest and no pull request", round, ok, err)
+	}
+	// J3b.8: a round with no change opens no contracts gate.
+	if _, err := os.Stat(filepath.Join(r.Dir, contract.RunApproval)); err == nil {
+		t.Errorf("the round's contracts gate approved it, with no contract change")
 	}
 	// J3b.5: before the first issue, the read-only drafter reported on both
 	// open issues, the release issue included.
@@ -145,7 +154,7 @@ esac
 	gh := strings.Replace(fmt.Sprintf(recorder, "gh", quote(filepath.Join(d.stub, "calls")), quote(d.gh.Path)), "exec ", pr+"exec ", 1)
 	write(t, filepath.Join(filepath.Dir(d.stub), "bin", "gh"), gh, 0o755)
 
-	r := d.approveRound(t)
+	r := d.acceptRound(t)
 	if it := d.deliveredItem(t, r, milestone.StateReady); it.Merge != nil {
 		t.Errorf("ledger item = %+v, want it not merged", it)
 	}
@@ -185,7 +194,7 @@ esac
 	write(t, filepath.Join(filepath.Dir(d.stub), "bin", "gh"), gh, 0o755)
 	d.gh.On(t, "api --include -X PUT repos/o/r/pulls/12/merge", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `{"merged": true}`})
 
-	r := d.approveRound(t, "auto_merge=true")
+	r := d.acceptRound(t, "auto_merge=true")
 	it := d.deliveredItem(t, r, milestone.StateMerged)
 	if it.Merge == nil || it.Merge.By != "runner" || it.Merge.Head != it.Head {
 		t.Errorf("merge = %+v, want by the runner at %s", it.Merge, it.Head)

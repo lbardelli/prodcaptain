@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/schema"
 	"prodcaptain/internal/steps"
@@ -35,14 +36,18 @@ type roundListsDoc struct {
 // schemas/round-lists.json or name an issue outside the round go back to the
 // designer, as an invalid handoff does (handoff.Invalid). With: agent, the
 // designer's step ID in this step's scope, and handoff, its handoff's
-// worktree path. Captures: no_change and not_yet, their numbers.
-func (m *milestoneRun) roundLists(_ context.Context) (steps.Result, error) {
+// worktree path. It also records whether the designer changed any file since
+// the round's base, as contract.manifest counts them: with none, no
+// contracts gate opens, and milestone.round_save approves the round on the
+// lists the operator accepted, with no pull request. Captures: no_change and
+// not_yet, their numbers, and changed, true when the designer changed a file.
+func (m *milestoneRun) roundLists(ctx context.Context) (steps.Result, error) {
 	r, err := m.readRound()
 	if err != nil {
 		return steps.Result{}, err
 	}
 	if !r.Needed {
-		return steps.Result{Outcome: steps.OK(), Output: r, Captures: map[string]string{"no_change": "0", "not_yet": "0"}}, nil
+		return steps.Result{Outcome: steps.OK(), Output: r, Captures: map[string]string{"no_change": "0", "not_yet": "0", "changed": "false"}}, nil
 	}
 	agent := m.in.With["agent"]
 	if agent == "" || strings.Contains(agent, "/") {
@@ -93,7 +98,15 @@ func (m *milestoneRun) roundLists(_ context.Context) (steps.Result, error) {
 	if len(outside) > 0 {
 		return invalid("name "+strings.Join(outside, ", ")+", not an issue of the round", data)
 	}
+	// A designer that changed nothing has no change for the contracts gate:
+	// the operator accepted its lists in the interactive step, and that
+	// approves the round (J3b.8).
+	changed, err := contract.ChangedSince(ctx, m.git, r.Base)
+	if err != nil {
+		return steps.Result{}, err
+	}
 	r.Listed, r.NoChange, r.ByHand = true, doc.NoChange, doc.ByHand
+	r.ListsSHA256, r.Unchanged = contract.SHA256(data), len(changed) == 0
 	if err := m.saveRound(r); err != nil {
 		return steps.Result{}, err
 	}
@@ -104,5 +117,5 @@ func (m *milestoneRun) roundLists(_ context.Context) (steps.Result, error) {
 		}
 	}
 	return steps.Result{Outcome: steps.OK(), Output: r,
-		Captures: map[string]string{"no_change": strconv.Itoa(len(r.NoChange)), "not_yet": strconv.Itoa(notYet)}}, nil
+		Captures: map[string]string{"no_change": strconv.Itoa(len(r.NoChange)), "not_yet": strconv.Itoa(notYet), "changed": strconv.FormatBool(!r.Unchanged)}}, nil
 }

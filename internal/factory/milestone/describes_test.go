@@ -68,8 +68,9 @@ func TestDescribes(t *testing.T) {
 }
 
 // describedRound is a fixture whose base branch has the architecture,
-// approved at its revision there, and whose round is approved with no
-// change: an issue's pull request then edits it.
+// approved at its revision there, and whose round changed nothing, approved
+// on the lists the operator accepted, with no gate (J3b.8): an issue's pull
+// request then edits it.
 func describedRound(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, roundDocs, nil)
@@ -153,8 +154,8 @@ func TestMergeDescribes(t *testing.T) {
 			t.Fatalf("approvals = %v, %v; want the architecture approved at its new revision, in one record", approved, err)
 		}
 		record, err := os.ReadFile(approved.Record("docs/architecture.md", contract.SHA256([]byte(described))))
-		if err != nil || !strings.Contains(string(record), "ADR-027") || !strings.Contains(string(record), "milestone run m-1") {
-			t.Errorf("the approval record = %s, %v; want its warning to name ADR-027's rule and the run", record, err)
+		if err != nil || !strings.Contains(string(record), "ADR-027") || !strings.Contains(string(record), "milestone run m-1") || !strings.Contains(string(record), RoundLists) {
+			t.Errorf("the approval record = %s, %v; want its warning to name ADR-027's rule, the run, and the round's lists, which approved its round with no gate", record, err)
 		}
 	})
 
