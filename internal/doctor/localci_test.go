@@ -71,6 +71,53 @@ func TestLocalCICheckNamesTheMissingSetup(t *testing.T) {
 		t.Errorf("hosted CI read the repository's setup: %+v", calls)
 	}
 
+	// A run pinned to GitHub-hosted CI whose repository's variable says
+	// local: its pull requests' gate would wait for a local result the run
+	// never posts. The run's preflight warns, naming the variable and the
+	// fix, and refuses nothing. With the variable unset, or unreadable, the
+	// run passes.
+	hostedRun := filepath.Join(t.TempDir(), "run-1")
+	if err := os.MkdirAll(hostedRun, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := profile.WritePins(hostedRun, profile.NewPins(profile.Layer{CI: profile.CI{Mode: profile.CIHosted}}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	hostedRunCheck := func(gh *ghtest.Stub) Result {
+		t.Helper()
+		env := withGH(e, gh)
+		env.Dir, env.Worktree, env.RunDir = root, root, hostedRun
+		return checkLocalCI(ctx, env)
+	}
+	contradicts := ghtest.New(t)
+	contradicts.On(t, "variable list --repo o/r", ghtest.Reply{Stdout: `[{"name": "prodcaptain_ci", "value": "local"}]`})
+	got := hostedRunCheck(contradicts)
+	if got.Status != StatusWarning || len(got.Problems) != 1 ||
+		!strings.Contains(got.Problems[0].Message, "project demo: this run uses GitHub-hosted CI, but the Actions variable PRODCAPTAIN_CI of o/r is local") ||
+		!strings.Contains(got.Problems[0].Fix, "prodcaptain profile set ci.mode local") ||
+		!strings.Contains(got.Problems[0].Fix, "gh variable delete PRODCAPTAIN_CI --repo o/r") {
+		t.Errorf("a hosted run whose repository's variable is local: %+v; want one warning naming the variable, with both fixes", got)
+	}
+	if out := preflight(contradicts, hostedRun); out.Status != steps.StatusOK {
+		t.Errorf("a hosted run's preflight with the variable local: %+v; want ok, as a warning refuses nothing", out)
+	}
+	notLocal := ghtest.New(t)
+	notLocal.On(t, "variable list --repo o/r", ghtest.Reply{Stdout: `[{"name": "OTHER", "value": "local"}]`})
+	unreadable := ghtest.New(t)
+	unreadable.On(t, "variable list --repo o/r", ghtest.Reply{Stderr: "HTTP 502: Bad Gateway\n", Code: 1})
+	for _, c := range []struct {
+		name string
+		gh   *ghtest.Stub
+		want string
+	}{{"unset", notLocal, StatusOK}, {"unreadable", unreadable, StatusSkipped}} {
+		if got := hostedRunCheck(c.gh); got.Status != c.want || len(got.Problems) != 0 {
+			t.Errorf("a hosted run whose repository's variable is %s: %+v; want %s, with no problem", c.name, got, c.want)
+		}
+		if out := preflight(c.gh, hostedRun); out.Status != steps.StatusOK {
+			t.Errorf("a hosted run's preflight with the variable %s: %+v; want ok", c.name, out)
+		}
+	}
+
 	// Local CI, with nothing set up: the run that pinned it is refused
 	// before any agent starts, with the settings still hosted.
 	unset := ghtest.New(t)

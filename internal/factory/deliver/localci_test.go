@@ -59,12 +59,23 @@ func TestPushPostsTheLocalResult(t *testing.T) {
 		t.Errorf("no status said where the checks ran, on which tree and in which run: want %q among %+v", want, f.gh.Calls(t))
 	}
 
-	// readiness finds it posted, and posts nothing more.
-	if out, err := (f.d).LocalResult(context.Background(), f.input("readiness"), head, tree); err != nil || out.Status != steps.StatusOK {
-		t.Fatalf("readiness's local result: %+v, %v; want ok", out, err)
+	// readiness finds it posted and posts it no more, but runs the head's
+	// failed gates again, as they may have run before the post; once.
+	runs := "api --include repos/o/r/actions/runs?head_sha=" + head + "&event=pull_request&status=failure&per_page=100"
+	f.gh.On(t, runs, ghtest.Reply{Stdout: `{"total_count": 1, "workflow_runs": [{"id": 41}]}`})
+	for range 2 {
+		if out, err := (f.d).LocalResult(context.Background(), f.input("readiness"), head, tree); err != nil || out.Status != steps.StatusOK {
+			t.Fatalf("readiness's local result: %+v, %v; want ok", out, err)
+		}
 	}
-	if n := f.count(t, "api --include --method POST"); n != 2 {
-		t.Errorf("readiness wrote to GitHub again: %d posts in %+v", n, f.gh.Calls(t))
+	if n := f.count(t, statusCall(head)); n != 2 {
+		t.Errorf("readiness posted the status again: %d posts in %+v", n, f.gh.Calls(t))
+	}
+	if f.count(t, runs) != 1 || f.count(t, "api --include --method POST repos/o/r/actions/runs/41/rerun-failed-jobs") != 1 {
+		t.Errorf("gh ran %+v; want the head's failed run 41 run again once, after the push posted the status", f.gh.Calls(t))
+	}
+	if l := f.ledger(t); l.LocalCIRerun != head {
+		t.Errorf("ledger %+v; want the rerun recorded on %s", l, head)
 	}
 
 	hosted := setup(t)
@@ -126,5 +137,43 @@ func TestReadinessPostsTheLocalResultAndRerunsTheGate(t *testing.T) {
 	}
 	if strings.Contains(f.ledger(t).Pushed, head) {
 		t.Errorf("readiness recorded a push: %+v", f.ledger(t))
+	}
+}
+
+// ADR-029: a rerun that fails after the post fails readiness with its next
+// action, and the resume runs the head's failed jobs again, without posting
+// the status again; once it succeeded, readiness reruns nothing more.
+func TestReadinessRetriesAFailedRerun(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.pinCI(t, profile.CILocal)
+	f.changed(t)
+	head := f.ok(t, CommitName, f.commitInput(), "committed")["sha"]
+	tree := f.ledger(t).Commits[0].Tree
+	runs := "api --include repos/o/r/actions/runs?head_sha=" + head + "&event=pull_request&status=failure&per_page=100"
+	rerun := "api --include --method POST repos/o/r/actions/runs/41/rerun-failed-jobs"
+	f.gh.On(t, runs, ghtest.Reply{Stdout: `{"total_count": 1, "workflow_runs": [{"id": 41}]}`})
+	f.gh.Once(t, rerun, ghtest.Reply{Stderr: "HTTP 502: Bad Gateway\n", Code: 1})
+
+	out, err := f.d.LocalResult(context.Background(), f.input("readiness"), head, tree)
+	if err != nil || out.Status != steps.StatusFailed || !strings.Contains(out.Reason, "HTTP 502") || !strings.Contains(out.Next, "prodcaptain resume run-1") {
+		t.Fatalf("readiness after a failed rerun: %+v, %v; want failed, saying HTTP 502, with the resume as next action", out, err)
+	}
+	if l := f.ledger(t); l.LocalCI != head || l.LocalCIRerun != "" {
+		t.Errorf("after the failed rerun, the ledger is %+v; want the status on %s and no rerun", l, head)
+	}
+	for range 2 {
+		if out, err := f.d.LocalResult(context.Background(), f.input("readiness"), head, tree); err != nil || out.Status != steps.StatusOK {
+			t.Fatalf("the resumed readiness: %+v, %v; want ok", out, err)
+		}
+	}
+	if n := f.count(t, statusCall(head)); n != 1 {
+		t.Errorf("the status was posted %d times; want once", n)
+	}
+	if f.count(t, runs) != 2 || f.count(t, rerun) != 2 {
+		t.Errorf("gh ran %+v; want the failed rerun, and one more on the resume", f.gh.Calls(t))
+	}
+	if l := f.ledger(t); l.LocalCIRerun != head {
+		t.Errorf("ledger %+v; want the rerun recorded on %s", l, head)
 	}
 }

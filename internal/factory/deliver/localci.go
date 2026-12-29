@@ -99,21 +99,28 @@ func (d *delivery) rerunGates(ctx context.Context, head string) error {
 // LocalResult is review.readiness's part of Local CI: when the run pinned it,
 // it posts the passing local result on head, the pull request's head whose
 // tree, tree, the run's checks certified, unless the run posted it already,
-// as deliver.push does for the heads it pushes. A result posted here, as for
-// a pull request the run reviewed and pushed nothing to (J4), comes after
-// the head's workflow ran: its failed jobs are run again, so its gate reads
-// the result. A step that fails, a refusal included, has the next action to
-// take.
+// as deliver.push does for the heads it pushes. A gate that ran before the
+// post, by push or here, as for a pull request the run reviewed and pushed
+// nothing to (J4), failed for want of it: once per head, the head's failed
+// jobs are run again, so its gate reads the result. The ledger records the
+// rerun only once it succeeded, so a rerun that fails fails readiness with
+// the next action to take, and the resume runs it again.
 func (d Deliverer) LocalResult(ctx context.Context, in steps.Input, head, tree string) (steps.Outcome, error) {
 	if local, err := localMode(in.RunDir); err != nil || !local {
 		return steps.OK(), err
 	}
 	res, err := d.step(func(dl *delivery, ctx context.Context) (steps.Result, error) {
-		posted, err := dl.postLocal(ctx, head, tree)
-		if err != nil || !posted {
-			return steps.Result{Outcome: steps.OK()}, err
+		if _, err := dl.postLocal(ctx, head, tree); err != nil {
+			return steps.Result{}, err
 		}
-		return steps.Result{Outcome: steps.OK()}, dl.rerunGates(ctx, head)
+		if dl.ledger.LocalCI != head || dl.ledger.LocalCIRerun == head {
+			return steps.Result{Outcome: steps.OK()}, nil
+		}
+		if err := dl.rerunGates(ctx, head); err != nil {
+			return steps.Result{}, err
+		}
+		dl.ledger.LocalCIRerun = head
+		return steps.Result{Outcome: steps.OK()}, dl.record()
 	})(ctx, in)
 	return res.Outcome, err
 }

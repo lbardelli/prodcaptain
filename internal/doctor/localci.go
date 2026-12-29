@@ -32,8 +32,9 @@ const LocalCICheck = "ci.local"
 //
 // Each missing one is a problem, with what to set up. No ruleset on the base
 // branch that requires a status check is a warning: GitHub then holds no
-// merge for a missing local result, and only the readiness comment does. A
-// project on GitHub-hosted CI is not checked, and reads nothing.
+// merge for a missing local result, and only the readiness comment does.
+// Under doctor, a project on GitHub-hosted CI is not checked, and reads
+// nothing; a run pinned to it is checked by checkHostedRun.
 func checkLocalCI(ctx context.Context, e Env) Result {
 	var local []*profile.Profile
 	if e.RunDir != "" {
@@ -44,7 +45,10 @@ func checkLocalCI(ctx context.Context, e Env) Result {
 			return problem(StatusProblem, "cannot read the run's pins: "+err.Error(), "start the run again")
 		}
 		if pins.Effective().CIMode() != profile.CILocal {
-			return Result{Status: StatusSkipped, Summary: "this run uses GitHub-hosted CI"}
+			if err != nil {
+				return Result{Status: StatusSkipped, Summary: "this run uses GitHub-hosted CI"}
+			}
+			return checkHostedRun(ctx, e)
 		}
 		p, err := runProfile(e)
 		if err != nil {
@@ -91,6 +95,41 @@ func checkLocalCI(ctx context.Context, e Env) Result {
 		res.Summary = "Local CI is set up for " + strings.Join(ready, ", ")
 	}
 	return res
+}
+
+// checkHostedRun: a run pinned to GitHub-hosted CI needs its repository's
+// hosted workflow to run every job. With the Actions variable
+// profile.LocalCIVariable set to local, the workflow skips the jobs Local CI
+// leaves to the Mac on the project's own pull requests, and its gate fails
+// for want of a local result the run never posts. That is a warning, naming
+// the variable and the fix. A variable the check can't read refuses nothing:
+// the run is on the repository's default.
+func checkHostedRun(ctx context.Context, e Env) Result {
+	hosted := Result{Status: StatusSkipped, Summary: "this run uses GitHub-hosted CI"}
+	p, err := runProfile(e)
+	if err != nil {
+		return hosted
+	}
+	repo, _, err := p.GitHub()
+	if err != nil || repo == "" {
+		return hosted
+	}
+	gh := ghx.Client{Dir: p.Worktree, Env: childEnv(e)}
+	data, err := gh.Read(ctx, "variable", "list", "--repo", repo, "--json", "name,value")
+	var vars []variable
+	if err == nil {
+		err = json.Unmarshal(data, &vars)
+	}
+	if err != nil {
+		return hosted
+	}
+	if !hasVariable(vars, profile.LocalCIVariable, profile.CILocal) {
+		return Result{Status: StatusOK, Summary: "this run uses GitHub-hosted CI, as " + repo + "'s workflow does", Problems: []Problem{}}
+	}
+	return Result{Status: StatusWarning, Summary: "this run uses GitHub-hosted CI, and " + repo + " is set up for Local CI", Problems: []Problem{{
+		Message: fmt.Sprintf("project %s: this run uses GitHub-hosted CI, but the Actions variable %s of %s is %s, so its hosted workflow skips the jobs Local CI leaves to the Mac on the project's own pull requests, and its gate fails for want of a local result", p.ID, profile.LocalCIVariable, repo, profile.CILocal),
+		Fix:     fmt.Sprintf("choose Local CI for the project with prodcaptain profile set ci.mode %s, then start a new run; or delete the variable with gh variable delete %s --repo %s", profile.CILocal, profile.LocalCIVariable, repo),
+	}}}
 }
 
 // localCISetup is what p's repository lacks to honour Local CI: problems, and
