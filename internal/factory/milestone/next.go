@@ -39,19 +39,28 @@ type issue struct {
 // ledger records why each one waits.
 //
 // An issue the ledger records as delivering is picked again, so a resumed run
-// carries on with it. No issue is picked while the round's contract changes
-// are not approved and merged (J3b.8). Once the run has picked budgets.milestone_issues
+// carries on with it. No issue is picked before the run has its round, nor
+// while the round's contract changes are not approved and merged (J3b.8,
+// ADR-027); an issue with an install or a proof by hand not done yet waits.
+// Once the run has picked budgets.milestone_issues
 // issues, an eligible issue left fails the step, naming each one.
 //
 // With: milestone, its number or its title (milestoneNumber). Captures: done
 // (true when no issue is eligible), issue, title, picked (the issues picked
 // so far) and waiting.
 func (m *milestoneRun) next(ctx context.Context) (steps.Result, error) {
-	// No issue starts while a change of the round isn't approved and merged
-	// (J3b.8): nothing skips it.
-	if r, ok, err := ReadRound(m.in.RunDir); err != nil {
+	// No issue starts without the round, nor while a change of the round isn't
+	// approved and merged (J3b.8, ADR-027): nothing skips it.
+	round, ok, err := ReadRound(m.in.RunDir)
+	switch {
+	case err != nil:
 		return steps.Result{}, err
-	} else if ok && !r.Done() {
+	case !ok:
+		return steps.Result{}, &refusal{
+			reason: "the run has no round, and no issue starts before its round, which needs a valid report on the issues",
+			next:   "end this run with `prodcaptain abandon " + m.in.RunID() + "`, then start a new one, which reports on the issues and asks the round first: `prodcaptain run deliver-milestone milestone=" + strconv.Itoa(m.ledger.Milestone.Number) + "`",
+		}
+	case !round.Done():
 		return steps.Result{}, &refusal{
 			reason: "the round's contract changes are not approved and merged, and no issue starts before they are",
 			next:   "end this run with `prodcaptain abandon " + m.in.RunID() + "`, then start a new one, whose round asks for their approval first: `prodcaptain run deliver-milestone milestone=" + strconv.Itoa(m.ledger.Milestone.Number) + "`",
@@ -83,7 +92,7 @@ func (m *milestoneRun) next(ctx context.Context) (steps.Result, error) {
 	var eligible []issue
 	m.ledger.Waiting = []Waiting{}
 	for _, i := range issues {
-		reason, err := m.waits(ctx, i, statuses, states, earlier)
+		reason, err := m.waits(ctx, i, round, statuses, states, earlier)
 		if err != nil {
 			return steps.Result{}, err
 		}
@@ -291,11 +300,13 @@ func (m *milestoneRun) excluded() []string {
 }
 
 // waits says why the open issue i is not eligible now, or "" when it is.
-// statuses are the Project Status of each issue, by URL, or nil when the
-// profile selects by none; states are the issues' states by
-// "<owner>/<repo>#<n>", which it adds to; earlier are the open pull requests
-// on issues' delivery branches (openPRs).
-func (m *milestoneRun) waits(ctx context.Context, i issue, statuses map[string]string, states map[string]string, earlier map[int]openPR) (string, error) {
+// round is the run's round: an issue with an install or a proof by hand the
+// operator answered is not done yet waits (J3b.8, #288). statuses are the
+// Project Status of each issue, by URL, or nil when the profile selects by
+// none; states are the issues' states by "<owner>/<repo>#<n>", which it adds
+// to; earlier are the open pull requests on issues' delivery branches
+// (openPRs).
+func (m *milestoneRun) waits(ctx context.Context, i issue, round Round, statuses map[string]string, states map[string]string, earlier map[int]openPR) (string, error) {
 	if it := m.ledger.item(i.Number); it != nil {
 		switch {
 		case it.State == StateSkipped:
@@ -307,6 +318,13 @@ func (m *milestoneRun) waits(ctx context.Context, i issue, statuses map[string]s
 	}
 	if reason := m.outOfRun(i, statuses, earlier); reason != "" {
 		return reason, nil
+	}
+	if notYet := round.NotYet(i.Number); len(notYet) > 0 {
+		what := make([]string, len(notYet))
+		for k, b := range notYet {
+			what[k] = b.Kind + " by hand: " + b.What
+		}
+		return "not done yet, as you answered in the round: " + strings.Join(what, "; ") + "; once it is done, a new run delivers #" + strconv.Itoa(i.Number), nil
 	}
 	var open []string
 	for _, b := range Blockers(i.Body, m.ledger.Repo) {

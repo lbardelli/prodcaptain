@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/gitx"
 	journeydraft "prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
@@ -40,14 +41,20 @@ func list(text string) []string {
 // abs is the worktree file at the worktree-relative path p.
 func (r *run) abs(p string) string { return filepath.Join(r.in.ProjectRoot, filepath.FromSlash(p)) }
 
-// changedSince are the worktree's paths changed since base, committed or not,
-// and its untracked files, outside the agents' run folders.
+// changedSince are the worktree's paths changed since base (ChangedSince).
 func (r *run) changedSince(ctx context.Context, base string) ([]string, error) {
-	diff, err := r.git.Run(ctx, "diff", "--name-only", "--no-renames", "-z", base, "--")
+	return ChangedSince(ctx, r.git, base)
+}
+
+// ChangedSince are the paths of the worktree git holds changed since base,
+// committed or not, and its untracked files, outside the agents' run
+// folders: what contract.manifest lists and checks.
+func ChangedSince(ctx context.Context, git gitx.Repo, base string) ([]string, error) {
+	diff, err := git.Run(ctx, "diff", "--name-only", "--no-renames", "-z", base, "--")
 	if err != nil {
 		return nil, err
 	}
-	untracked, err := r.git.Run(ctx, "ls-files", "--others", "--exclude-standard", "-z")
+	untracked, err := git.Run(ctx, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return nil, err
 	}

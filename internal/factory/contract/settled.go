@@ -59,7 +59,9 @@ type FilledDoc struct {
 // Filled is what RecordFilled records: the approval of the filled-in
 // documents, by the round's approval.
 type Filled struct {
-	// Round is the round's approved manifest, a worktree path, at Round256.
+	// Round is the round's approved manifest, a worktree path, at Round256,
+	// or, for a round that changed nothing and so had no gate, the lists the
+	// operator accepted (J3b.8).
 	Round    string
 	Round256 string
 	// RunID is the milestone run whose round approved them.
@@ -68,13 +70,19 @@ type Filled struct {
 	// that the documents were read at.
 	Base, Head string
 	Docs       []FilledDoc
+	// Described is true when the documents only add lines that describe the
+	// pull request's issue to the architecture (ADR-027, #288): the rule the
+	// operator set once covers them, not the round's approval of a marked
+	// part, and the record's warning says so.
+	Described bool
 }
 
 // RecordFilled records the project's approval of f.Docs, contract documents
 // that a pull request only fills in at the parts a milestone run's round
-// approved to be filled in later (J3b.8, ADR-023). The round's approval at
-// the contracts gate covers them: the operator approved the text around
-// those parts, and the run checked that nothing else changed. So the
+// approved to be filled in later (J3b.8, ADR-023), or, with f.Described,
+// only adds lines that describe its issue to (ADR-027). The round's approval
+// at the contracts gate, or the rule the operator set once, covers them: the
+// run checked that nothing else changed. So the
 // approval is applied, never asked for again, and later runs that cite a
 // document find it approved at its new revision. The record is the gate's
 // usual one, ~/.prodcaptain/approvals/<project>/<sum>.contracts.json, of a
@@ -85,7 +93,11 @@ func RecordFilled(ctx context.Context, git gitx.Repo, schemas fs.FS, home, proje
 	if len(f.Docs) == 0 {
 		return "", errors.New("no filled-in document to record")
 	}
-	m := Manifest{FeatureSlug: "filled", Brief: ManifestBrief{Path: f.Round, SHA256: f.Round256}, Docs: []ManifestDoc{},
+	slug := "filled"
+	if f.Described {
+		slug = "described"
+	}
+	m := Manifest{FeatureSlug: slug, Brief: ManifestBrief{Path: f.Round, SHA256: f.Round256}, Docs: []ManifestDoc{},
 		BaseGitSHA: f.Base, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
 	for _, d := range f.Docs {
 		m.Docs = append(m.Docs, ManifestDoc{Role: d.Role, Path: d.Path, SHA256: d.SHA256, GitSHA: d.GitBlob, Changed: true})
@@ -104,6 +116,9 @@ func RecordFilled(ctx context.Context, git gitx.Repo, schemas fs.FS, home, proje
 	}
 	sum := SHA256(data)
 	warning := fmt.Sprintf("approved by the round of milestone run %s, at %s sha256 %s: the pull request only fills in the parts it marked to be filled in later", f.RunID, f.Round, f.Round256)
+	if f.Described {
+		warning = fmt.Sprintf("approved under ADR-027's rule by milestone run %s, after its round at %s sha256 %s: the pull request only adds lines that describe its issue to the architecture, outside its Security, Technology set and Production requirements", f.RunID, f.Round, f.Round256)
+	}
 	runID := f.RunID
 	a := Approval{Gate: Gate, Artifact: f.Round, SHA256: sum, GitBlob: strings.TrimSpace(blob), GitSHA: f.Head,
 		Decision: "approve", DecidedAt: m.CreatedAt, RunID: &runID, Global: true, Warning: &warning}
