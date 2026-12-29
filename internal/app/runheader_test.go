@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,5 +98,57 @@ func TestRunHeaderStartedAt(t *testing.T) {
 	resumed := emit(audit.Event{Type: audit.EventRunStart, Timestamp: "2026-12-29T14:02:00Z", Data: map[string]any{"resumed": true, "resume_from": "implement"}})
 	if got := startedAt(resumed); got != first {
 		t.Errorf("after a resume: started at %q, want the first start %q", got, first)
+	}
+}
+
+// #320: the graph `status <run> --json --graph` answers, which the Run
+// screen's header reads, carries the run's first start, from the run's own
+// event log, after a resume too; a run whose log records no start carries
+// none.
+func TestRunHeaderStartedAtInGraph(t *testing.T) {
+	t.Parallel()
+	w := newViewWorld(t)
+	home := filepath.Join(w.vars["HOME"], ".prodcaptain")
+	startedOf := func(name string) (string, bool) {
+		t.Helper()
+		d := decode(t, w.call(t, w.repo, "status", w.ids[name], "--graph"))
+		var g map[string]json.RawMessage
+		if d.Error != nil || json.Unmarshal(d.Result, &g) != nil {
+			t.Fatalf("status %s --graph: %+v", name, d.Error)
+		}
+		raw, ok := g["started_at"]
+		if !ok {
+			return "", false
+		}
+		var at string
+		if err := json.Unmarshal(raw, &at); err != nil {
+			t.Fatalf("%s: started_at %s is not a string", name, raw)
+		}
+		return at, true
+	}
+	resumed, err := runs.Find(home, w.ids["stopped"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := audit.NewLogger(filepath.Join(resumed, audit.EventsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := "2026-12-29T08:26:00Z"
+	log.Emit(audit.Event{Type: audit.EventRunStart, Timestamp: first, Data: map[string]any{"workflow_name": "develop-issue"}})
+	log.Emit(audit.Event{Type: audit.EventStepEnd, Prefix: audit.BuildPrefix(nil, "claim"), Data: map[string]any{"outcome": "success"}})
+	log.Emit(audit.Event{Type: audit.EventRunStart, Timestamp: "2026-12-29T14:02:00Z", Data: map[string]any{"resumed": true, "resume_from": "implement"}})
+	log.Close()
+	if got, ok := startedOf("stopped"); got != first {
+		t.Errorf("a resumed run: started_at %q (present %t), want the first start %q", got, ok, first)
+	}
+	// The failed run's log records its steps' ends but no run_start.
+	failed, err := runs.Find(home, w.ids["failed"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	logEnd(t, failed, nil, "claim", "success")
+	if got, ok := startedOf("failed"); ok {
+		t.Errorf("a run with no run_start: started_at %q, want none", got)
 	}
 }
