@@ -86,6 +86,12 @@ type Round struct {
 	ByHand      []ByHand `json:"by_hand,omitempty"`
 	ListsSHA256 string   `json:"lists_sha256,omitempty"`
 	Unchanged   bool     `json:"unchanged,omitempty"`
+	// Explanation says, for each change, what it means for the operator: the
+	// issue it serves, with its title and link, the journey and step, and
+	// Today and After delivery (#321). The contracts gate shows it above the
+	// diffs, and Approve and merge an issue's part of it. A round recorded
+	// before it has none.
+	Explanation []contract.Explained `json:"explanation,omitempty"`
 	// Base is origin/<base>'s commit the round drafted at, Branch its pull
 	// request's branch, Slug its manifest's name and Input the designer's
 	// input, a worktree path.
@@ -110,12 +116,25 @@ type Round struct {
 	Left  bool   `json:"left,omitempty"`
 }
 
-// RoundIssue is an issue of the round, with the report's result and why.
+// RoundIssue is an issue of the round, with its link, and the report's result
+// and why.
 type RoundIssue struct {
 	Issue  int    `json:"issue"`
 	Title  string `json:"title"`
+	URL    string `json:"url,omitempty"`
 	Result string `json:"result"`
 	Why    string `json:"why"`
+}
+
+// Explained is the part of the round's explanation that serves issue (#321).
+func (r Round) Explained(issue int) []contract.Explained {
+	var out []contract.Explained
+	for _, e := range r.Explanation {
+		if e.Issue == issue {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // ByHand is what must be installed or proved by hand before an issue of the
@@ -361,7 +380,7 @@ func (m *milestoneRun) newRound(ctx context.Context) (Round, error) {
 		if m.outOfRun(i, statuses, earlier) != "" {
 			continue
 		}
-		r.Issues = append(r.Issues, RoundIssue{Issue: w.Issue, Title: read.Title, Result: w.Result, Why: w.Why})
+		r.Issues = append(r.Issues, RoundIssue{Issue: w.Issue, Title: read.Title, URL: read.URL, Result: w.Result, Why: w.Why})
 		inputs = append(inputs, roundInputIssue{inputIssue: read, Result: w.Result, Why: w.Why})
 	}
 	if len(r.Issues) == 0 {

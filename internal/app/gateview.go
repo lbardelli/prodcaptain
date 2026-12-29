@@ -3,11 +3,13 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/milestone"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/runs"
@@ -31,6 +33,14 @@ type gateView struct {
 	// commits added since the head its readiness approved, and the
 	// documents it deletes.
 	PR *contract.GatePR `json:"pr,omitempty"`
+	// Explanation says, above the diffs, what the changes mean for the
+	// operator, as a milestone round wrote it (J3b.8, #321): for each change,
+	// its issue with its title and link, the journey and step, and Today and
+	// After delivery. ExplanationLine introduces it. A gate with none, as a
+	// run's that saved none, or Approve and merge on a pull request whose
+	// round's explanation can't be found, shows its documents as before.
+	Explanation     []contract.Explained `json:"explanation,omitempty"`
+	ExplanationLine string               `json:"explanation_line,omitempty"`
 	// Approve is the action that approves exactly this version; absent when
 	// the run doesn't allow approving.
 	Approve *action `json:"approve,omitempty"`
@@ -101,11 +111,20 @@ const noBase = "Its version before this run can't be read, so this opens the cur
 // maxBase is the most of a document's base text the gate view carries.
 const maxBase = 1 << 20
 
+// The lines that introduce a gate's explanation (#321).
+const (
+	explainedLine   = "What changes for you, issue by issue. The documents below say it exactly, and you approve them."
+	explainedPRLine = "What the milestone's round said issue #%d changes for you. The documents below are what this pull request changes, and you approve them."
+)
+
 // gateViewOf is the gate view of a run parked at the contracts gate; nil for
 // any other run. The base commit comes from the manifest the gate names; a
 // manifest or a base that can't be read leaves the documents without their
-// base text, and a changed one then opens as a file, with the reason.
-func gateViewOf(info runs.Info, allowed []action) *gateView {
+// base text, and a changed one then opens as a file, with the reason. The
+// explanation is the one the run kept for the manifest at the sha256 the gate
+// approves; for Approve and merge, the one the round of the milestone run
+// that delivered the pull request wrote for its issue, among all.
+func gateViewOf(info runs.Info, allowed []action, all []runs.Info) *gateView {
 	docs := gateParkDocs(info.Park)
 	if docs == nil {
 		return nil
@@ -136,6 +155,9 @@ func gateViewOf(info runs.Info, allowed []action) *gateView {
 			}
 		}
 	}
+	if g.Explanation = contract.ReadExplanation(info.Dir, g.ManifestSHA256); len(g.Explanation) > 0 {
+		g.ExplanationLine = explainedLine
+	}
 	ctx := context.Background()
 	if rev, ok, err := contract.ReadPRReview(info.Dir); ok || err != nil {
 		// Approve and merge (J3b.7): each document as the merge would leave
@@ -144,6 +166,10 @@ func gateViewOf(info runs.Info, allowed []action) *gateView {
 		g.Line = "Read what the pull request changes in the contracts, as the merge would leave them. You approve exactly this version."
 		g.BaseGitSHA = rev.BaseSHA
 		g.PR = gatePROf(data)
+		g.Explanation, g.ExplanationLine = milestone.ExplainedFor(all, info.Project, rev.PR), ""
+		if len(g.Explanation) > 0 {
+			g.ExplanationLine = fmt.Sprintf(explainedPRLine, g.Explanation[0].Issue)
+		}
 		for _, d := range docs {
 			doc := prDoc(ctx, git, rev, d)
 			doc.pending()

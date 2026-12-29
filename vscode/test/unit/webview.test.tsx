@@ -1989,6 +1989,71 @@ describe('webview', function () {
       assert.equal(m.container.querySelector('.gate-pr-since') === null, true, 'no line about another head');
     });
 
+    it('shows, above the documents, what the changes mean for you, each change leading with its issue, and the new one after a redraft (J3b.8, issue 321)', () => {
+      const envelope = fixture('status-approval');
+      const view = envelope.result as RunView;
+      const m = mount();
+      // A run that saved no explanation: the documents as before.
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope });
+      assert.equal(m.container.querySelector('.gate-explanation') === null, true, 'no explanation without one');
+      assert.equal(m.container.querySelectorAll('.gate-panel .gate-docs [data-doc]').length, view.gate!.documents.length);
+
+      // Two issues on one journey, a new step and a changed one, and a change to the contract alone.
+      view.gate!.explanation_line = 'What changes for you, issue by issue. The documents below say it exactly, and you approve them.';
+      view.gate!.explanation = [
+        {
+          issue: 289, title: 'See which runs need the operator', url: 'https://github.com/o/r/issues/289', journey: 'J5 — See and steer runs',
+          step: 'J5.7 — See which runs need the operator', change: 'changed', today: 'Waiting for you lists runs that need the operator to act.',
+          today_source: 'verified', after: 'A completed run with unconfirmed criteria also appears there, with Record outcomes as its action.',
+          why: 'The operator finds the checks that still need a decision after delivery finishes.',
+        },
+        {
+          issue: 288, title: 'Restart a VM', url: 'https://github.com/o/r/issues/288', journey: 'J5 — See and steer runs',
+          step: 'J5.11 (new), after J5.10 — Restart the VM', change: 'added', today: 'There is no such step.',
+          today_source: 'contract', after: 'Restart the VM on the run, and the run goes on.', why: 'The issue asks for a way back from a stopped VM.',
+        },
+        {
+          issue: 290, journey: 'J5 — See and steer runs', step: '', change: 'contract_only', today: 'Nothing says who stops the VM.',
+          today_source: 'not_established', after: 'Only the run that owns the VM stops it.', why: "Two runs can't stop each other's VM.",
+        },
+      ];
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope });
+      const panel = m.container.querySelector('.gate-panel')!;
+      const explanation = panel.querySelector('.gate-explanation')!;
+      assert.equal(explanation === null, false, 'the explanation shows');
+      const firstDocs = panel.querySelector('.gate-docs')!;
+      // 4 is DOCUMENT_POSITION_FOLLOWING: the documents come after the explanation.
+      assert.equal((explanation.compareDocumentPosition(firstDocs) & 4) === 4, true, 'the explanation is above the documents');
+      assert.equal(explanation.querySelector('.explained-line')?.textContent, view.gate!.explanation_line);
+      const entries = [...explanation.querySelectorAll('.explained')];
+      assert.deepEqual(entries.map((e) => `${e.getAttribute('data-issue')} ${e.getAttribute('data-change')}`), ['289 changed', '288 added', '290 contract_only']);
+      assert.deepEqual(entries.map((e) => e.querySelector('h4')?.textContent), ['#289 · See which runs need the operator', '#288 · Restart a VM', '#290']);
+      assert.deepEqual(entries.map((e) => e.querySelector('h4 a')?.getAttribute('href') ?? 'no link'), ['https://github.com/o/r/issues/289', 'https://github.com/o/r/issues/288', 'no link']);
+      assert.deepEqual(entries.map((e) => e.querySelector('.explained-where')?.textContent), [
+        'J5 — See and steer runs · J5.7 — See which runs need the operator · Changed step',
+        'J5 — See and steer runs · J5.11 (new), after J5.10 — Restart the VM · New step',
+        'J5 — See and steer runs · Contract only: no direct change for you',
+      ]);
+      assert.deepEqual([...entries[0].querySelectorAll('dt')].map((d) => d.textContent), ['Today', 'After delivery', 'Why']);
+      assert.equal(entries[0].querySelector('.explained-today')?.textContent, 'Waiting for you lists runs that need the operator to act.');
+      assert.equal(entries[0].querySelector('.explained-after')?.textContent, 'A completed run with unconfirmed criteria also appears there, with Record outcomes as its action.');
+      assert.equal(entries[0].querySelector('.explained-why')?.textContent, 'The operator finds the checks that still need a decision after delivery finishes.');
+      assert.deepEqual(entries.map((e) => e.querySelector('.explained-source')?.textContent ?? 'checked'), [
+        'checked',
+        "From the current contract: what is built wasn't checked.",
+        "What happens today couldn't be established.",
+      ]);
+      // The documents, their diff and Approve stay as they were.
+      assert.equal(panel.querySelectorAll('.gate-docs [data-doc]').length, view.gate!.documents.length);
+      assert.equal(panel.querySelector('[data-action="approve"]') === null, false, 'Approve is still there');
+
+      // A redraft, or the review reopened: the explanation of the revision on screen.
+      view.gate!.explanation = [{ ...view.gate!.explanation![0], after: 'It also appears there once its criteria are recorded.' }];
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope });
+      const after = [...m.container.querySelectorAll('.gate-explanation .explained-after')].map((d) => d.textContent);
+      assert.deepEqual(after, ['It also appears there once its criteria are recorded.']);
+    });
+
     it('answers a question with the option picked, or goes back or skips it', () => {
       const { m } = showRun('form');
       const panel = () => m.container.querySelector('.this-step .form-panel')!;

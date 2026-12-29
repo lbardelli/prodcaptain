@@ -13,7 +13,7 @@ import { AskPanel, isAskPark } from './Ask';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
 import { AddCheckForm, ChecksPanel, isChecksPark } from './Checks';
-import type { Action, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestoneRound, Publication, PublishedIssue, RunContract, RunForm, RunView, UnconfirmedCriterion } from './protocol';
+import type { Action, Explained, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestoneRound, Publication, PublishedIssue, RunContract, RunForm, RunView, UnconfirmedCriterion } from './protocol';
 import type { Host } from './App';
 import { criterionText, skippedText } from './protocol';
 
@@ -791,6 +791,54 @@ function GatePullRequest({ pr }: { pr: GatePR }) {
   );
 }
 
+/** What each explained change does to its step (issue 321). */
+const EXPLAINED_CHANGES: Record<string, string> = {
+  added: 'New step',
+  changed: 'Changed step',
+  removed: 'Removed step',
+  contract_only: 'Contract only: no direct change for you',
+};
+
+/** Where Today comes from, when it isn't the behaviour as built. */
+const TODAY_SOURCES: Record<string, string> = {
+  contract: "From the current contract: what is built wasn't checked.",
+  not_established: "What happens today couldn't be established.",
+};
+
+/**
+ * What the changes mean for the operator, above the documents (J3b.8,
+ * J3b.7, issue 321): each change leads with its issue, linked when Go knows
+ * its URL, then its journey and step, Today, After delivery and Why.
+ */
+function GateExplanation({ entries, line }: { entries: Explained[]; line?: string }) {
+  return (
+    <div className="gate-explanation">
+      {line ? <p className="explained-line">{line}</p> : null}
+      {entries.map((e, i) => {
+        const issue = `#${e.issue}${e.title ? ` · ${e.title}` : ''}`;
+        const source = TODAY_SOURCES[e.today_source];
+        return (
+          <article key={i} className="explained" data-issue={e.issue} data-change={e.change}>
+            <h4>{e.url ? <a href={e.url}>{issue}</a> : issue}</h4>
+            <p className="explained-where helper">{[e.journey, e.step, EXPLAINED_CHANGES[e.change] ?? e.change].filter((s) => s).join(' · ')}</p>
+            <dl>
+              <dt>Today</dt>
+              <dd className="explained-today">
+                {e.today}
+                {source ? <span className="explained-source helper">{source}</span> : null}
+              </dd>
+              <dt>After delivery</dt>
+              <dd className="explained-after">{e.after}</dd>
+              <dt>Why</dt>
+              <dd className="explained-why">{e.why}</dd>
+            </dl>
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
 function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pending: boolean; send: Send; host?: Host; diff?: string }) {
   const { gate, host } = props;
   const contracts = gate.documents.filter((d) => d.kind === 'contract');
@@ -823,6 +871,7 @@ function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pe
     <section className="gate-panel" aria-label={gate.title}>
       <h3>{gate.title}</h3>
       <p>{gate.line}</p>
+      {gate.explanation && gate.explanation.length > 0 ? <GateExplanation entries={gate.explanation} line={gate.explanation_line} /> : null}
       {gate.pr ? <GatePullRequest pr={gate.pr} /> : null}
       {list('Contract documents', contracts)}
       {list('For reference', references)}

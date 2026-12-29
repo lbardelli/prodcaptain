@@ -392,8 +392,23 @@ func issueReport(c *checker, n node) {
 
 // roundLists are a milestone round's lists (J3b.8, #288): the issues that
 // need no contract change, each once, and each install or proof by hand an
-// issue needs before its delivery, on one line, once per issue.
+// issue needs before its delivery, on one line, once per issue. Its
+// explanation (#321) says, each once and on one line, which issue a change
+// serves, its journey and step, what the operator sees or does there today
+// and after delivery, and why; only a change with no direct effect on the
+// operator may name no step.
 func roundLists(c *checker, n node) {
+	explained := n.at("explanation").items()
+	for _, e := range explained {
+		c.integer(e.at("issue"), 1)
+		for _, k := range []string{"journey", "today", "after", "why"} {
+			c.oneLine(e.at(k), 1000)
+		}
+		if step := e.at("step"); e.at("change").text() != "contract_only" || !step.isBlank() {
+			c.oneLine(step, 1000)
+		}
+	}
+	c.distinct(explained)
 	none := n.at("no_change").items()
 	for _, i := range none {
 		c.integer(i, 1)

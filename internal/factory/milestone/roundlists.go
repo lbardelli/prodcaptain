@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/schema"
@@ -21,8 +22,9 @@ import (
 // roundListsDoc is RoundLists, as the round's designer writes it per
 // schemas/round-lists.json.
 type roundListsDoc struct {
-	NoChange []int    `json:"no_change"`
-	ByHand   []ByHand `json:"by_hand"`
+	NoChange    []int                `json:"no_change"`
+	ByHand      []ByHand             `json:"by_hand"`
+	Explanation []contract.Explained `json:"explanation"`
 }
 
 // roundLists is milestone.round_lists (J3b.8, #288), after the round's
@@ -39,8 +41,14 @@ type roundListsDoc struct {
 // worktree path. It also records whether the designer changed any file since
 // the round's base, as contract.manifest counts them: with none, no
 // contracts gate opens, and milestone.round_save approves the round on the
-// lists the operator accepted, with no pull request. Captures: no_change and
-// not_yet, their numbers, and changed, true when the designer changed a file.
+// lists the operator accepted, with no pull request. The lists' explanation
+// (#321) says what each change means for the operator: it names only issues
+// of the round, none that needs no change, and isn't empty when the designer
+// changed a file. It is recorded in RoundFile, each issue with its title and
+// link, and written at contract.ExplanationRel for contract.manifest, which
+// keeps it with the manifest for the gate. A redraft writes it again.
+// Captures: no_change and not_yet, their numbers, and changed, true when the
+// designer changed a file.
 func (m *milestoneRun) roundLists(ctx context.Context) (steps.Result, error) {
 	r, err := m.readRound()
 	if err != nil {
@@ -95,8 +103,18 @@ func (m *milestoneRun) roundLists(ctx context.Context) (steps.Result, error) {
 	for _, b := range doc.ByHand {
 		in(b.Issue)
 	}
+	var unneeded []string
+	for _, e := range doc.Explanation {
+		in(e.Issue)
+		if slices.Contains(doc.NoChange, e.Issue) && !slices.Contains(unneeded, "#"+strconv.Itoa(e.Issue)) {
+			unneeded = append(unneeded, "#"+strconv.Itoa(e.Issue))
+		}
+	}
 	if len(outside) > 0 {
 		return invalid("name "+strings.Join(outside, ", ")+", not an issue of the round", data)
+	}
+	if len(unneeded) > 0 {
+		return invalid("explain a change for "+strings.Join(unneeded, ", ")+", which no_change says needs none", data)
 	}
 	// A designer that changed nothing has no change for the contracts gate:
 	// the operator accepted its lists in the interactive step, and that
@@ -105,7 +123,24 @@ func (m *milestoneRun) roundLists(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	r.Listed, r.NoChange, r.ByHand = true, doc.NoChange, doc.ByHand
+	// Each change is explained before the operator approves it (#321). Lists
+	// with no explanation key at all passed a run's older schema, which
+	// asked for none: that run's review shows its documents as before.
+	if len(changed) > 0 && doc.Explanation != nil && len(doc.Explanation) == 0 {
+		return invalid("have no explanation, though the round changed "+strings.Join(changed, ", ")+
+			": explain each change with its issue, journey and step, today, after delivery and why", data)
+	}
+	explained := make([]contract.Explained, 0, len(doc.Explanation))
+	for _, e := range doc.Explanation {
+		if i := slices.IndexFunc(r.Issues, func(i RoundIssue) bool { return i.Issue == e.Issue }); i >= 0 {
+			e.Title, e.URL = r.Issues[i].Title, r.Issues[i].URL
+		}
+		explained = append(explained, e)
+	}
+	if err := stateio.WriteJSONDurable(filepath.Join(m.in.ProjectRoot, filepath.FromSlash(contract.ExplanationRel(m.in.RunID()))), explained); err != nil {
+		return steps.Result{}, err
+	}
+	r.Listed, r.NoChange, r.ByHand, r.Explanation = true, doc.NoChange, doc.ByHand, explained
 	r.ListsSHA256, r.Unchanged = contract.SHA256(data), len(changed) == 0
 	if err := m.saveRound(r); err != nil {
 		return steps.Result{}, err

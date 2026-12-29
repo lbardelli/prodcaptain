@@ -205,6 +205,34 @@ func WaitsFor(all []runs.Info, project string, pr int) (item Item, run runs.Info
 	return Item{}, runs.Info{}, false, nil
 }
 
+// ExplainedFor is what the round of the milestone run that delivered pull
+// request pr said its issue changes for the operator (#321), for the gate of
+// Approve and merge (J3b.7): nil when no milestone run of the project, among
+// all, records that pull request, or its round explained nothing for the
+// issue, as a round recorded before the explanation.
+func ExplainedFor(all []runs.Info, project string, pr int) []contract.Explained {
+	for _, r := range all {
+		if r.Workflow != Workflow || r.Project != project {
+			continue
+		}
+		led, err := ReadLedger(r.Dir)
+		if err != nil {
+			continue
+		}
+		for _, it := range led.Items {
+			if it.PR == nil || it.PR.Number != pr {
+				continue
+			}
+			if round, ok, err := ReadRound(r.Dir); err == nil && ok {
+				if e := round.Explained(it.Issue); len(e) > 0 {
+					return e
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // MergedBy is the approve-contracts run of the project that merged pull
 // request pr through Approve and merge (J3b.7), as its contract.merge
 // recorded; "" when none did. The milestone run's ledger, which may have

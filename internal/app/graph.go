@@ -296,7 +296,7 @@ func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *c
 			}
 		}
 	}
-	g.Gate = gateViewOf(g.Info, g.Allowed)
+	g.Gate = gateViewOf(g.Info, g.Allowed, all)
 	if g.Gate != nil {
 		f.gateDocs = len(g.Gate.Documents)
 	}

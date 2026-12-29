@@ -91,6 +91,11 @@ func ChangedSince(ctx context.Context, git gitx.Repo, base string) ([]string, er
 // With.chosen=true writes the manifest of chosen documents of an active
 // project instead (manifestChosen, J9.7, J11).
 //
+// The explanation of what the changes mean for the operator, when an earlier
+// step wrote one at ExplanationRel, as a milestone round's lists step does
+// (J3b.8, #321), is kept beside the manifest, bound to its sha256, for the
+// gate to show above the diffs.
+//
 // Captures: manifest (its path), sha256, changed and unchanged.
 func (r *run) manifest(ctx context.Context) (steps.Result, error) {
 	if err := r.local(); err != nil {
@@ -261,6 +266,9 @@ func (r *run) manifest(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	if err := stateio.WriteFileDurable(filepath.Join(r.in.RunDir, ManifestFile), data); err != nil {
+		return steps.Result{}, err
+	}
+	if err := r.keepExplanation(SHA256(data)); err != nil {
 		return steps.Result{}, err
 	}
 	n := 0

@@ -4,7 +4,8 @@
   "additionalProperties": false,
   "required": [
     "no_change",
-    "by_hand"
+    "by_hand",
+    "explanation"
   ],
   "properties": {
     "no_change": {
@@ -44,6 +45,60 @@
               "done",
               "not_yet"
             ]
+          }
+        }
+      }
+    },
+    "explanation": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "issue",
+          "journey",
+          "step",
+          "change",
+          "today",
+          "today_source",
+          "after",
+          "why"
+        ],
+        "properties": {
+          "issue": {
+            "type": "integer"
+          },
+          "journey": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "added",
+              "changed",
+              "removed",
+              "contract_only"
+            ]
+          },
+          "today": {
+            "type": "string"
+          },
+          "today_source": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "contract",
+              "not_established"
+            ]
+          },
+          "after": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
           }
         }
       }

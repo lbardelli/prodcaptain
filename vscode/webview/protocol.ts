@@ -420,6 +420,27 @@ export interface GatePR {
   deleted?: string[];
 }
 
+/**
+ * One change a contracts gate explains (J3b.8, issue 321): the issue it
+ * serves, with its title and link when known, the journey and the step it
+ * adds, changes or removes, and what the operator sees or does there today
+ * and after delivery, and why. A contract-only change names no step: today
+ * and after are the obligation before and after.
+ */
+export interface Explained {
+  issue: number;
+  title?: string;
+  url?: string;
+  journey: string;
+  step: string;
+  change: 'added' | 'changed' | 'removed' | 'contract_only';
+  today: string;
+  /** Where today comes from: the code, the current contract, or neither, today saying what couldn't be established. */
+  today_source: 'verified' | 'contract' | 'not_established';
+  after: string;
+  why: string;
+}
+
 /** The contracts gate a run waits at (J8.9). */
 export interface GateView {
   title: string;
@@ -429,6 +450,9 @@ export interface GateView {
   git_sha: string;
   base_git_sha?: string;
   pr?: GatePR;
+  /** What the changes mean for the operator, shown above the documents; absent when the run saved none. */
+  explanation?: Explained[];
+  explanation_line?: string;
   documents: GateDoc[];
   approve?: Action;
   footer: string;

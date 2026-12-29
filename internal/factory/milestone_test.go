@@ -48,7 +48,7 @@ func newMilestoneDelivery(t *testing.T) delivery {
 	write(t, filepath.Join(d.stub, "drafter.json"), `{"issues": [{"issue": 7, "result": "ready", "why": "It names the file and the text."}, {"issue": 8, "result": "unclear", "why": "No acceptance criteria."}]}`, 0o644)
 	// The round's designer (J3b.8, #288): #7, reported ready, is in the round,
 	// and needs no contract change.
-	d.phase(t, "milestone-contracts", roundLists(`{"no_change": [7], "by_hand": []}`)+handoffDone("#7 needs no contract change.", "[]"))
+	d.phase(t, "milestone-contracts", roundLists(`{"no_change": [7], "by_hand": [], "explanation": []}`)+handoffDone("#7 needs no contract change.", "[]"))
 	return d
 }
 
@@ -228,6 +228,12 @@ const (
 	roundADRDoc      = "# ADR-001: Say fixed\n\n## Results\n\n<!-- prodcaptain:later results -->\nTo be filled in by #7: what a.txt says.\n<!-- prodcaptain:end results -->\n"
 )
 
+// roundExplained are the lists of newRoundDelivery's designer: two issues on
+// one journey step, each explained (#321).
+const roundExplained = `{"no_change": [], "by_hand": [], "explanation": [
+  {"issue": 7, "journey": "J1", "step": "J1.1 - a.txt says it", "change": "changed", "today": "a.txt says broken.", "today_source": "verified", "after": "a.txt says fixed.", "why": "#7 asks for it."},
+  {"issue": 9, "journey": "J1", "step": "J1.1 - a.txt says it", "change": "changed", "today": "Nothing uses it.", "today_source": "contract", "after": "Using it reads a.txt fixed.", "why": "#9 was unclear: this settles it."}]}`
+
 // J3b.8 end to end: a milestone in which two issues need contract changes,
 // #7 an edit of J1 and #9, unclear, settled by the same journey, opens one
 // round before the first issue starts. The round's designer, interactive,
@@ -265,6 +271,18 @@ func TestDeliverMilestoneRound(t *testing.T) {
 	}
 	if !slices.Equal(docs, []string{"docs/journeys.md", roundADR}) {
 		t.Errorf("the gate shows %v changed; want the journeys and the new ADR", docs)
+	}
+	// #321: the run kept the designer's explanation with the manifest the
+	// gate approves, each issue with its title and link.
+	var explained []string
+	for _, e := range contract.ReadExplanation(r.Dir, park.ManifestSHA256) {
+		explained = append(explained, fmt.Sprintf("#%d %s %s %s: %s -> %s", e.Issue, e.Title, e.URL, e.Step, e.Today, e.After))
+	}
+	if want := []string{
+		"#7 Add a thing https://github.com/o/r/issues/7 J1.1 - a.txt says it: a.txt says broken. -> a.txt says fixed.",
+		"#9 Use the thing https://github.com/o/r/issues/9 J1.1 - a.txt says it: Nothing uses it. -> Using it reads a.txt fixed.",
+	}; !slices.Equal(explained, want) {
+		t.Errorf("the gate's explanation = %q, want %q", explained, want)
 	}
 	for _, line := range []string{"+- J1.1: a.txt says fixed, for #7 and #9", "+<!-- prodcaptain:later results -->", "+To be filled in by #7: what a.txt says."} {
 		if !strings.Contains(park.Diff, line+"\n") {
@@ -375,7 +393,7 @@ func newRoundDelivery(t *testing.T) delivery {
 printf '%s' `+quote(roundJourneysDoc)+` > docs/journeys.md
 mkdir -p docs/adr
 printf '%s' `+quote(roundADRDoc)+` > docs/adr/ADR-001-fixed.md
-`+roundLists(`{"no_change": [], "by_hand": []}`)+handoffDone("J1: a.txt says fixed, for #7 and #9; ADR-001, its results to be filled in by #7.", "[]"))
+`+roundLists(roundExplained)+handoffDone("J1: a.txt says fixed, for #7 and #9; ADR-001, its results to be filled in by #7.", "[]"))
 
 	realGit, err := exec.LookPath("git")
 	if err != nil {
@@ -735,7 +753,8 @@ func TestDeliverMilestoneDescribes(t *testing.T) {
 		`{"issue": 8, "result": "unclear", "why": "No acceptance criteria."}, `+
 		`{"issue": 9, "result": "ready", "why": "It uses the thing."}]}`, 0o644)
 	d.phase(t, "milestone-contracts", `printf '%s' `+quote(describeArchRound)+` > docs/architecture.md
-`+roundLists(`{"no_change": [9], "by_hand": [{"issue": 7, "kind": "install", "what": "Install Lima 1.0 on the Mac.", "answer": "done"}]}`)+
+`+roundLists(`{"no_change": [9], "by_hand": [{"issue": 7, "kind": "install", "what": "Install Lima 1.0 on the Mac.", "answer": "done"}],
+  "explanation": [{"issue": 7, "journey": "J1", "step": "", "change": "contract_only", "today": "Lima isn't in the technology set.", "today_source": "contract", "after": "Lima runs the project runtime.", "why": "#7 needs a VM for its checks."}]}`)+
 		handoffDone("Lima joins the technology set for #7.", "[]"))
 	// Each delivery describes what it built, once: #7's.
 	d.phase(t, "implement", `f=docs/architecture.md

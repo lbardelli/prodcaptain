@@ -3,5 +3,6 @@
   "by_hand": [
     {"issue": 4, "kind": "install", "what": "Install Lima.", "answer": "done"},
     {"issue": 4, "kind": "install", "what": "Install Lima.", "answer": "not_yet"}
-  ]
+  ],
+  "explanation": []
 }
