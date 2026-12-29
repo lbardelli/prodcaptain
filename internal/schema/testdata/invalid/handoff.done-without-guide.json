@@ -11,5 +11,6 @@
   "production_evidence": [],
   "release_checks_due": [],
   "unfixed_problems": [],
-  "criteria_not_confirmed": []
+  "criteria_not_confirmed": [],
+  "review": null
 }

@@ -81,7 +81,7 @@ const done = `echo '{"status":"done","reason":null,"summary":"Wrote the research
 `
 
 // evidence is a done handoff's delivery evidence.
-const evidence = `"guide_disposition":{"status":"not_needed","detail":"research only"},"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[]`
+const evidence = `"guide_disposition":{"status":"not_needed","detail":"research only"},"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[],"review":null`
 
 // newProject makes a project whose claude does work, a shell script run in
 // the worktree with $handoff set to the path the prompt names and $stub to
@@ -534,7 +534,7 @@ fi
 			runs.Failed, "edit/guard-after", "HEAD moved from", "prodcaptain abandon "},
 		{"is blocked without a handoff", "echo x > x.md\n",
 			blocked, "edit/handoff", "wrote no handoff", "--fix-handoff"},
-		{"parks on a blocked handoff", `echo '{"status":"blocked","reason":"no brief","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[]}' > "$handoff"` + "\n",
+		{"parks on a blocked handoff", `echo '{"status":"blocked","reason":"no brief","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[],"review":null}' > "$handoff"` + "\n",
 			blocked, "edit/handoff", "the agent is blocked: no brief", "resolve the blocker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

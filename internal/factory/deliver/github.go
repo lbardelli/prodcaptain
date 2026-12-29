@@ -446,6 +446,14 @@ func (d *delivery) comment(ctx context.Context) (steps.Result, error) {
 		}
 		number = d.ledger.PR.Number
 	}
+	// In a run with a review cycle, ProdCaptain's block of the description
+	// first agrees with the fix rounds and the findings the cycle left as
+	// criteria not confirmed, as the readiness comment then says (#326).
+	if d.inReview() {
+		if _, err := d.syncDescription(ctx, number, 0, 0); err != nil {
+			return steps.Result{}, err
+		}
+	}
 
 	type comment struct {
 		ID   int64  `json:"id"`

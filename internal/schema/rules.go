@@ -280,6 +280,27 @@ func (c *checker) evidence(n node, done bool) {
 			c.nonblank(e)
 		}
 	}
+	// A fix round's answer to the review (#326): the description ProdCaptain
+	// writes, the proof it produced, the evidence no step can produce and what
+	// only the operator can do, each field written, one finding once in each.
+	if review := n.at("review"); review.value != nil {
+		if d := review.at("description"); d.value != nil {
+			c.nonblank(d)
+		}
+		for _, field := range []struct {
+			name   string
+			fields []string
+		}{{"proof", []string{"finding_id", "evidence"}}, {"missing_evidence", []string{"finding_id", "criterion", "missing", "why"}},
+			{"operator_needed", []string{"finding_id", "action"}}} {
+			items := review.at(field.name).items()
+			for _, e := range items {
+				for _, f := range field.fields {
+					c.nonblank(e.at(f))
+				}
+			}
+			c.distinct(items, "finding_id")
+		}
+	}
 }
 
 // The IDs of a journeys draft (J9): a persona's, and a journey's, stable once
@@ -620,6 +641,17 @@ func verification(c *checker, n node) {
 	results := n.at("results").items()
 	for _, r := range results {
 		c.nonblank(r.at("finding_id"), r.at("evidence"))
+		// A finding left as a criterion not confirmed names the acceptance
+		// criterion it leaves unproven (#326); a snapshot from before it has
+		// no criterion.
+		if r.has("criterion") {
+			switch crit := r.at("criterion"); {
+			case r.at("verdict").text() == "not_confirmable":
+				c.nonblank(crit)
+			default:
+				c.isNull(crit, "unless the verdict is not_confirmable")
+			}
+		}
 	}
 	c.distinct(results, "finding_id")
 }

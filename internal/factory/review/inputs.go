@@ -18,6 +18,7 @@ import (
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/deliver"
+	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/selection"
@@ -426,6 +427,8 @@ func (r *reviewRun) verifierFiles(n int) ([]inputFile, string, error) {
 		}
 		e := entry{ID: *x.ID, Path: x.Path, Line: x.Line, Problem: x.Problem, Remedy: x.Remedy}
 		switch {
+		case moved(c, *x.ID):
+			// Left as a criterion not confirmed: verified no more.
 		case slices.Contains(c.Accepted, *x.ID):
 			e.Severity, e.Invariant = x.Severity, invariant[*x.ID]
 			if s, ok := narrowed[*x.ID]; ok {
@@ -462,11 +465,38 @@ func (r *reviewRun) verifierFiles(n int) ([]inputFile, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	files = append(files, table)
 	note := fmt.Sprintf("Return baseline_sha %s, head_sha %s, exactly one result per accepted finding ID in accepted.json, "+
 		"only rejected IDs in rejected_acted_on, and an explanation for each path of unexpected.json that an accepted fix required. "+
 		"A result is resolved only when its invariant holds on every path the new head can reach, not only the reported one; its evidence names the paths checked.",
 		reviewed, rem.Commit)
-	return append(files, table), note, nil
+	// What the fix round said besides its files, and the description as
+	// GitHub has it after ProdCaptain wrote it (#326).
+	if data, err := os.ReadFile(r.path(RemediationHandoffFile(n))); err == nil { // #nosec G304 -- the run's own folder
+		files = append(files, inputFile{"fix-handoff.json", data})
+	}
+	if data, err := os.ReadFile(r.path(fetch.PRBodyFile)); err == nil { // #nosec G304 -- the run's own folder
+		files = append(files, inputFile{fetch.PRBodyFile, data})
+	}
+	if criterion, err := r.declaresCriterion(); err != nil {
+		return nil, "", err
+	} else if criterion {
+		note += " A finding about the pull request's description is resolved only when pr-body.md, the description as GitHub has it now, shows its remedy;" +
+			" a finding whose remedy is evidence, only when the proof in fix-handoff.json's review.proof shows it." +
+			" Give the verdict not_confirmable, with criterion naming the issue's acceptance criterion it leaves unproven, only when fix-handoff.json's review.missing_evidence lists the finding," +
+			" no file edit is left to make, and no step of the run, a registered check of checks.json included, can produce the evidence; otherwise criterion is null."
+	}
+	return files, note, nil
+}
+
+// declaresCriterion tells whether the run's verification schema has the
+// criterion of #326: a snapshot from an earlier build has none.
+func (r *reviewRun) declaresCriterion() (bool, error) {
+	data, err := fs.ReadFile(r.schemas, "schemas/verification.json")
+	if err != nil {
+		return false, fmt.Errorf("read the verification schema: %w", err)
+	}
+	return bytes.Contains(data, []byte(`"criterion"`)), nil
 }
 
 // findingID is the ID review.bind gives the n-th finding (from 1) of a review
@@ -589,7 +619,8 @@ type Remediation struct {
 // commit, the check records of its tree, and the addressed IDs and operator
 // actions of its handoff, which handoff.validate recorded as
 // remediate-<n>/handoff.json. A cycle whose HEAD is still where it started
-// delivered nothing, and is refused. Captures: commit.
+// changed no file, as one that only corrects the description or proves a
+// finding: it is recorded too (#326). Captures: commit.
 func (r *reviewRun) remediationRecord() (steps.Result, error) {
 	n, err := cycle(r.in)
 	if err != nil {
@@ -599,20 +630,18 @@ func (r *reviewRun) remediationRecord() (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	if n > c.Budget {
-		return steps.Result{}, r.refuse(r.resumeAfter(fmt.Sprintf("record a cycle from 1 to %d", c.Budget)),
-			"cycle %d is beyond the remediation budget of %d cycles", n, c.Budget)
+	if n > budgetOf(c) {
+		return steps.Result{}, r.refuse(r.resumeAfter(fmt.Sprintf("record a cycle from 1 to %d", budgetOf(c))),
+			"cycle %d is beyond the remediation budget of %d cycles", n, budgetOf(c))
 	}
-	start, err := r.cycleStart(c, n)
-	if err != nil {
+	// A cycle that changed no file records HEAD as it started (#326):
+	// review.next decides what such a round resolved.
+	if _, err := r.cycleStart(c, n); err != nil {
 		return steps.Result{}, err
 	}
 	head, err := r.head()
 	if err != nil {
 		return steps.Result{}, err
-	}
-	if head == start {
-		return steps.Result{}, r.refuse(r.resumeAfter("commit cycle "+strconv.Itoa(n)+"'s remediation"), "cycle %d delivered no commit: HEAD is still %s", n, start)
 	}
 	ledger, err := deliver.ReadLedger(r.in.RunDir)
 	if err != nil {

@@ -36,19 +36,35 @@ const (
 // the comment that posts an outcome on the issue carries it, so a retry of
 // the same outcome never posts it twice.
 type Criterion struct {
-	N         int     `json:"n"`
-	Criterion string  `json:"criterion"`
-	Outcome   *string `json:"outcome"`
-	Note      string  `json:"note"`
-	Recorded  int     `json:"recorded,omitempty"`
+	N         int    `json:"n"`
+	Criterion string `json:"criterion"`
+	// Finding is the ID of the accepted review finding the criterion was
+	// left from (#326): its fix step said what evidence no step of the run
+	// can produce, and the verifier agreed. Empty for one the implementation
+	// listed.
+	Finding  string  `json:"finding,omitempty"`
+	Outcome  *string `json:"outcome"`
+	Note     string  `json:"note"`
+	Recorded int     `json:"recorded,omitempty"`
+}
+
+// Item is a criterion to record: its text, and the finding it was left from,
+// if any.
+type Item struct {
+	Criterion string
+	Finding   string
 }
 
 // Line is a criterion as the readiness comment and status list it.
 func (x Criterion) Line() string {
-	if x.Outcome == nil {
-		return fmt.Sprintf("%d. %s: not confirmed", x.N, oneLine(x.Criterion))
+	text := oneLine(x.Criterion)
+	if x.Finding != "" {
+		text += " (finding " + x.Finding + ")"
 	}
-	line := fmt.Sprintf("%d. %s: %s", x.N, oneLine(x.Criterion), *x.Outcome)
+	if x.Outcome == nil {
+		return fmt.Sprintf("%d. %s: not confirmed", x.N, text)
+	}
+	line := fmt.Sprintf("%d. %s: %s", x.N, text, *x.Outcome)
 	if strings.TrimSpace(x.Note) != "" {
 		line += " (" + oneLine(x.Note) + ")"
 	}
@@ -163,10 +179,28 @@ func List(home, project string) ([]Record, error) {
 // pull request is removed, as its body closes the issue again; one of another
 // is left. It returns the record as written.
 func Save(home, project, repo string, issue, pr int, run string, texts []string) (Record, error) {
+	items := make([]Item, 0, len(texts))
+	for _, t := range texts {
+		items = append(items, Item{Criterion: t})
+	}
+	return SaveItems(home, project, repo, issue, pr, run, items)
+}
+
+// SaveItems is Save for criteria that may each name the finding they were
+// left from. The same text from the same finding, or with no finding, counts
+// once.
+func SaveItems(home, project, repo string, issue, pr int, run string, items []Item) (Record, error) {
 	if issue <= 0 {
 		return Record{}, nil
 	}
-	if len(texts) == 0 {
+	var unique []Item
+	for _, x := range items {
+		if !slices.Contains(unique, x) {
+			unique = append(unique, x)
+		}
+	}
+	items = unique
+	if len(items) == 0 {
 		// Nothing to record: only a record already there is looked at.
 		if _, had, err := Read(home, project, issue); err != nil || !had {
 			return Record{}, err
@@ -182,7 +216,7 @@ func Save(home, project, repo string, issue, pr int, run string, texts []string)
 		return Record{}, err
 	}
 	same := had && old.PR == pr && strings.EqualFold(old.Repo, repo)
-	if len(texts) == 0 {
+	if len(items) == 0 {
 		if same {
 			if err := os.Remove(Path(home, project, issue)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return Record{}, err
@@ -191,11 +225,11 @@ func Save(home, project, repo string, issue, pr int, run string, texts []string)
 		return Record{}, nil
 	}
 	r := Record{Repo: repo, Issue: issue, PR: pr, Run: run, Criteria: []Criterion{}}
-	for i, text := range texts {
-		x := Criterion{N: i + 1, Criterion: text}
+	for i, item := range items {
+		x := Criterion{N: i + 1, Criterion: item.Criterion, Finding: item.Finding}
 		if same {
 			for _, o := range old.Criteria {
-				if o.Criterion == text {
+				if o.Criterion == item.Criterion && o.Finding == item.Finding {
 					x.Outcome, x.Note, x.Recorded = o.Outcome, o.Note, o.Recorded
 				}
 			}

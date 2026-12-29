@@ -264,8 +264,11 @@ func decodeIssue(data []byte) (Issue, bool) {
 // issue is fetch.issue: with.issue, of the profile's repository, goes to
 // <run>/issue.json as gh gave it, with its sha256 and any factory-item marker
 // and Source: lines in <run>/issue-meta.json. A copy goes to the agents' run
-// folder in the worktree, where an agent can read it. Captures: number,
-// title, url, sha256 and file, the copy's path in the worktree.
+// folder in the worktree, where an agent can read it. In a re-run, the
+// accepted findings the run it re-runs left unresolved go beside it
+// (UnresolvedFile, #326). Captures: number, title, url, sha256 and file, the
+// copies' paths in the worktree, comma-separated as prompt.compose's inputs:
+// the issue's, then the findings', when there are any.
 func (f *fetch) issue(ctx context.Context) (steps.Result, error) {
 	n, err := f.number("issue")
 	if err != nil {
@@ -299,9 +302,177 @@ func (f *fetch) issue(ctx context.Context) (steps.Result, error) {
 	if err := stateio.WriteFileDurable(filepath.Join(f.in.ProjectRoot, rel, IssueFile), data); err != nil {
 		return steps.Result{}, err
 	}
+	files := []string{filepath.ToSlash(filepath.Join(rel, IssueFile))}
+	// A re-run's implementer is given the accepted findings the run it
+	// re-runs left unresolved (#326), so it doesn't repeat them.
+	left, err := unresolvedBefore(f.in.RunDir, issue.Number)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if left != nil {
+		doc, err := json.MarshalIndent(left, "", "  ")
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if err := stateio.WriteFileDurable(filepath.Join(f.in.RunDir, UnresolvedFile), doc); err != nil {
+			return steps.Result{}, err
+		}
+		if err := stateio.WriteFileDurable(filepath.Join(f.in.ProjectRoot, rel, UnresolvedFile), doc); err != nil {
+			return steps.Result{}, err
+		}
+		files = append(files, filepath.ToSlash(filepath.Join(rel, UnresolvedFile)))
+	}
 	captures := map[string]string{"number": strconv.Itoa(issue.Number), "title": issue.Title, "url": issue.URL, "sha256": meta.SHA256,
-		"file": filepath.ToSlash(filepath.Join(rel, IssueFile))}
+		"file": strings.Join(files, ",")}
 	return steps.Result{Outcome: steps.OK(), Output: meta, Captures: captures}, nil
+}
+
+// UnresolvedFile is, in a re-run, the accepted review findings the run it
+// re-runs left unresolved (#326): in the run folder, and for the implementer
+// in the agents' run folder of the worktree.
+const UnresolvedFile = "unresolved-findings.json"
+
+// Unresolved is UnresolvedFile: the run that left the findings, and each
+// finding as its fix rounds were given it, with the remedy the challenge
+// narrowed it to.
+type Unresolved struct {
+	About    string              `json:"about"`
+	Run      string              `json:"run"`
+	Findings []UnresolvedFinding `json:"findings"`
+}
+
+// UnresolvedFinding is one accepted finding a review cycle left unresolved.
+type UnresolvedFinding struct {
+	ID        string `json:"id"`
+	Path      string `json:"path"`
+	Line      *int   `json:"line"`
+	Severity  string `json:"severity"`
+	Problem   string `json:"problem"`
+	Remedy    string `json:"remedy"`
+	Invariant string `json:"invariant"`
+}
+
+// The review cycle's records in a run folder that unresolvedBefore reads, as
+// the review package names them (review.CycleFile, review.FindingsFile,
+// review.DecisionsFile): it imports this package.
+const (
+	reviewCycleFile = "review-cycle.json"
+	findingsFile    = "findings.json"
+	decisionsFile   = prompt.AnswersDir + "/decisions.json"
+)
+
+// unresolvedBefore is what the run in runDir, a re-run delivering issue, is
+// given of the run it re-runs (its parent): the accepted findings that run's
+// review cycle left unresolved, its last fix round's, or every accepted one
+// when no round ended, but those it left as criteria not confirmed. A parent
+// whose review never selected any is given what it was given itself, so a
+// re-run of a re-run still has them. nil for none, for a run that is no
+// re-run, and for a parent that delivered another issue.
+func unresolvedBefore(runDir string, issue int) (*Unresolved, error) {
+	run, err := runs.ReadRun(runDir)
+	if err != nil {
+		return nil, err
+	}
+	if run.Parent == "" || filepath.Base(run.Parent) != run.Parent {
+		return nil, nil
+	}
+	parent := filepath.Join(filepath.Dir(runDir), run.Parent)
+	if earlier, err := ReadIssue(parent); err != nil || earlier.Number != issue {
+		return nil, nil
+	}
+	var cycle struct {
+		Accepted []string `json:"accepted"`
+		Cycles   []struct {
+			Unresolved []string `json:"unresolved_ids"`
+		} `json:"cycles"`
+		Unconfirmed []struct {
+			FindingID string `json:"finding_id"`
+		} `json:"unconfirmed"`
+	}
+	if ok, err := readRecord(filepath.Join(parent, reviewCycleFile), &cycle); err != nil {
+		return nil, err
+	} else if !ok {
+		var given Unresolved
+		if ok, err := readRecord(filepath.Join(parent, UnresolvedFile), &given); err != nil || !ok {
+			return nil, err
+		}
+		return &given, nil
+	}
+	ids := cycle.Accepted
+	if len(cycle.Cycles) > 0 {
+		ids = cycle.Cycles[len(cycle.Cycles)-1].Unresolved
+	}
+	moved := map[string]bool{}
+	for _, u := range cycle.Unconfirmed {
+		moved[u.FindingID] = true
+	}
+	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return moved[id] })
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var findings struct {
+		Findings []struct {
+			ID       *string `json:"id"`
+			Path     string  `json:"path"`
+			Line     *int    `json:"line"`
+			Severity string  `json:"severity"`
+			Problem  string  `json:"problem"`
+			Remedy   string  `json:"remedy"`
+		} `json:"findings"`
+	}
+	var decisions struct {
+		Decisions []struct {
+			FindingID      string  `json:"finding_id"`
+			Invariant      string  `json:"invariant"`
+			NarrowedRemedy *string `json:"narrowed_remedy"`
+		} `json:"decisions"`
+	}
+	if _, err := readRecord(filepath.Join(parent, findingsFile), &findings); err != nil {
+		return nil, err
+	}
+	if _, err := readRecord(filepath.Join(parent, decisionsFile), &decisions); err != nil {
+		return nil, err
+	}
+	u := &Unresolved{Run: run.Parent, Findings: []UnresolvedFinding{},
+		About: "The accepted review findings run " + run.Parent + ", which this run re-runs, left unresolved on this issue. " +
+			"Its pull request did not get them fixed: fix each one in this implementation, as its remedy says, " +
+			"and keep its invariant on every path."}
+	for _, x := range findings.Findings {
+		if x.ID == nil || !slices.Contains(ids, *x.ID) {
+			continue
+		}
+		e := UnresolvedFinding{ID: *x.ID, Path: x.Path, Line: x.Line, Severity: x.Severity, Problem: x.Problem, Remedy: x.Remedy}
+		for _, d := range decisions.Decisions {
+			if d.FindingID != *x.ID {
+				continue
+			}
+			e.Invariant = d.Invariant
+			if d.NarrowedRemedy != nil && strings.TrimSpace(*d.NarrowedRemedy) != "" {
+				e.Remedy = *d.NarrowedRemedy
+			}
+		}
+		u.Findings = append(u.Findings, e)
+	}
+	if len(u.Findings) == 0 {
+		return nil, nil
+	}
+	return u, nil
+}
+
+// readRecord reads the JSON record at path into v; ok is false when there is
+// none.
+func readRecord(path string, v any) (ok bool, err error) {
+	data, err := os.ReadFile(path) // #nosec G304 -- a run folder of the project
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return false, fmt.Errorf("%s: %w", path, err)
+	}
+	return true, nil
 }
 
 // PR is a pull request as fetch.pr records it: head_sha is its head commit,

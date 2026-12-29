@@ -80,6 +80,10 @@ func Comment(runDir string, s Summary, f *Findings, c *Cycle, tree string, found
 		switch {
 		case slices.Contains(c.Forced, *x.ID):
 			decision = "accepted although the challenge rejected it, as it cites " + why[*x.ID] + "; resolved"
+		case moved(c, *x.ID):
+			// The fix step and the verifier agree that no step of the run
+			// can produce its evidence (#326).
+			decision = "accepted; left as a criterion not confirmed"
 		case slices.Contains(c.Accepted, *x.ID):
 			decision = "accepted; resolved"
 		}

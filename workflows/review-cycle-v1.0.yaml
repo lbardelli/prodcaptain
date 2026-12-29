@@ -201,7 +201,7 @@ steps:
         with:
           pr: "{{pr}}"
           attempt: "{{cycle.cycle}}"
-          body: "Remediation cycle {{cycle.cycle}}: commit {{remediated.commit}} addresses the accepted review findings. A read-only verifier checks it next."
+          body: "Remediation cycle {{cycle.cycle}} addressed the accepted review findings; the pull request's head is {{remediated.commit}}. A read-only verifier checks it next."
 
       - id: verify-inputs
         builtin: review.inputs
