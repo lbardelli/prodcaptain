@@ -354,11 +354,14 @@ type UnresolvedFinding struct {
 
 // The review cycle's records in a run folder that unresolvedBefore reads, as
 // the review package names them (review.CycleFile, review.FindingsFile,
-// review.DecisionsFile): it imports this package.
+// review.DecisionsFile, review.LaterFindingsFile and
+// review.LaterDecisionsFile, which take a cycle): it imports this package.
 const (
-	reviewCycleFile = "review-cycle.json"
-	findingsFile    = "findings.json"
-	decisionsFile   = prompt.AnswersDir + "/decisions.json"
+	reviewCycleFile    = "review-cycle.json"
+	findingsFile       = "findings.json"
+	decisionsFile      = prompt.AnswersDir + "/decisions.json"
+	laterFindingsFile  = "findings-%d.json"
+	laterDecisionsFile = prompt.AnswersDir + "/decisions-%d.json"
 )
 
 // unresolvedBefore is what the run in runDir, a re-run delivering issue, is
@@ -388,6 +391,11 @@ func unresolvedBefore(runDir string, issue int) (*Unresolved, error) {
 		Unconfirmed []struct {
 			FindingID string `json:"finding_id"`
 		} `json:"unconfirmed"`
+		// The later reviews (#338), whose findings and decisions are records
+		// of their own.
+		Later []struct {
+			Cycle int `json:"cycle"`
+		} `json:"later"`
 	}
 	if ok, err := readRecord(filepath.Join(parent, reviewCycleFile), &cycle); err != nil {
 		return nil, err
@@ -432,6 +440,18 @@ func unresolvedBefore(runDir string, issue int) (*Unresolved, error) {
 	}
 	if _, err := readRecord(filepath.Join(parent, decisionsFile), &decisions); err != nil {
 		return nil, err
+	}
+	for _, l := range cycle.Later {
+		more, moreDecisions := findings, decisions
+		more.Findings, moreDecisions.Decisions = nil, nil
+		if _, err := readRecord(filepath.Join(parent, fmt.Sprintf(laterFindingsFile, l.Cycle)), &more); err != nil {
+			return nil, err
+		}
+		if _, err := readRecord(filepath.Join(parent, fmt.Sprintf(laterDecisionsFile, l.Cycle)), &moreDecisions); err != nil {
+			return nil, err
+		}
+		findings.Findings = append(findings.Findings, more.Findings...)
+		decisions.Decisions = append(decisions.Decisions, moreDecisions.Decisions...)
 	}
 	u := &Unresolved{Run: run.Parent, Findings: []UnresolvedFinding{},
 		About: "The accepted review findings run " + run.Parent + ", which this run re-runs, left unresolved on this issue. " +

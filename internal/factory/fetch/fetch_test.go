@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -126,12 +127,16 @@ func TestFetchIssueGivesARerunTheUnresolvedFindings(t *testing.T) {
 		t.Fatalf("a first run's inputs = %q; want the issue alone", res.Captures["file"])
 	}
 
-	// run-0 exhausted its budget with F-1 and F-3 unresolved; F-3 was left as
-	// a criterion not confirmed, and F-2 resolved.
+	// run-0 exhausted its budget with F-1, F-3 and F-4 unresolved; F-3 was
+	// left as a criterion not confirmed, and F-2 resolved. F-4 is the finding
+	// the later review after cycle 2 accepted, with no cycle left (#338).
 	parent := filepath.Join(folder, "run-0")
 	writeFile(t, filepath.Join(parent, IssueFile), string(issue))
-	writeFile(t, filepath.Join(parent, reviewCycleFile), `{"accepted": ["F-1", "F-2", "F-3"], "cycles": [{"cycle": 1, "head": "h1", "unresolved_ids": ["F-1", "F-2", "F-3"]},
-  {"cycle": 2, "head": "h2", "unresolved_ids": ["F-1", "F-3"]}], "outcome": "failed", "unconfirmed": [{"finding_id": "F-3", "criterion": "c", "missing": "m"}]}`)
+	writeFile(t, filepath.Join(parent, reviewCycleFile), `{"accepted": ["F-1", "F-2", "F-3", "F-4"], "cycles": [{"cycle": 1, "head": "h1", "unresolved_ids": ["F-1", "F-2", "F-3"]},
+  {"cycle": 2, "head": "h2", "unresolved_ids": ["F-1", "F-3", "F-4"]}], "outcome": "failed", "unconfirmed": [{"finding_id": "F-3", "criterion": "c", "missing": "m"}],
+  "later": [{"cycle": 2, "accepted": ["F-4"]}]}`)
+	writeFile(t, filepath.Join(parent, fmt.Sprintf(laterFindingsFile, 2)), `{"findings": [{"id": "F-4", "path": "d.go", "line": 9, "severity": "high", "problem": "criteria can close the issue early", "remedy": "wait for the merge"}]}`)
+	writeFile(t, filepath.Join(parent, fmt.Sprintf(laterDecisionsFile, 2)), `{"decisions": [{"finding_id": "F-4", "decision": "accepted", "invariant": "an issue closes only once its change is on the base branch", "narrowed_remedy": null}]}`)
 	writeFile(t, filepath.Join(parent, findingsFile), `{"findings": [
   {"id": "F-1", "path": "a.go", "line": 3, "severity": "medium", "problem": "the description lists one of three mismatches", "remedy": "list all three"},
   {"id": "F-2", "path": "b.go", "line": null, "severity": "low", "problem": "p2", "remedy": "r2"},
@@ -158,12 +163,15 @@ func TestFetchIssueGivesARerunTheUnresolvedFindings(t *testing.T) {
 		if err := json.Unmarshal([]byte(read(t, filepath.Join(x.worktree, ".prodcaptain", "runs", id, UnresolvedFile))), &given); err != nil {
 			t.Fatal(err)
 		}
-		if given.Run != "run-0" || len(given.Findings) != 1 || !strings.Contains(given.About, "fix each one") {
-			t.Fatalf("%s: the implementer is given %+v; want F-1 alone, from run-0", id, given)
+		if given.Run != "run-0" || len(given.Findings) != 2 || !strings.Contains(given.About, "fix each one") {
+			t.Fatalf("%s: the implementer is given %+v; want F-1 and F-4, from run-0", id, given)
 		}
 		if f := given.Findings[0]; f.ID != "F-1" || f.Problem != "the description lists one of three mismatches" || f.Remedy != "list a, b and c" ||
 			f.Invariant != "the description lists every mismatch" || f.Path != "a.go" {
 			t.Errorf("%s: F-1 is given as %+v; want its problem, the narrowed remedy and the invariant", id, f)
+		}
+		if f := given.Findings[1]; f.ID != "F-4" || f.Remedy != "wait for the merge" || f.Invariant != "an issue closes only once its change is on the base branch" || f.Path != "d.go" {
+			t.Errorf("%s: the later review's F-4 is given as %+v; want its remedy and invariant from its own records", id, f)
 		}
 		if st := gittest.Git(t, x.worktree, "status", "--porcelain", "--untracked-files=all"); st != "" {
 			t.Errorf("%s: git status %q; want the copy ignored", id, st)

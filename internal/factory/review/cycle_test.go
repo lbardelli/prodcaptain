@@ -713,7 +713,7 @@ func TestReviewNextStartsTheNextCycleWhileBudgetRemains(t *testing.T) {
 	r.commit(t, "a.txt")
 	r.verify(t, 1, "unresolved", nil)
 	res := r.ok(t, NextName, cycleN("1"))
-	if want := map[string]string{"cycle": "1", "done": "false", "unresolved": f1, "unresolved_count": "1", "next_cycle": "2"}; !reflect.DeepEqual(res.Captures, want) {
+	if want := map[string]string{"cycle": "1", "done": "false", "review": "false", "problems": "", "unresolved": f1, "unresolved_count": "1", "next_cycle": "2"}; !reflect.DeepEqual(res.Captures, want) {
 		t.Errorf("cycle 1 captures = %v, want %v", res.Captures, want)
 	}
 

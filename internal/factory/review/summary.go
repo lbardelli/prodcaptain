@@ -298,9 +298,11 @@ func readAnswer(runDir string, schemas fs.FS, name string) (*AnswerOutput, error
 // decision's finding ID.
 const (
 	ReviewOrigin = "review"
-	// RemediationOrigin and VerificationOrigin take the cycle's number.
+	// RemediationOrigin, VerificationOrigin and LaterReviewOrigin take the
+	// cycle's number.
 	RemediationOrigin  = "remediation cycle %d"
 	VerificationOrigin = "verification cycle %d"
+	LaterReviewOrigin  = "review after cycle %d"
 )
 
 func (s *Summary) addNotes(origin string, as []handoff.Assumption, fs []string) {
@@ -326,6 +328,22 @@ func (s *Summary) addReviewNotes(runDir string) {
 			s.addNotes(x.FindingID, x.Assumptions, x.FollowUps)
 		}
 	}
+	// Each later review the selection holds, and its decisions (#338).
+	var c Cycle
+	if readJSON(filepath.Join(runDir, CycleFile), &c) {
+		for _, l := range c.Later {
+			var f Findings
+			if readJSON(filepath.Join(runDir, LaterFindingsFile(l.Cycle)), &f) {
+				s.addNotes(fmt.Sprintf(LaterReviewOrigin, l.Cycle), f.Assumptions, f.FollowUps)
+			}
+			var d Decisions
+			if readJSON(filepath.Join(runDir, LaterDecisionsFile(l.Cycle)), &d) {
+				for _, x := range d.Decisions {
+					s.addNotes(x.FindingID, x.Assumptions, x.FollowUps)
+				}
+			}
+		}
+	}
 	for n := 1; n <= schema.Budgets["remediation"].Ceiling; n++ {
 		if _, err := os.Stat(filepath.Join(runDir, RemediationFile(n))); err != nil {
 			continue
@@ -348,7 +366,8 @@ func readJSON(path string, v any) bool {
 }
 
 // findingRecords are the review's records, as the summary refers to them.
-var findingRecords = []string{FindingsFile, DecisionsFile, selection.IndependenceFile, CycleFile, prompt.AnswersDir + "/verification-*.json"}
+var findingRecords = []string{FindingsFile, DecisionsFile, "findings-*.json", prompt.AnswersDir + "/decisions-*.json",
+	selection.IndependenceFile, CycleFile, prompt.AnswersDir + "/verification-*.json"}
 
 var numbered = regexp.MustCompile(`-([0-9]+)\.json$`)
 

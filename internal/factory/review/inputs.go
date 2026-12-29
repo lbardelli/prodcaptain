@@ -81,6 +81,12 @@ type inputFile struct {
 //     accepted finding names) and checks.json; HEAD must be the commit cycle
 //     n's remediation record names.
 //
+// With with.cycle, the reviewer's and challenger's are the later review's
+// after that cycle (#338), in review-<n> and challenge-<n>: the reviewer's
+// at the head the cycle ended on, with the problems with no outcome and those
+// that have one (decided-problems.json); the challenger's with the later
+// review's findings only.
+//
 // The reviewer and challenger read worktree files outside their diff, so the
 // worktree must be clean. Captures: inputs (the files, relative to the
 // worktree, separated by commas, for prompt.compose), note (what the inputs
@@ -102,6 +108,10 @@ func (r *reviewRun) inputs() (steps.Result, error) {
 	switch role {
 	case RoleReviewer:
 		if err := r.clean(); err != nil {
+			return steps.Result{}, err
+		}
+		later, err := r.laterCycle()
+		if err != nil {
 			return steps.Result{}, err
 		}
 		head, err := r.commit("HEAD")
@@ -138,10 +148,32 @@ func (r *reviewRun) inputs() (steps.Result, error) {
 				files = append(files, *file)
 			}
 			note += ask
+			// The problems that have an outcome already, so a reworded one
+			// is known (#338).
+			if file, ask, err = decidedInput(s); err != nil {
+				return steps.Result{}, err
+			} else if file != nil {
+				files = append(files, *file)
+				note += ask
+			}
 		}
 		captures["base_sha"], captures["head_sha"], sub = base, head, "review"
+		if later > 0 {
+			note = fmt.Sprintf("This is the later review after fix round %d: the change was reviewed before, and its accepted findings are resolved. "+
+				"Give each reported problem with no outcome its outcome, and return a finding only for a problem you make one. ", later) + note
+			sub = fmt.Sprintf("review-%d", later)
+		}
 	case RoleChallenger:
-		f, err := r.findings()
+		later, err := r.laterCycle()
+		if err != nil {
+			return steps.Result{}, err
+		}
+		name := FindingsFile
+		sub = "challenge"
+		if later > 0 {
+			name, sub = LaterFindingsFile(later), fmt.Sprintf("challenge-%d", later)
+		}
+		f, err := r.findingsAt(name)
 		if err != nil {
 			return steps.Result{}, err
 		}
@@ -151,7 +183,7 @@ func (r *reviewRun) inputs() (steps.Result, error) {
 		if err := r.clean(); err != nil {
 			return steps.Result{}, err
 		}
-		data, err := os.ReadFile(r.path(FindingsFile)) // #nosec G304 -- the run's own folder
+		data, err := os.ReadFile(r.path(name)) // #nosec G304 -- the run's own folder
 		if err != nil {
 			return steps.Result{}, err
 		}
@@ -161,7 +193,6 @@ func (r *reviewRun) inputs() (steps.Result, error) {
 		}
 		files = append([]inputFile{{FindingsFile, data}, {"diff.patch", []byte(diff)}}, r.copies()...)
 		note = "Return exactly one decision for each finding ID in findings.json, and no other ID."
-		sub = "challenge"
 	case RoleVerifier:
 		n, err := cycle(r.in)
 		if err != nil {
@@ -183,6 +214,28 @@ func (r *reviewRun) inputs() (steps.Result, error) {
 	}
 	captures["inputs"], captures["note"] = strings.Join(rels, ","), note
 	return steps.Result{Outcome: steps.OK(), Output: map[string]any{"role": role, "inputs": rels, "note": note}, Captures: captures}, nil
+}
+
+// laterCycle is the cycle a later review follows (#338), with.cycle, or 0
+// for the first review. The later review is made at the head that cycle, the
+// last one review.next recorded, ended on.
+func (r *reviewRun) laterCycle() (int, error) {
+	if r.in.With["cycle"] == "" {
+		return 0, nil
+	}
+	n, err := cycle(r.in)
+	if err != nil {
+		return 0, err
+	}
+	c, err := r.state()
+	if err != nil {
+		return 0, err
+	}
+	if len(c.Cycles) == 0 || c.Cycles[len(c.Cycles)-1].Cycle != n {
+		return 0, r.refuse(r.resumeAfter(fmt.Sprintf("run review.next for cycle %d", n)),
+			"no later review follows cycle %d: it is not the last cycle %s records", n, CycleFile)
+	}
+	return n, r.atHead(c.Cycles[len(c.Cycles)-1].Head)
 }
 
 // writeInputs replaces the role's folder sub of the agents' run folder with
@@ -387,7 +440,7 @@ func (r *reviewRun) verifierFiles(n int) ([]inputFile, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	f, d, err := r.load()
+	f, d, err := r.all(c)
 	if err != nil {
 		return nil, "", err
 	}
@@ -512,6 +565,13 @@ var shaRe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 // still be the reviewed head. A new review starts a new selection: the
 // earlier one's decisions, cycle state, independence and evidence are
 // removed first. Captures: findings (their number) and head_sha.
+//
+// With with.cycle, it binds the later review after that cycle (#338) as
+// LaterFindingsFile, and removes only an earlier answer's decisions on it:
+// the selection, its findings, decisions and evidence stay, and
+// review.select adds the later review to them and records its problem
+// outcomes, which the binding only checks. Its findings' IDs are new to the
+// run.
 func (r *reviewRun) bind() (steps.Result, error) {
 	name := r.in.With["answer"]
 	if name == "" {
@@ -524,8 +584,32 @@ func (r *reviewRun) bind() (steps.Result, error) {
 	case !shaRe.MatchString(base) || !shaRe.MatchString(head):
 		return steps.Result{}, fmt.Errorf("with.base_sha %q and with.head_sha %q must be commit SHAs", base, head)
 	}
+	later, err := r.laterCycle()
+	if err != nil {
+		return steps.Result{}, err
+	}
 	if err := r.atHead(head); err != nil {
 		return steps.Result{}, err
+	}
+	// The IDs the run's reviews gave already.
+	taken := map[string]bool{}
+	if later > 0 {
+		c, err := r.state()
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if laterAt(c, later) != nil {
+			return steps.Result{}, r.refuse("read "+r.byHand(), "the later review after cycle %d is selected already", later)
+		}
+		f, _, err := r.all(c)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		for _, x := range f.Findings {
+			if x.ID != nil {
+				taken[*x.ID] = true
+			}
+		}
 	}
 	again := "run the review again: " + r.in.AbandonThenRerun()
 	name = filepath.Join(prompt.AnswersDir, name)
@@ -547,9 +631,14 @@ func (r *reviewRun) bind() (steps.Result, error) {
 	}
 	doc["reviewed"] = map[string]string{"base_sha": base, "head_sha": head}
 	list, _ := doc["findings"].([]any)
-	for i, x := range list {
+	k := 0
+	for _, x := range list {
 		if finding, ok := x.(map[string]any); ok {
-			finding["id"] = findingID(head, i+1)
+			k++
+			for taken[findingID(head, k)] {
+				k++
+			}
+			finding["id"] = findingID(head, k)
 		}
 	}
 	bound, err := json.MarshalIndent(doc, "", "  ")
@@ -572,9 +661,31 @@ func (r *reviewRun) bind() (steps.Result, error) {
 		if err := json.Unmarshal(bound, &answer); err != nil {
 			return steps.Result{}, r.refuse(again, "the reviewer's answer %s: %v", name, err)
 		}
-		if err := recordOutcomes(r.in.RunDir, s, answer.ReportedProblems); err != nil {
+		// A later review's outcomes are recorded by its selection: until then,
+		// review.next, which a rewind to the later review runs again first,
+		// still finds the problems waiting for it.
+		record := recordOutcomes
+		if later > 0 {
+			record = func(_ string, s Reports, given []ProblemOutcome) error {
+				_, err := checkOutcomes(s, given)
+				return err
+			}
+		}
+		if err := record(r.in.RunDir, s, answer.ReportedProblems); err != nil {
 			return steps.Result{}, r.refuse(again, "%v", err)
 		}
+	}
+	captures := map[string]string{"findings": strconv.Itoa(len(list)), "head_sha": head}
+	output := map[string]any{"findings": len(list), "reviewed": doc["reviewed"]}
+	if later > 0 {
+		if err := os.Remove(r.path(LaterDecisionsFile(later))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return steps.Result{}, err
+		}
+		if err := stateio.WriteFileDurable(r.path(LaterFindingsFile(later)), bound); err != nil {
+			return steps.Result{}, err
+		}
+		captures["cycle"] = strconv.Itoa(later)
+		return steps.Result{Outcome: steps.OK(), Output: output, Captures: captures}, nil
 	}
 	for _, stale := range []string{DecisionsFile, CycleFile, selection.IndependenceFile} {
 		if err := os.Remove(r.path(stale)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -587,8 +698,7 @@ func (r *reviewRun) bind() (steps.Result, error) {
 	if err := stateio.WriteFileDurable(r.path(FindingsFile), bound); err != nil {
 		return steps.Result{}, err
 	}
-	captures := map[string]string{"findings": strconv.Itoa(len(list)), "head_sha": head}
-	return steps.Result{Outcome: steps.OK(), Output: map[string]any{"findings": len(list), "reviewed": doc["reviewed"]}, Captures: captures}, nil
+	return steps.Result{Outcome: steps.OK(), Output: output, Captures: captures}, nil
 }
 
 // validate checks data against the run's schema kind; a document that isn't
@@ -709,6 +819,14 @@ func CheckRewind(ctx context.Context, runDir, worktree, runID string, node *mode
 	out, err := gitx.Repo{Dir: worktree}.Run(ctx, "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return err
+	}
+	// A later review's challenge reads that review, made at a later head
+	// (#338).
+	for n := 1; n <= schema.Budgets["remediation"].Ceiling; n++ {
+		var later Findings
+		if readJSON(filepath.Join(runDir, LaterFindingsFile(n)), &later) && later.Reviewed != nil && later.Reviewed.HeadSHA == strings.TrimSpace(out) {
+			return nil
+		}
 	}
 	if head := strings.TrimSpace(out); head != f.Reviewed.HeadSHA {
 		return fmt.Errorf("the challenge reads the review of %s, and HEAD is %s now, so it can't run again alone; run prodcaptain resume %s --from review, which reviews HEAD, then challenges that review",
