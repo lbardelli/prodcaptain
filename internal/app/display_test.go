@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/milestone"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/gitx/gittest"
@@ -421,7 +423,7 @@ func TestGateWithoutItsBase(t *testing.T) {
 		"manifest": "m.json",
 		"docs":     []any{map[string]any{"path": "docs/architecture.md", "changed": true}},
 	}}
-	g := gateViewOf(runs.Info{Worktree: dir, Park: park}, nil)
+	g := gateViewOf(runs.Info{Worktree: dir, Park: park}, nil, nil)
 	d := g.Documents[0]
 	if d.Open != "file" || d.Base != nil || d.Note != noBase || d.Change != docChanged || g.BaseGitSHA != "" {
 		t.Errorf("document %+v, base %q; want a changed one that opens as a file with the reason", d, g.BaseGitSHA)
@@ -476,9 +478,15 @@ func TestGateOfAPullRequest(t *testing.T) {
 		"pr": map[string]any{"number": 7, "url": "https://github.com/o/r/pull/7", "head": strings.Repeat("b", 40), "ready_head": strings.Repeat("a", 40),
 			"since": []any{"bbbbbbb Edit the journeys again"}, "deleted": []any{"docs/old.md"}},
 	}}
-	g := gateViewOf(runs.Info{Dir: dir, Worktree: worktree, Park: park}, nil)
+	info := runs.Info{Dir: dir, Worktree: worktree, Project: "p", Park: park}
+	g := gateViewOf(info, nil, nil)
 	if len(g.Documents) != 3 {
 		t.Fatalf("documents = %+v, want 3", g.Documents)
+	}
+	// No milestone run records the pull request: its explanation can't be
+	// established, and the documents show as before (#321).
+	if g.Explanation != nil || g.ExplanationLine != "" {
+		t.Errorf("explanation = %+v, line %q; want none", g.Explanation, g.ExplanationLine)
 	}
 	j, adr, gone := g.Documents[0], g.Documents[1], g.Documents[2]
 	if j.Open != "diff" || j.Change != docChanged || j.File != "" || j.Text == nil || *j.Text != merged || j.Base == nil || !strings.Contains(*j.Base, "On the base branch?") {
@@ -498,6 +506,86 @@ func TestGateOfAPullRequest(t *testing.T) {
 	}
 	if strings.Contains(g.Line, "since you last approved") || g.BaseGitSHA != base {
 		t.Errorf("line %q, base %q; want the merge's line, against %s", g.Line, g.BaseGitSHA, base)
+	}
+
+	// #321: the milestone run that delivered #7, for issue 42, has its round's
+	// explanation, of two issues on one journey: the gate shows issue 42's
+	// part above the documents, which stay as they were.
+	mdir := t.TempDir()
+	writeJSON := func(name string, v any) {
+		t.Helper()
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(mdir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSON(milestone.LedgerFile, milestone.Ledger{V: 1, Items: []milestone.Item{
+		{Issue: 41, State: milestone.StateMerged, PR: &milestone.PR{Number: 6}},
+		{Issue: 42, State: milestone.StateWaitingApproval, PR: &milestone.PR{Number: 7}},
+	}})
+	ours := contract.Explained{Issue: 42, Title: "Restart the VM", URL: "https://github.com/o/r/issues/42", Journey: "J5 — See and steer runs",
+		Step: "J5.11 — Restart a project's VM", Change: contract.ChangeAdded, Today: "No step.", TodaySource: contract.SourceContract,
+		After: "Restart the VM on the run.", Why: "A way back from a stopped VM."}
+	writeJSON(milestone.RoundFile, milestone.Round{V: 1, Needed: true, Explanation: []contract.Explained{
+		{Issue: 41, Journey: "J5 — See and steer runs", Step: "J5.7", Change: contract.ChangeChanged, Today: "a", TodaySource: contract.SourceVerified, After: "b", Why: "c"},
+		ours,
+	}})
+	all := []runs.Info{
+		{ID: "m-other", Workflow: milestone.Workflow, Project: "another", Dir: mdir},
+		{ID: "m-1", Workflow: milestone.Workflow, Project: "p", Dir: mdir},
+	}
+	g = gateViewOf(info, nil, all)
+	if len(g.Explanation) != 1 || g.Explanation[0] != ours || g.ExplanationLine != fmt.Sprintf(explainedPRLine, 42) {
+		t.Errorf("explanation = %+v, line %q; want issue 42's part of the round's, introduced as the round's", g.Explanation, g.ExplanationLine)
+	}
+	if len(g.Documents) != 3 || g.PR == nil || g.PR.Number != 7 {
+		t.Errorf("documents %+v, pr %+v; want them as without the explanation", g.Documents, g.PR)
+	}
+}
+
+// #321: the gate shows, above the diffs, the explanation the run kept for the
+// manifest at the sha256 it approves; one kept for another revision, as
+// before a redraft, or none, as in a run that saved none, shows nothing, and
+// the documents as before.
+func TestGateExplanationOfItsRevision(t *testing.T) {
+	t.Parallel()
+	dir, worktree := t.TempDir(), t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", worktree).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	sum := strings.Repeat("a", 64)
+	park := &model.Park{Kind: model.ParkApproval, Data: map[string]any{
+		"manifest": "m.json", "manifest_sha256": sum,
+		"docs": []any{map[string]any{"role": "user_journey", "path": "docs/journeys.md", "changed": true}},
+	}}
+	info := runs.Info{Dir: dir, Worktree: worktree, Park: park}
+	if g := gateViewOf(info, nil, nil); g.Explanation != nil || g.ExplanationLine != "" || len(g.Documents) != 1 {
+		t.Fatalf("a run that kept none: explanation %+v, line %q, documents %+v; want none, and the document", g.Explanation, g.ExplanationLine, g.Documents)
+	}
+	entry := contract.Explained{Issue: 289, Title: "See which runs need the operator", Journey: "J5 — See and steer runs", Step: "J5.7 — See which runs need the operator",
+		Change: contract.ChangeChanged, Today: "Waiting for you lists runs that need the operator to act.", TodaySource: contract.SourceVerified,
+		After: "A completed run with unconfirmed criteria also appears there.", Why: "The operator finds the checks that still need a decision."}
+	keep := func(manifest string) {
+		t.Helper()
+		data, err := json.Marshal(map[string]any{"manifest_sha256": manifest, "explanation": []contract.Explained{entry}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, contract.ExplanationFile), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep(strings.Repeat("b", 64))
+	if g := gateViewOf(info, nil, nil); g.Explanation != nil {
+		t.Errorf("an explanation of another revision = %+v; want none", g.Explanation)
+	}
+	keep(sum)
+	g := gateViewOf(info, nil, nil)
+	if len(g.Explanation) != 1 || g.Explanation[0] != entry || g.ExplanationLine != explainedLine || len(g.Documents) != 1 {
+		t.Errorf("explanation %+v, line %q, documents %+v; want the revision's explanation above the document", g.Explanation, g.ExplanationLine, g.Documents)
 	}
 }
 
@@ -522,7 +610,7 @@ func TestGateShowsJourneysOpenQuestions(t *testing.T) {
 	}}}
 	for _, since := range []string{"", "approved"} {
 		park.Data.(map[string]any)["since"] = since
-		g := gateViewOf(runs.Info{Worktree: dir, Park: park}, nil)
+		g := gateViewOf(runs.Info{Worktree: dir, Park: park}, nil, nil)
 		j, a := g.Documents[0], g.Documents[1]
 		if !slices.Equal(j.OpenQuestions, []string{"Who returns the item?"}) || !slices.Equal(j.NotCovered, []string{"listing the loans"}) {
 			t.Errorf("since %q: the journeys document has open questions %v and not covered %v", since, j.OpenQuestions, j.NotCovered)

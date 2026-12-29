@@ -493,6 +493,61 @@ func TestManifest(t *testing.T) {
 	}
 }
 
+// #321: contract.manifest keeps the explanation an earlier step wrote with the
+// manifest, bound to its sha256: after a redraft, the new manifest has the
+// new explanation, and the earlier revision none. A run that wrote none
+// keeps none, and its gate shows its documents as before.
+func TestManifestKeepsExplanation(t *testing.T) {
+	t.Parallel()
+	x := setup(t, false)
+	base := strings.TrimSpace(gittest.Git(t, x.worktree, "rev-parse", "HEAD"))
+	x.write(t, arch, "v2\n")
+	x.write(t, "docs/plans/f.brief.md", "brief\n")
+	manifest := func() string {
+		t.Helper()
+		res := x.run(t, ManifestName, "base_git_sha", base, "brief", "docs/plans/f.brief.md")
+		if res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("contract.manifest: %+v", res)
+		}
+		return res.Captures["sha256"]
+	}
+	first := manifest()
+	if got := ReadExplanation(x.runDir, first); got != nil {
+		t.Fatalf("a run that wrote no explanation: %+v; want none", got)
+	}
+	entry := Explained{Issue: 7, Title: "Add a thing", URL: "https://github.com/o/r/issues/7", Journey: "J1", Step: "J1.1 - a.txt says it", Change: ChangeChanged,
+		Today: "a.txt says broken.", TodaySource: SourceVerified, After: "a.txt says fixed.", Why: "#7 asks for it."}
+	explain := func(e Explained) {
+		t.Helper()
+		data, err := json.Marshal([]Explained{e})
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.write(t, ExplanationRel("run-1"), string(data))
+	}
+	explain(entry)
+	first = manifest()
+	if got := ReadExplanation(x.runDir, first); len(got) != 1 || got[0] != entry {
+		t.Fatalf("explanation of the manifest = %+v; want %+v", got, entry)
+	}
+
+	// A redraft: another text, and the explanation written again.
+	x.write(t, arch, "v3\n")
+	redrafted := entry
+	redrafted.After = "a.txt says fixed, twice."
+	explain(redrafted)
+	second := manifest()
+	if second == first {
+		t.Fatal("the redraft's manifest has the first one's sha256")
+	}
+	if got := ReadExplanation(x.runDir, second); len(got) != 1 || got[0] != redrafted {
+		t.Errorf("explanation of the redraft = %+v; want %+v", got, redrafted)
+	}
+	if got := ReadExplanation(x.runDir, first); got != nil {
+		t.Errorf("explanation of the first revision after the redraft = %+v; want none", got)
+	}
+}
+
 // #248: a journeys document the journey builder wrote, changed by the
 // contract-doc update in the builder's layout, gets journeys.json written
 // from it, and its flowcharts drawn again, before the manifest lists it: the

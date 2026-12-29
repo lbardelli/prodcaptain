@@ -3,5 +3,17 @@
   "by_hand": [
     {"issue": 4, "kind": "install", "what": "Install Lima 1.0 on the Mac that runs the checks.", "answer": "done"},
     {"issue": 4, "kind": "proof", "what": "Run ADR-024's proof on a real Mac and record its results.", "answer": "not_yet"}
+  ],
+  "explanation": [
+    {"issue": 4, "journey": "J5 — See and steer runs", "step": "J5.7 — See which runs need the operator", "change": "changed",
+     "today": "Waiting for you lists runs that need the operator to act.", "today_source": "verified",
+     "after": "A completed run with unconfirmed criteria also appears there, with Record outcomes as its action.",
+     "why": "The operator finds the checks that still need a decision after delivery finishes."},
+    {"issue": 6, "journey": "J5 — See and steer runs", "step": "J5.11 (new), after J5.10 — Restart a project's VM", "change": "added",
+     "today": "No step: the current contract has no way to restart the VM.", "today_source": "contract",
+     "after": "The operator presses Restart the VM on the run and the run goes on.", "why": "The issue asks for a way back from a VM that stopped."},
+    {"issue": 6, "journey": "J5 — See and steer runs", "step": "", "change": "contract_only",
+     "today": "The architecture doesn't say who may stop the VM.", "today_source": "not_established",
+     "after": "Only the run that owns the VM stops it.", "why": "Two runs can't stop each other's VM."}
   ]
 }

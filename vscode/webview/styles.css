@@ -214,6 +214,15 @@ input, select, textarea {
 .doc-change-deleted { color: var(--pc-danger); }
 .doc-change-unchanged { color: var(--pc-text-quiet); }
 .gate-diff { max-height: 40vh; overflow: auto; white-space: pre; }
+/* What the changes mean for the operator, above the documents (issue 321). */
+.gate-explanation { display: flex; flex-direction: column; gap: var(--pc-space-3); margin-bottom: var(--pc-space-4); }
+.gate-explanation .explained { border: 1px solid var(--pc-line); border-radius: var(--pc-radius-card); padding: var(--pc-space-3) var(--pc-space-4); }
+.gate-explanation .explained h4 { margin: 0; }
+.gate-explanation .explained-where { margin: var(--pc-space-1) 0 var(--pc-space-2); }
+.gate-explanation dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--pc-space-1) var(--pc-space-3); margin: 0; }
+.gate-explanation dt { font: var(--pc-label); color: var(--pc-text-quiet); }
+.gate-explanation dd { margin: 0; }
+.gate-explanation .explained-source { display: block; }
 
 /* Questions. */
 .form-options label { display: block; margin-bottom: var(--pc-space-1); }

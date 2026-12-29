@@ -2,12 +2,15 @@ package milestone
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/gitx/gittest"
@@ -36,6 +39,73 @@ func (f *fixture) lists(t *testing.T) steps.Result {
 	return res
 }
 
+// explained is an entry of the round's explanation for issue, on step, with
+// change, as the designer writes it (#321).
+func explained(issue int, step, change string) string {
+	return fmt.Sprintf(`{"issue": %d, "journey": "J3 - Read the cache", "step": %q, "change": %q, "today": "Each run reads GitHub again.", "today_source": "verified", "after": "A run reads the cache first.", "why": "Issue %d asks for fewer reads."}`,
+		issue, step, change, issue)
+}
+
+// TestRoundListsExplanation (#321): the round's explanation, here a new step
+// for #3 and a changed one for #4 on the same journey, is recorded in the
+// round, each issue with its title and link from the round's input, and
+// written for contract.manifest to keep with the manifest. A redraft writes
+// both again: the gate never shows the explanation of the draft before.
+func TestRoundListsExplanation(t *testing.T) {
+	f, path := listsRound(t)
+	write(t, filepath.Join(f.worktree, "docs", "journeys.md"), roundJourneys)
+	write(t, path, `{"no_change": [], "by_hand": [], "explanation": [`+explained(3, "J3.4 (new), after J3.3 - Cache the reads", "added")+`, `+explained(4, "J3.2 - Use the cache", "changed")+`]}`)
+	if res := f.lists(t); res.Outcome.Status != steps.StatusOK || res.Captures["changed"] != "true" {
+		t.Fatalf("round_lists = %+v %v, want ok, with a file changed", res.Outcome, res.Captures)
+	}
+	summary := func(es []contract.Explained) []string {
+		var out []string
+		for _, e := range es {
+			out = append(out, fmt.Sprintf("#%d %s %s | %s | %s | %s", e.Issue, e.Title, e.URL, e.Journey, e.Step, e.Change))
+		}
+		return out
+	}
+	written := func() []contract.Explained {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(f.worktree, filepath.FromSlash(contract.ExplanationRel("m-1"))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var es []contract.Explained
+		if err := json.Unmarshal(data, &es); err != nil {
+			t.Fatal(err)
+		}
+		return es
+	}
+	want := []string{
+		"#3 Issue 3 https://github.com/o/r/issues/3 | J3 - Read the cache | J3.4 (new), after J3.3 - Cache the reads | added",
+		"#4 Issue 4 https://github.com/o/r/issues/4 | J3 - Read the cache | J3.2 - Use the cache | changed",
+	}
+	if got := summary(f.readRound(t).Explanation); !slices.Equal(got, want) {
+		t.Errorf("the round's explanation = %q, want %q", got, want)
+	}
+	if got := summary(written()); !slices.Equal(got, want) {
+		t.Errorf("the explanation written for the manifest = %q, want %q", got, want)
+	}
+	if got := summary(f.readRound(t).Explained(4)); !slices.Equal(got, want[1:]) {
+		t.Errorf("#4's part = %q, want %q", got, want[1:])
+	}
+
+	// The operator asks for a change: the designer drafts #4's step again, and
+	// #3 needs none after all.
+	write(t, path, `{"no_change": [3], "by_hand": [], "explanation": [`+explained(4, "J3.2 - Use the cache, or GitHub when it is stale", "changed")+`]}`)
+	if res := f.lists(t); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("round_lists after the redraft = %+v", res.Outcome)
+	}
+	want = []string{"#4 Issue 4 https://github.com/o/r/issues/4 | J3 - Read the cache | J3.2 - Use the cache, or GitHub when it is stale | changed"}
+	if got := summary(f.readRound(t).Explanation); !slices.Equal(got, want) {
+		t.Errorf("the round's explanation after the redraft = %q, want %q", got, want)
+	}
+	if got := summary(written()); !slices.Equal(got, want) {
+		t.Errorf("the explanation written after the redraft = %q, want %q", got, want)
+	}
+}
+
 // TestRoundLists: the round's designer lists the issues that need no
 // contract change, and each install or proof by hand an issue needs before
 // its delivery, with the operator's answer; the run records them in its
@@ -48,7 +118,7 @@ func TestRoundLists(t *testing.T) {
 		f, path := listsRound(t)
 		write(t, path, `{"no_change": [4], "by_hand": [
   {"issue": 3, "kind": "install", "what": "Install Lima 1.0 on the Mac.", "answer": "done"},
-  {"issue": 3, "kind": "proof", "what": "Run ADR-023's proof on a real Mac.", "answer": "not_yet"}]}`)
+  {"issue": 3, "kind": "proof", "what": "Run ADR-023's proof on a real Mac.", "answer": "not_yet"}], "explanation": []}`)
 		res := f.lists(t)
 		if res.Outcome.Status != steps.StatusOK || res.Captures["no_change"] != "1" || res.Captures["not_yet"] != "1" || res.Captures["changed"] != "false" {
 			t.Fatalf("round_lists = %+v %v, want ok, with one issue needing no change, one answer not yet, and no file changed", res.Outcome, res.Captures)
@@ -83,10 +153,15 @@ func TestRoundLists(t *testing.T) {
 		lists, want string
 	}{
 		"missing":                 {"", "are missing"},
-		"off the schema":          {`{"no_change": [], "by_hand": [{"issue": 3, "kind": "proof", "what": "Run it.", "answer": "maybe"}]}`, "are not valid"},
+		"off the schema":          {`{"no_change": [], "by_hand": [{"issue": 3, "kind": "proof", "what": "Run it.", "answer": "maybe"}], "explanation": []}`, "are not valid"},
 		"not JSON":                {`{"no_change": [`, "are not valid"},
-		"an issue outside it":     {`{"no_change": [9], "by_hand": []}`, "name #9, not an issue of the round"},
-		"by hand outside it, too": {`{"no_change": [], "by_hand": [{"issue": 8, "kind": "install", "what": "x", "answer": "done"}]}`, "name #8, not an issue of the round"},
+		"an issue outside it":     {`{"no_change": [9], "by_hand": [], "explanation": []}`, "name #9, not an issue of the round"},
+		"by hand outside it, too": {`{"no_change": [], "by_hand": [{"issue": 8, "kind": "install", "what": "x", "answer": "done"}], "explanation": []}`, "name #8, not an issue of the round"},
+		// #321: the explanation names issues of the round that need a change.
+		"no explanation key":           {`{"no_change": [3, 4], "by_hand": []}`, "are not valid"},
+		"an explanation outside it":    {`{"no_change": [], "by_hand": [], "explanation": [` + explained(8, "J3.2 - Use the cache", "changed") + `]}`, "name #8, not an issue of the round"},
+		"an explanation of no change":  {`{"no_change": [4], "by_hand": [], "explanation": [` + explained(4, "J3.2 - Use the cache", "changed") + `]}`, "explain a change for #4, which no_change says needs none"},
+		"an explanation with no today": {`{"no_change": [], "by_hand": [], "explanation": [{"issue": 3, "journey": "J3", "step": "J3.2", "change": "changed", "today": " ", "today_source": "verified", "after": "a", "why": "b"}]}`, "are not valid"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, path := listsRound(t)
@@ -105,7 +180,7 @@ func TestRoundLists(t *testing.T) {
 				t.Errorf("round = %+v, want no lists recorded", r)
 			}
 			// The designer writes them again: they are recorded.
-			write(t, path, `{"no_change": [3, 4], "by_hand": []}`)
+			write(t, path, `{"no_change": [3, 4], "by_hand": [], "explanation": []}`)
 			if res := f.lists(t); res.Outcome.Status != steps.StatusOK || res.Captures["no_change"] != "2" {
 				t.Errorf("round_lists after the designer wrote them again = %+v %v, want ok", res.Outcome, res.Captures)
 			}
@@ -117,7 +192,7 @@ func TestRoundLists(t *testing.T) {
 	for name, file := range map[string]string{"a document changed": "docs/journeys.md", "a new ADR": roundADR} {
 		t.Run(name, func(t *testing.T) {
 			f, path := listsRound(t)
-			write(t, path, `{"no_change": [4], "by_hand": []}`)
+			write(t, path, `{"no_change": [4], "by_hand": [], "explanation": [`+explained(3, "J3.2 - Use the cache", "changed")+`]}`)
 			write(t, filepath.Join(f.worktree, filepath.FromSlash(file)), roundJourneys)
 			if res := f.lists(t); res.Outcome.Status != steps.StatusOK || res.Captures["changed"] != "true" {
 				t.Fatalf("round_lists = %+v %v, want ok, with a file changed", res.Outcome, res.Captures)
@@ -132,6 +207,39 @@ func TestRoundLists(t *testing.T) {
 			}
 		})
 	}
+
+	// #321: a designer that changed a document explains it; lists that don't
+	// go back to it, and its lists written again with the explanation clear it.
+	t.Run("a change with no explanation", func(t *testing.T) {
+		f, path := listsRound(t)
+		write(t, path, `{"no_change": [4], "by_hand": [], "explanation": []}`)
+		write(t, filepath.Join(f.worktree, "docs", "journeys.md"), roundJourneys)
+		res := f.lists(t)
+		if want := "have no explanation, though the round changed docs/journeys.md"; res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, want) {
+			t.Fatalf("round_lists = %+v, want the lists sent back to the designer, saying %q", res.Outcome, want)
+		}
+		write(t, path, `{"no_change": [4], "by_hand": [], "explanation": [`+explained(3, "J3.2 - Use the cache", "changed")+`]}`)
+		if res := f.lists(t); res.Outcome.Status != steps.StatusOK || res.Captures["changed"] != "true" {
+			t.Errorf("round_lists once explained = %+v %v, want ok, with a file changed", res.Outcome, res.Captures)
+		}
+	})
+
+	// A run whose snapshot holds the schema from before the explanation
+	// (#321) wrote lists with none: they are recorded as before, and its gate
+	// shows its documents with no explanation.
+	t.Run("an older run's lists", func(t *testing.T) {
+		f, path := listsRound(t)
+		write(t, filepath.Join(f.dir, stateio.SnapshotDir, "schemas", "round-lists.json"), `{"type": "object", "additionalProperties": false, "required": ["no_change", "by_hand"],
+  "properties": {"no_change": {"type": "array", "items": {"type": "integer"}}, "by_hand": {"type": "array"}}}`)
+		write(t, path, `{"no_change": [4], "by_hand": []}`)
+		write(t, filepath.Join(f.worktree, "docs", "journeys.md"), roundJourneys)
+		if res := f.lists(t); res.Outcome.Status != steps.StatusOK || res.Captures["changed"] != "true" {
+			t.Fatalf("round_lists = %+v %v, want ok, with a file changed", res.Outcome, res.Captures)
+		}
+		if r := f.readRound(t); !r.Listed || len(r.Explanation) != 0 {
+			t.Errorf("round = %+v, want the lists recorded, with no explanation", r)
+		}
+	})
 
 	t.Run("no round", func(t *testing.T) {
 		f := newFixture(t, roundDocs, nil)

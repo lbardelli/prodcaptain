@@ -2,5 +2,6 @@
   "no_change": [3],
   "by_hand": [
     {"issue": 4, "kind": "install", "what": "Install Lima.\nThen start it.", "answer": "done"}
-  ]
+  ],
+  "explanation": []
 }

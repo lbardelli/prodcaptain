@@ -511,7 +511,7 @@ func TestRoundNoChange(t *testing.T) {
 	// pull request, also on a resume.
 	f = newRound(t)
 	f.schemas(t, "round-lists")
-	write(t, filepath.Join(f.worktree, filepath.FromSlash(f.readRound(t).lists())), `{"no_change": [3, 4], "by_hand": []}`)
+	write(t, filepath.Join(f.worktree, filepath.FromSlash(f.readRound(t).lists())), `{"no_change": [3, 4], "by_hand": [], "explanation": []}`)
 	if res := f.lists(t); res.Captures["changed"] != "false" {
 		t.Fatalf("round_lists = %+v %v, want no file changed", res.Outcome, res.Captures)
 	}

@@ -1,0 +1,9 @@
+{
+  "no_change": [],
+  "by_hand": [],
+  "explanation": [
+    {"issue": 4, "journey": "J5 — See and steer runs", "step": "J5.7 — See which runs need the operator", "change": "changed",
+     "today": "Waiting for you lists runs that need the operator to act.", "today_source": "guess",
+     "after": "A completed run with unconfirmed criteria also appears there.", "why": "The operator finds the checks that still need a decision."}
+  ]
+}
