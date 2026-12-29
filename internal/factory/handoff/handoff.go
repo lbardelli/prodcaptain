@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -140,6 +141,13 @@ func Marshal(schemas fs.FS, h Handoff) ([]byte, error) {
 // run folder: never the implementation's handoff.json.
 func RoundRecord(n int) string { return filepath.Join(fmt.Sprintf("remediate-%d", n), File) }
 
+// roundRecord matches RoundRecord's paths.
+var roundRecord = regexp.MustCompile(`^remediate-[1-9][0-9]*/` + regexp.QuoteMeta(File) + `$`)
+
+// IsRoundRecord tells whether record, relative to the run folder, is a fix
+// round's handoff record (RoundRecord).
+func IsRoundRecord(record string) bool { return roundRecord.MatchString(filepath.ToSlash(record)) }
+
 // ReadRound reads fix round n's validated handoff; ok is false when the run
 // recorded none.
 func ReadRound(runDir string, n int) (h Handoff, ok bool, err error) {
@@ -267,7 +275,8 @@ func Content(runDir string) (fs.FS, error) {
 //   - done is ok;
 //   - blocked parks the run as blocked, with the agent's reason: an
 //     out-of-set technology among others, with no gate to pass it. With
-//     rerun "true", a resume runs the agent step, agent, again from the steps
+//     rerun "true", or for a fix round of the review cycle (record a
+//     RoundRecord, #326), a resume runs the agent step, agent, again from the steps
 //     that compose its prompt, so it works again on the project as it is
 //     then, such as a profile whose missing contract roles were mapped
 //     (Rerun, #182); without it, a resume reads the same handoff again;
@@ -301,6 +310,12 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 	rerun := in.With["rerun"]
 	if rerun != "" && (rerun != "true" || agent == "") {
 		return steps.Result{}, fmt.Errorf("with.rerun %q must be true, with with.agent naming the agent step that runs again", rerun)
+	}
+	// A fix round of the review cycle runs its agent step again too (#326):
+	// its pull request is open, and abandon and re-run would repeat the whole
+	// delivery (J3.8).
+	if agent != "" && IsRoundRecord(record) {
+		rerun = "true"
 	}
 	path := filepath.Join(in.ProjectRoot, rel)
 	again := in.AbandonThenRerun()

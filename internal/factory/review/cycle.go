@@ -1190,10 +1190,17 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 		next = "read each failed check's output in the run folder's " + checks.CertDir + "/" + tree + "/ and fix its cause, then run it again with `prodcaptain rerun " + r.in.RunID() + "`"
 	}
 	if len(pendingIDs) > 0 && len(failed) == 0 {
-		// No review follows a remediation in this run: the re-run's review
-		// receives each problem this run left with no outcome (#289), and
-		// checks the PR's head again, as for a failed check.
+		// No review follows a remediation in this run. The next run on the
+		// pull request reviews it and receives each problem this run left with
+		// no outcome (#289, gatherReported). With its checks passed, that is
+		// review-pr, which runs only the checks and the review again, never the
+		// whole delivery (J3.8, #326); with no pull request, the re-run.
 		next = "the problems are in " + ReportedFile + " in the run folder; `prodcaptain rerun " + r.in.RunID() + "` starts a run whose review gives each one its outcome"
+		if ledger.PR != nil && ledger.PR.Number > 0 {
+			n := strconv.Itoa(ledger.PR.Number)
+			next = "the problems are in " + ReportedFile + " in the run folder; end this run with `prodcaptain abandon " + r.in.RunID() +
+				"`, then `prodcaptain run review-pr pr=" + n + "`: its review gives each one its outcome, and it runs only the checks and the review of pull request #" + n + " again"
+		}
 	}
 	if len(problems) > 0 {
 		return steps.Result{}, r.refuse(next, "not ready: %s", strings.Join(problems, "; "))

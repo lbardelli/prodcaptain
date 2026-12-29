@@ -53,11 +53,38 @@ func TestReportedProblemsGoToTheReviewAndReadinessWaits(t *testing.T) {
 	r.delivered(t, home)
 	writeFile(t, filepath.Join(r.in.RunDir, RemediationHandoffFile(1)), reportingHandoff(`["the log keeps the token"]`, `[]`))
 
-	// Readiness waits for an outcome of each, and its next action is the
-	// re-run, whose review is the next one.
+	// Readiness waits for an outcome of each. The pull request is open and
+	// its checks passed, so its next action keeps the delivery (#326, J3.8):
+	// a review of the pull request, whose review is the next one, never
+	// abandon and re-run.
 	refused := r.failed(t, ReadinessName, nil, "reported problems with no outcome from a review: P-1 (implementation), P-2 (remediation cycle 1)")
-	if want := "`prodcaptain rerun run-1` starts a run whose review gives each one its outcome"; !strings.Contains(refused.Outcome.Next, want) {
-		t.Errorf("next = %q, want it to say %q", refused.Outcome.Next, want)
+	if next, want := refused.Outcome.Next, "end this run with `prodcaptain abandon run-1`, then `prodcaptain run review-pr pr=12`: its review gives each one its outcome"; !strings.Contains(next, want) || strings.Contains(next, "rerun") {
+		t.Errorf("next = %q, want it to say %q and no re-run", next, want)
+	}
+	// That review of the pull request, which is no re-run, receives each
+	// problem the run left with no outcome: the run is the latest earlier one
+	// on pull request #12. A run on another pull request receives none.
+	for _, tc := range []struct {
+		id     string
+		pr     int
+		wanted bool
+	}{{"run-5", 12, true}, {"run-6", 13, false}} {
+		dir := filepath.Join(filepath.Dir(r.in.RunDir), tc.id)
+		writeFile(t, filepath.Join(dir, "run.json"), `{"id": "`+tc.id+`"}`)
+		data, _ := json.Marshal(deliver.Ledger{Commits: []deliver.Commit{}, Comments: []deliver.Comment{}, PR: &deliver.PR{Number: tc.pr, URL: "u"}})
+		writeFile(t, filepath.Join(dir, deliver.LedgerFile), string(data))
+		s, err := gatherReported(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, _, err := pendingInput(s)
+		if got := err == nil && file != nil && strings.Contains(string(file.data), `"from": "run run-1, remediation cycle 1"`) &&
+			strings.Contains(string(file.data), "the log keeps the token"); got != tc.wanted {
+			t.Errorf("%s on PR #%d: the reviewer's %s holds run-1's problems: %v; want %v (%v)", tc.id, tc.pr, ReportedFile, got, tc.wanted, err)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// The re-run's review receives each problem the run left with no outcome.
 	rerun := filepath.Join(filepath.Dir(r.in.RunDir), "run-2")

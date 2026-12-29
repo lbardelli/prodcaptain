@@ -232,3 +232,30 @@ func TestCommitOfARoundWithNoChange(t *testing.T) {
 
 	f.refused(t, CommitName, f.input("commit-again", "issue", "7", "title", "Add a thing!"), "nothing to commit")
 }
+
+// A fix round whose handoff gives nothing for the block still records the
+// description as GitHub has it then, so a correction the operator made there
+// reaches the verifier; ProdCaptain writes nothing.
+func TestRoundRecordsADescriptionEditedOnGitHub(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.changed(t)
+	f.ok(t, CommitName, f.commitInput(), "committed")
+	f.ok(t, PushName, f.input("push"), "pushed")
+
+	h := handoff.Handoff{Status: "done", Summary: "the operator removed the keyword", GuideDisposition: &handoff.GuideDisposition{Status: handoff.GuideNotNeeded, Detail: "none"}}
+	data, _ := json.Marshal(h)
+	writeFile(t, filepath.Join(f.runDir, handoff.RoundRecord(1)), string(data))
+	writeFile(t, filepath.Join(f.runDir, fetch.PRBodyFile), "Closes #7\n\nThe description as the PR opened.\n")
+	edited := "The description as the operator corrected it on GitHub.\n"
+	out, _ := json.Marshal(map[string]string{"body": edited, "state": "OPEN"})
+	f.gh.Once(t, "pr view 3 --repo o/r --json body,state", ghtest.Reply{Stdout: string(out)})
+
+	f.ok(t, CommitName, f.input("remediation-commit", "pr", "3", "subject", "fix: address accepted review feedback", "attempt", "1"), Unchanged)
+	if got, _ := os.ReadFile(filepath.Join(f.runDir, fetch.PRBodyFile)); string(got) != edited {
+		t.Errorf("pr-body.md = %q; want %q, the description as GitHub has it", got, edited)
+	}
+	if n := f.count(t, "pr edit"); n != 0 {
+		t.Errorf("gh pr edit ran %d times; want none, as the round gives nothing for the block", n)
+	}
+}

@@ -80,7 +80,8 @@ func ReadUnconfirmed(runDir string) ([]Unconfirmed, error) {
 // written, so a resumed step never writes twice.
 //
 // The description as GitHub then has it is recorded in the run folder
-// (fetch.PRBodyFile), where the verifier reads it. A closing keyword for the
+// (fetch.PRBodyFile), where the verifier reads it: after a fix round, whether
+// or not anything was written, so a correction made on GitHub reaches it too. A closing keyword for the
 // issue outside the block, which ProdCaptain never edits, is refused with
 // what the operator has to do; a resume checks it again. Captures: result
 // (written or unchanged).
@@ -119,7 +120,11 @@ func (d *delivery) syncDescription(ctx context.Context, number, issue, round int
 		}
 	}
 	e, err := d.edits(round, issue)
-	if err != nil || e.empty() {
+	// After a fix round, the description is read, and recorded below, even
+	// when the rounds give nothing for the block: a correction made on GitHub
+	// since, such as one an operator_needed action asked for, reaches the
+	// verifier (#326). At the cycle's end, no verifier follows.
+	if err != nil || (round == 0 && e.empty()) {
 		return "unchanged", err
 	}
 	current, err := d.prBody(ctx, number)
@@ -127,7 +132,7 @@ func (d *delivery) syncDescription(ctx context.Context, number, issue, round int
 		return "", err
 	}
 	result := "unchanged"
-	if next, changed := described(current, e); changed {
+	if next, changed := described(current, e); !e.empty() && changed {
 		if _, err := d.gh.Do(ctx, ghx.Request{
 			Args:  []string{"pr", "edit", strconv.Itoa(number), "--repo", d.repo, "--body-file", "-"},
 			Stdin: []byte(next), Write: true,

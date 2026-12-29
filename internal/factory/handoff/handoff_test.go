@@ -310,6 +310,44 @@ func TestHandoffValidateRerunsFromThePrompt(t *testing.T) {
 	}
 }
 
+// #326, J3.8: a fix round of the review cycle, recorded under remediate-<n>/,
+// runs its agent step again on resume without with.rerun: its pull request is
+// open, so its next action is never abandon and re-run. Another record keeps
+// the abandon and re-run it had.
+func TestHandoffValidateRerunsAFixRound(t *testing.T) {
+	t.Parallel()
+	in := setup(t, blocked)
+	in.Path = "review/remediation/handoff"
+	in.With = map[string]string{"agent": "remediate", "record": RoundRecord(2)}
+	res, err := validate(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := res.Outcome.Next; res.Outcome.Status != steps.StatusBlocked || !strings.Contains(next, "`prodcaptain resume run-1`: step review/remediation/remediate runs again") ||
+		strings.Contains(next, "abandon") || strings.Contains(next, "rerun") {
+		t.Fatalf("outcome = %+v; want blocked, resumed by running the fix step again", res.Outcome)
+	}
+	data, _ := json.Marshal(res.Output)
+	var park map[string]any
+	if err := json.Unmarshal(data, &park); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := RerunOf(&model.Park{Kind: model.ParkBlocked, Data: park}); !ok || r.Agent != "review/remediation/remediate" {
+		t.Fatalf("RerunOf = %+v, %v; want the fix step", r, ok)
+	}
+
+	for _, record := range []string{File, "remediation-2.json", "remediate-x/handoff.json"} {
+		other := setupWith(t, blocked, map[string]string{"agent": "implement", "record": record})
+		res, err := validate(context.Background(), other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Outcome.Next, "prodcaptain abandon run-1") {
+			t.Errorf("record %s: next = %q; want abandon and re-run, as before", record, res.Outcome.Next)
+		}
+	}
+}
+
 // setupWith is setup, with the step's with.
 func setupWith(t *testing.T, doc string, with map[string]string) steps.Input {
 	t.Helper()

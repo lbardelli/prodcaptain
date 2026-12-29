@@ -322,6 +322,20 @@ func TestCheckRepairExhausted(t *testing.T) {
 			t.Errorf("attempt %s with a blocked handoff = %+v, captures %v; want blocked with the agent's reason, and no repair", attempt, res.Outcome, res.Captures)
 		}
 	}
+	// #326: in a fix round of the review cycle, the loop ends with no repair,
+	// so handoff.validate parks the run with a resume of the fix step, never
+	// abandon and re-run.
+	cycleFile := filepath.Join(r.in.RunDir, CycleFile)
+	writeFile(t, cycleFile, `{}`)
+	for _, attempt := range []string{"0", "2"} {
+		res := r.run(t, RepairName, map[string]string{"attempt": attempt, "tree": tree})
+		if res.Outcome.Status != steps.StatusOK || res.Captures["done"] != "true" || res.Captures["prompt"] != "" {
+			t.Errorf("attempt %s with a blocked fix round = %+v, captures %v; want the loop done, and no repair", attempt, res.Outcome, res.Captures)
+		}
+	}
+	if err := os.Remove(cycleFile); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(blocked); err != nil {
 		t.Fatal(err)
 	}
