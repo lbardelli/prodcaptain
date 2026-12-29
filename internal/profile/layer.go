@@ -58,7 +58,38 @@ type Layer struct {
 	Roles   map[string]Role    `json:"roles,omitempty"`
 	Budgets map[string]int     `json:"budgets,omitempty"`
 	Models  map[string][]Model `json:"models,omitempty"`
+	CI      CI                 `json:"ci,omitzero"`
 }
+
+// CI is where a project's CI runs (J1.6, ADR-029): its mode, CIHosted or
+// CILocal, "" when the layer doesn't set it.
+type CI struct {
+	Mode string `json:"mode,omitempty"`
+}
+
+// The CI modes (ADR-029). CIHosted, the default, keeps the repository's
+// hosted workflow for every pull request. CILocal has a pull request from one
+// of the repository's own branches count the checks a run certified on the
+// operator's Mac, posted on its head as a commit status, in place of the
+// hosted jobs that would run them again.
+const (
+	CIHosted = "hosted"
+	CILocal  = "local"
+
+	// CIModeKey is the CI mode's key, as config set and profile set take it.
+	CIModeKey = "ci.mode"
+
+	// LocalCIContext is the commit status a run in Local CI posts on the
+	// head it certified, which the repository's workflow reads.
+	LocalCIContext = "prodcaptain/local-ci"
+	// LocalCIVariable is the repository's Actions variable that, set to
+	// CILocal by the operator, has its workflow leave the checks a run
+	// certifies to the operator's Mac, for its own pull requests.
+	LocalCIVariable = "PRODCAPTAIN_CI"
+)
+
+// CIModes are the CI modes, in the order people choose from them.
+var CIModes = schema.CIModes
 
 // Listed is the model with the given ID in provider's list.
 func Listed(models map[string][]Model, provider, id string) (Model, bool) {
@@ -101,7 +132,7 @@ func Defaults() Layer {
 		"challenger":  {CLI: "claude"},
 		"verifier":    {CLI: "claude"},
 		"drafter":     {CLI: "claude"},
-	}, Budgets: map[string]int{}}
+	}, Budgets: map[string]int{}, CI: CI{Mode: CIHosted}}
 	for name, b := range schema.Budgets {
 		l.Budgets[name] = b.Default
 	}
@@ -172,6 +203,9 @@ func merge(override, profile, settings Layer) Layer {
 			merged.Roles[name] = role
 		}
 		maps.Copy(merged.Budgets, layer.Budgets)
+		if layer.CI.Mode != "" {
+			merged.CI.Mode = layer.CI.Mode
+		}
 		if len(layer.Models) > 0 && merged.Models == nil {
 			merged.Models = map[string][]Model{}
 		}
@@ -191,8 +225,8 @@ func checkRoles(merged Layer) error {
 	return nil
 }
 
-// Keys are the fixed names Get and set take: roles.<role>.<field> and
-// budgets.<name>. They also take models.<provider>, for a provider's list,
+// Keys are the fixed names Get and set take: roles.<role>.<field>,
+// budgets.<name> and ci.mode. They also take models.<provider>, for a provider's list,
 // and models.<provider>.<id>[.<label|efforts|family>], for one model.
 func Keys() []string {
 	var keys []string
@@ -205,7 +239,7 @@ func Keys() []string {
 	for _, name := range slices.Sorted(maps.Keys(d.Budgets)) {
 		keys = append(keys, "budgets."+name)
 	}
-	return keys
+	return append(keys, CIModeKey)
 }
 
 // modelKey splits models.<provider>[.<id>[.<field>]]. A model ID may hold
@@ -256,6 +290,12 @@ func (l Layer) Get(key string) (any, error) {
 	}
 	if !slices.Contains(Keys(), key) {
 		return nil, unknownKey(key)
+	}
+	if key == CIModeKey {
+		if l.CI.Mode != "" {
+			return l.CI.Mode, nil
+		}
+		return nil, nil
 	}
 	parts := strings.Split(key, ".")
 	if parts[0] == "budgets" {
@@ -331,6 +371,13 @@ func (l *Layer) set(key, value string) error {
 	if !slices.Contains(Keys(), key) {
 		return unknownKey(key)
 	}
+	if key == CIModeKey {
+		if value != "" && !slices.Contains(CIModes, value) {
+			return fmt.Errorf("%s: %q is not a CI mode: use %s, for GitHub-hosted CI, or %s, for Local CI", key, value, CIHosted, CILocal)
+		}
+		l.CI.Mode = value
+		return nil
+	}
 	parts := strings.Split(key, ".")
 	name := parts[1]
 	if parts[0] == "budgets" {
@@ -368,10 +415,11 @@ func (l *Layer) set(key, value string) error {
 
 func unknownKey(key string) error {
 	d := Defaults()
-	return fmt.Errorf("unknown setting %q: use roles.<role>.<%s>, where the role is %s; budgets.<name>, where the name is %s; or models.<provider>.<id>.<%s>, where the provider is %s", key,
+	return fmt.Errorf("unknown setting %q: use roles.<role>.<%s>, where the role is %s; budgets.<name>, where the name is %s; %s, which is %s; or models.<provider>.<id>.<%s>, where the provider is %s", key,
 		strings.Join(roleFields, "|"),
 		strings.Join(slices.Sorted(maps.Keys(d.Roles)), ", "),
 		strings.Join(slices.Sorted(maps.Keys(d.Budgets)), ", "),
+		CIModeKey, strings.Join(CIModes, " or "),
 		strings.Join(schema.ModelFields, "|"),
 		strings.Join(schema.Providers, ", "))
 }

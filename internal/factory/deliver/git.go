@@ -1550,6 +1550,14 @@ func (d *delivery) push(ctx context.Context) (steps.Result, error) {
 		result = "pushed"
 	}
 	d.ledger.Pushed = head
+	if err := d.record(); err != nil {
+		return steps.Result{}, err
+	}
+	// In Local CI, the result goes on the head as soon as it is there, before
+	// the pull request's workflow reaches its gate (ADR-029).
+	if _, err := d.postLocal(ctx, head, d.ledger.Commits[len(d.ledger.Commits)-1].Tree); err != nil {
+		return steps.Result{}, err
+	}
 	return d.done(map[string]string{"head": head, "result": result})
 }
 

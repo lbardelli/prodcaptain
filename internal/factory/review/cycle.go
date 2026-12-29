@@ -1013,6 +1013,16 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 	if len(problems) > 0 {
 		return steps.Result{}, r.refuse(next, "not ready: %s", strings.Join(problems, "; "))
 	}
+	// In Local CI, the head is ready only with its passing local result on
+	// GitHub, which the base branch's required check reads (ADR-029). A head
+	// whose checks didn't all pass never gets there.
+	local, err := (deliver.Deliverer{}).LocalResult(r.ctx, r.in, head, tree)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if local.Status != steps.StatusOK {
+		return steps.Result{}, r.refuse(local.Next, "not ready: the local result is not on %s: %s", head, local.Reason)
+	}
 	s, err := writeSummary(r.ctx, r.in, summaryOptions{outcome: "ready", unresolved: []string{}, file: ReadinessFile})
 	if err != nil {
 		return steps.Result{}, err

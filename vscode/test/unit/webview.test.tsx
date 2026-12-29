@@ -987,6 +987,9 @@ describe('webview', function () {
           const v = project.values[key];
           const form = scoped(m, key);
           assert.equal(form !== null, true, `an editor for ${key}`);
+          if (key === 'ci.mode') {
+            continue; // a choice of modes, which its own test reads
+          }
           const own = (form!.querySelector('input') as HTMLInputElement).value;
           assert.equal(own, v.source === 'project' ? String(v.value) : '', `${key}: the project's own value`);
           const note = form!.querySelector('.setting-note')!;
@@ -1018,6 +1021,46 @@ describe('webview', function () {
           ['profile', 'set', 'roles.reviewer.cli', '--profile=sample', '--json', '--', 'claude'],
           ['profile', 'set', 'budgets.remediation', '--profile=sample', '--json', '--', ''],
           ['profile', 'set', 'roles.implementer.label', '--profile=sample', '--json', '--', '--json'],
+        ]);
+      });
+
+      // Issue 325: where CI runs, for all projects and for this one, which inherits it or chooses either mode.
+      it('chooses where CI runs for all projects and for this project, and shows the mode the next run uses and its source', () => {
+        const config = fixture('config');
+        const m = show('settings', 'config');
+        const select = (scope: string) => m.container.querySelector(`[data-scope="${scope}"] [data-key="ci.mode"] select`) as HTMLSelectElement;
+        const options = (s: HTMLSelectElement) => Array.from(s.options).map((o) => [o.value, o.textContent]);
+        assert.deepEqual(options(select('project')), [
+          ['', 'Same as all projects'],
+          ['hosted', 'GitHub-hosted CI'],
+          ['local', 'Local CI'],
+        ]);
+        assert.equal(select('project').value, '', 'the project inherits the mode');
+        assert.equal(scoped(m, 'ci.mode')!.querySelector('.setting-note')!.textContent, 'Next run: GitHub-hosted CI, from the default.');
+        assert.equal(select('project').getAttribute('aria-label'), 'Where CI runs, this project');
+        choose(select('project'), 'local');
+        choose(select('project'), 'hosted');
+        choose(select('project'), '');
+
+        // The project overrides the settings' mode: its own value shows, and All projects says so.
+        const local = structuredClone(config);
+        (local.result as ConfigView).project!.values['ci.mode'] = { value: 'local', source: 'project' };
+        deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: local });
+        assert.equal(select('project').value, 'local');
+        assert.equal(scoped(m, 'ci.mode')!.querySelector('.setting-note')!.textContent, 'Next run: Local CI, from this project.');
+        allProjects(m);
+        assert.deepEqual(options(select('all')), [
+          ['hosted', 'GitHub-hosted CI'],
+          ['local', 'Local CI'],
+        ]);
+        assert.equal(select('all').value, 'hosted', "the settings' mode");
+        assert.equal(m.container.querySelector('[data-scope="all"] [data-key="ci.mode"] .overridden')?.textContent, 'This project, sample, overrides it: its runs use local. Go to it');
+        choose(select('all'), 'local');
+        assert.deepEqual(actions(m).map(spawned), [
+          ['profile', 'set', 'ci.mode', '--profile=sample', '--json', '--', 'local'],
+          ['profile', 'set', 'ci.mode', '--profile=sample', '--json', '--', 'hosted'],
+          ['profile', 'set', 'ci.mode', '--profile=sample', '--json', '--', ''],
+          ['config', 'set', 'ci.mode', '--json', '--', 'local'],
         ]);
       });
 

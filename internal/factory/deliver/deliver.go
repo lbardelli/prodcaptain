@@ -104,6 +104,9 @@ type Ledger struct {
 	Pushed   string    `json:"pushed,omitempty"` // the last commit known to be on origin
 	PR       *PR       `json:"pr,omitempty"`
 	Comments []Comment `json:"comments"`
+	// LocalCI is the last head the run posted its passing local result on,
+	// in Local CI (ADR-029).
+	LocalCI string `json:"local_ci,omitempty"`
 }
 
 // Commit is one commit, by the Factory-Step trailer it carries.

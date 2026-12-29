@@ -1,6 +1,15 @@
 # The checks of every pull request, and of main once the repository is public
 # (ADR-026). No job has a secret or a write token: a pull request from a fork
 # runs the same jobs, with code nobody has reviewed.
+#
+# Local CI (ADR-029): with the repository variable PRODCAPTAIN_CI set to
+# local, a pull request from one of this repository's own branches, which
+# only people with write access can push, runs neither macOS job: ProdCaptain
+# ran their checks on the operator's Mac and posted the result on the head as
+# the commit status prodcaptain/local-ci. CI result then passes only on that
+# status, passing, for the exact head. A pull request from a fork, or from
+# any other repository, runs every job whatever the variable, its branch
+# name, labels or text say.
 name: CI
 
 on:
@@ -21,7 +30,10 @@ jobs:
   # in a private repository, so a push to main runs these jobs only in a public one.
   go:
     name: Go tests and secret scan
-    if: github.event_name != 'push' || !github.event.repository.private
+    if: >-
+      (github.event_name != 'push' || !github.event.repository.private) &&
+      !(vars.PRODCAPTAIN_CI == 'local' && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -40,7 +52,10 @@ jobs:
 
   extension:
     name: VS Code extension
-    if: github.event_name != 'push' || !github.event.repository.private
+    if: >-
+      (github.event_name != 'push' || !github.event.repository.private) &&
+      !(vars.PRODCAPTAIN_CI == 'local' && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -78,16 +93,35 @@ jobs:
       - run: pipx run zizmor==1.33.1 --offline .github
 
   # The one check the ruleset for main requires, so jobs can change without
-  # changing it. A job that failed, was cancelled or was skipped fails it.
+  # changing it. A job that failed, was cancelled or was skipped fails it,
+  # except, in Local CI, the two macOS jobs, whose place the local result
+  # takes: missing, failed or on another commit, it fails CI result too.
   result:
     name: CI result
     if: always() && (github.event_name != 'push' || !github.event.repository.private)
     needs: [go, extension, supply-chain]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: read
     steps:
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          LOCAL: ${{ vars.PRODCAPTAIN_CI == 'local' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           echo "$RESULTS"
-          test "$RESULTS" = "success success success"
+          if [ "$LOCAL" != true ]; then
+            test "$RESULTS" = "success success success"
+            exit
+          fi
+          test "$RESULTS" = "skipped skipped success"
+          state=$(gh api "repos/$REPO/commits/$HEAD/status" --jq '.statuses[] | select(.context == "prodcaptain/local-ci") | .state')
+          echo "prodcaptain/local-ci on $HEAD: ${state:-missing}"
+          if [ "$state" != success ]; then
+            echo "::error::No passing local result for $HEAD. Run ProdCaptain on this pull request (Review a PR): it certifies this head on the Mac, posts the result and runs this job again."
+            exit 1
+          fi
