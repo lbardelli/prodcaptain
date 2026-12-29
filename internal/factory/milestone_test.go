@@ -470,14 +470,30 @@ echo delivered >> delivered.txt
 // is merged on the round's approval, with no gate of its own; the filled-in
 // ADR is then approved at its new revision. #9, which #7 blocked, becomes
 // eligible once #7 is closed, and is delivered and merged in the same run.
+//
+// #290: an earlier run set #7 aside before its first commit, which left its
+// branch at main as it was then; the round's merge moves main on. #7's child
+// moves that empty branch to main's new head, and its run's events say so,
+// instead of refusing it and leaving #9 waiting.
 func TestDeliverMilestoneFillsRound(t *testing.T) {
 	t.Parallel()
 	d := newRoundDelivery(t)
+	b7 := deliver.IssueBranch(7, "Add a thing")
+	d.git(t, "branch", "--no-track", b7, "main")
+	left := strings.TrimSpace(d.git(t, "rev-parse", b7))
 	d.phase(t, "implement", fillsTheADR+handoffDone("Made a.txt say it.", "[]"))
 	r, park := d.toGate(t, "auto_merge=true")
 	d.result(t, "approve", r.ID, "--sha256", park.ManifestSHA256, "--wait")
 	r = d.result(t, "status", r.ID)
 	d.filledAndDelivered(t, r)
+	led, err := milestone.ReadLedger(r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := os.ReadFile(filepath.Join(d.result(t, "status", led.Items[0].Child).Dir, audit.EventsFile))
+	if err != nil || !strings.Contains(string(events), "moved the branch "+b7+" from "+left+" to origin/main's head ") {
+		t.Errorf("#7's events (%v) don't say its branch was moved from %s:\n%s", err, left, events)
+	}
 
 	// #7's pull request was merged before #9's child opened its own.
 	writes, _ := d.writes(t, r)

@@ -139,12 +139,17 @@ func IssueBranch(issue int, title string) string {
 // branch is deliver.branch: the worktree goes on the delivery branch, which is
 // with.branch, or the one IssueBranch names for with.issue and with.title. An
 // existing one, here or on origin, is reused when it descends from
-// origin/<base>; otherwise it is created from there. The base is fetched
+// origin/<base>, moved to origin/<base>'s head when it holds no commit that
+// origin/<base> lacks, here or on origin (empty), and refused otherwise, as
+// it is when another checkout is on it; a new one is created from
+// origin/<base>. The base is fetched
 // first, and never checked out. The worktree must be clean, but for the files
 // with.carry names (see clean), and an existing branch must then take them
 // (carryBlock) and, for deliver.branch@2, differ from origin/<base> only in
 // the files with.only gives, each at its version there, when it is given.
-// Captures: branch, head, and result (created, reused or current).
+// Captures: branch, head, result (created, reused, current or moved), and
+// moved_from, the commit a moved branch was at; the ok outcome of a move
+// says so in its reason.
 //
 // With with.pr, the branch is that pull request's head branch, as fetch.pr
 // recorded it, on the pull request's base: HEAD must then be the head
@@ -245,8 +250,18 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 		}
 	}
 
+	// A branch a run left before its first commit holds nothing to lose: it is
+	// moved to origin/<base>'s head, never refused as off the base (#290).
+	from := ""
+	if fetched == nil {
+		if from, err = d.empty(ctx, branch, hasLocal, origin.head != ""); err != nil {
+			return steps.Result{}, err
+		}
+	}
 	result, switchTo := "reused", []string{"switch", "--quiet", branch}
 	switch {
+	case from != "":
+		result, switchTo = "moved", []string{"switch", "--quiet", "--no-track", "-C", branch, base}
 	case hasLocal:
 		// Found now, not when the push of the finished work is refused.
 		if r, err := d.behindOrigin(ctx, branch, origin.head != ""); err != nil {
@@ -276,7 +291,15 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	if current {
+	// Git neither switches to, nor moves, a branch another checkout is on.
+	if hasLocal && !current {
+		if other, err := d.checkout(ctx, branch); err != nil {
+			return steps.Result{}, err
+		} else if other != "" {
+			return steps.Result{}, d.refuse(freeStep(branch, other), "another checkout, %s, is on the branch %s", other, branch)
+		}
+	}
+	if current && result != "moved" {
 		result = "current"
 	} else if err := d.write(ctx, switchTo...); err != nil {
 		return steps.Result{}, err
@@ -293,7 +316,57 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 		d.ledger.PR, d.ledger.Pushed = &PR{Number: fetched.Number, URL: fetched.URL}, head
 	}
 	d.ledger.Branch, d.ledger.Base = branch, d.base
-	return d.done(map[string]string{"branch": branch, "head": head, "result": result})
+	captures := map[string]string{"branch": branch, "head": head, "result": result}
+	if from == "" {
+		return d.done(captures)
+	}
+	captures["moved_from"] = from
+	res, err := d.done(captures)
+	// The run's events and driver log say so.
+	res.Outcome.Reason = fmt.Sprintf("moved the branch %s from %s to origin/%s's head %s: it held no commit of its own, here or on origin", branch, from, d.base, head)
+	return res, err
+}
+
+// empty is the commit the branch is at, here or else on origin, when neither
+// holds a commit origin/<base> lacks and it is not at origin/<base>'s head:
+// a run that stopped before its first commit leaves such a branch, and moving
+// it there loses nothing. It is "" for any other branch, which is reused or
+// refused as it is.
+func (d *delivery) empty(ctx context.Context, branch string, hasLocal, onOrigin bool) (string, error) {
+	base := "refs/remotes/origin/" + d.base
+	var refs []string
+	if hasLocal {
+		refs = append(refs, "refs/heads/"+branch)
+	}
+	if onOrigin {
+		refs = append(refs, "refs/remotes/origin/"+branch)
+	}
+	if len(refs) == 0 {
+		return "", nil
+	}
+	for _, ref := range refs {
+		if ok, err := d.holds(ctx, "merge-base", "--is-ancestor", ref, base); err != nil || !ok {
+			return "", err
+		}
+	}
+	at, err := d.run(ctx, "rev-parse", "--verify", "--quiet", refs[0]+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	head, err := d.run(ctx, "rev-parse", "--verify", "--quiet", base+"^{commit}")
+	if err != nil || at == head {
+		return "", err
+	}
+	return at, nil
+}
+
+// freeStep is the step that frees the branch from the checkout other, which
+// is on it, or was before it was removed.
+func freeStep(branch, other string) string {
+	if _, err := os.Stat(other); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Sprintf("free the branch %s, which the checkout %s was on before it was removed, with `git worktree prune`", branch, other)
+	}
+	return fmt.Sprintf("free the branch %s, which the checkout %s is on, with `git -C %s switch --detach`", branch, other, shellQuote(other))
 }
 
 // behindOrigin is the refusal of the local branch when origin's, which onOrigin
@@ -386,11 +459,7 @@ func (d *delivery) carryBlock(ctx context.Context, branch string, hasLocal, onOr
 				return nil, err
 			}
 			if other != "" {
-				step := fmt.Sprintf("free the branch %s, which the checkout %s is on, with `git -C %s switch --detach`", branch, other, shellQuote(other))
-				if _, err := os.Stat(other); errors.Is(err, fs.ErrNotExist) {
-					step = fmt.Sprintf("free the branch %s, which the checkout %s was on before it was removed, with `git worktree prune`", branch, other)
-				}
-				steps = append(steps, step)
+				steps = append(steps, freeStep(branch, other))
 				reason = fmt.Sprintf("another checkout, %s, is on the branch %s", other, branch)
 			}
 		}

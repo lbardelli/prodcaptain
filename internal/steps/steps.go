@@ -35,7 +35,9 @@ const (
 )
 
 // Outcome is what a built-in decided. Failed and blocked outcomes carry a
-// reason and the next action a person should take.
+// reason and the next action a person should take. An ok outcome may carry a
+// reason too, a note of something the built-in did that the run's events and
+// driver log should show, such as a branch it moved.
 type Outcome struct {
 	Status Status `json:"status"`
 	Reason string `json:"reason,omitempty"`
