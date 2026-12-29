@@ -1,0 +1,177 @@
+name: journey-builder
+description: >-
+  Write the project's user journeys through guided questions (J9). Go sets
+  the order: personas first, then each persona's goals, then a journey for
+  each goal (what starts it, the steps, the decisions, what can go wrong,
+  what success looks like). Each turn, a fresh read-only designer phrases the
+  next question and suggests answers, ProdCaptain renders the journey graph, and
+  the run asks the operator. A suggestion enters the document only when
+  picked, and "Don't know", or a slot still empty at Done, becomes an open
+  question. Done first asks a review of each persona's journeys and of what
+  no journey covers; Done there finishes. ProdCaptain writes the journeys
+  document and journeys.json beside it; then the contracts gate opens, and
+  its approval opens a docs pull request. With setup=true, from project inception or onboarding, Done
+  only writes the document, and the setup's own gate approves it.
+# Checked by run start from doctor's registry, before the run has a folder.
+prerequisites: [platform, tool.git, profiles]
+params:
+  # true when a setup workflow runs the journey builder: Done then only
+  # writes the document.
+  - name: setup
+    required: false
+    default: "false"
+  # The research documents a setup run wrote outside the contract
+  # documents, comma-separated worktree paths, which the designer reads at
+  # the review for what no journey covers.
+  - name: research
+    required: false
+    default: ""
+
+# Only built-ins write to git and GitHub: the docs pull request's deliver.*.
+# The designer only reads, and answers with one JSON document.
+steps:
+  # The run writes the document: one run that edits the worktree at a time.
+  # In setup mode the setup run holds the claim, and releases it.
+  - id: claim
+    skip_if: "{{setup}} == true"
+    builtin: claim.take
+
+  - id: preflight
+    skip_if: "{{setup}} == true"
+    builtin: preflight.run
+    with:
+      class: edit
+      roles: designer
+      checks: gh.auth
+
+  - id: pins
+    builtin: pin.verify
+
+  # At most budgets.journey_turns turns (default and ceiling 200), which
+  # journeys.turn_input holds: max is one more, for the turn that finds the
+  # budget spent and fails the run with the slots still empty.
+  - id: turns
+    loop:
+      max: 201
+      as_index: turn
+    steps:
+      # The answer to the last question goes into the draft, and Go picks
+      # the next slot. Done ends the loop.
+      - id: input
+        builtin: journeys.turn_input
+        with:
+          turn: "{{turn}}"
+          research: "{{research}}"
+        capture: turnin
+        break_if: "{{turnin.done}} == true"
+
+      - id: prompt
+        builtin: prompt.compose
+        with:
+          skill: user-journeys
+          role: designer
+          class: read-only
+          schema: journeys
+          answer: "journeys-{{turn}}.json"
+          inputs: "{{turnin.input}}"
+        capture: designp
+
+      # A designer turn whose answer is missing or invalid is tried once
+      # more, in a new session; journeys.render fails the run after the
+      # second. It also fails a turn that moved HEAD or git status.
+      - id: attempts
+        loop:
+          max: 2
+          as_index: attempt
+        steps:
+          - id: designer
+            agent: designer
+            mode: autonomous
+            autonomous_backend: headless
+            session: new
+            continue_on_failure: true
+            prompt: "{{designp.prompt}}"
+            read_only:
+              schema: "{{designp.schema}}"
+              answer: "{{designp.answer}}"
+
+          - id: render
+            builtin: journeys.render
+            with:
+              turn: "{{turn}}"
+              attempt: "{{attempt}}"
+              answer: "journeys-{{turn}}.json"
+            capture: rendered
+            break_if: "{{rendered.ok}} == true"
+
+      - id: ask
+        builtin: form.ask
+        with:
+          n: "{{rendered.n}}"
+          question: "{{rendered.question}}"
+          options: "{{rendered.options}}"
+          open_questions: "{{rendered.open_questions}}"
+          multiple: "{{rendered.multiple}}"
+          single: "{{rendered.single}}"
+          removable: "{{rendered.removable}}"
+
+  # Done: the document and journeys.json, each empty slot an open question.
+  - id: write
+    builtin: journeys.write
+    with:
+      setup: "{{setup}}"
+    capture: written
+
+  # On demand, the contracts gate, then the docs pull request. In setup mode
+  # the setup's own gate approves the document with the other contracts.
+  - id: docs
+    skip_if: "{{setup}} == true"
+    steps:
+      - id: manifest
+        builtin: contract.manifest
+        with:
+          base_git_sha: "{{written.base_git_sha}}"
+          brief: "{{written.json}}"
+          slug: journeys
+          prior_outputs: "{{written.json}}"
+        capture: manifest
+
+      - id: gate
+        builtin: gate.contracts
+        with:
+          manifest: "{{manifest.manifest}}"
+
+      # The documents written before the branch go onto it.
+      - id: branch
+        builtin: deliver.branch
+        with:
+          branch: "{{written.branch}}"
+          carry: "{{written.carry}}"
+
+      # The secret scan always runs first, and deliver.commit requires it
+      # and every required check to have passed on the tree it commits (D13).
+      - id: checks
+        builtin: checks.run
+
+      - id: commit
+        builtin: deliver.commit
+        with:
+          subject: "docs: write the user journeys"
+
+      - id: push
+        builtin: deliver.push
+
+      - id: pr
+        builtin: deliver.pr
+        with:
+          title: "Write the user journeys"
+        capture: opened
+
+      # The run's summary: the pull request and the handoff's next action,
+      # to read the document in it and merge it, for the run's Output and
+      # the Journey builder screen.
+      - id: summary
+        builtin: review.summary
+
+      - id: release
+        builtin: claim.release

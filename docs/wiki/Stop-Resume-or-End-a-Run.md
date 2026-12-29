@@ -36,7 +36,7 @@ flowchart TD
 
 **Blue:** ProdCaptain and its agents work. **Amber:** your turn. **Red:** stopped, blocked or ended.
 
-*Waiting for you* stands for five statuses: `approval`, `form`, `terminal`, `blocked` and `quota`. The drawing leaves out **Re-run**, which starts a separate new run and abandons a stopped or failed one.
+*Waiting for you* stands for five statuses: `approval`, `form`, `terminal`, `blocked` and `quota`. A **completed** run is listed there too while it has [criteria not confirmed](Develop-an-Issue.md#criteria-the-run-couldnt-confirm). The drawing leaves out **Re-run**, which starts a separate new run and abandons a stopped or failed one.
 
 ## Which one do I want?
 

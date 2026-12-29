@@ -1,6 +1,6 @@
 # ProdCaptain user guide
 
-This guide describes ProdCaptain v1.0.0, and what the current build does. It describes nothing ProdCaptain doesn't do yet.
+This guide describes ProdCaptain v1.0.1, and what the current build does. It describes nothing ProdCaptain doesn't do yet.
 
 ## What ProdCaptain is
 
@@ -17,7 +17,7 @@ A release of ProdCaptain is a private GitHub release of `lbardelli/prodcaptain`.
 - `prodcaptain-vX.Y.Z-darwin-arm64.tar.gz`, the tarball, which holds the binary `prodcaptain` alone;
 - `checksums.txt`, which gives the tarball's sha256;
 - `checksums.txt.sig`, the release key's signature of `checksums.txt`;
-- `acceptance-report.json`, the [acceptance](#release-acceptance) of exactly these bytes.
+- `acceptance-report.json`, the [acceptance](#release-acceptance) of exactly these bytes. v1.0.1 has none: it was published without acceptance, as its release notes say. Its signature and checksum are checked the same way.
 
 For the first install you check the signature and the sha256 yourself. After that, [`prodcaptain update`](#updating-a-release-build) does both for you.
 
@@ -27,10 +27,10 @@ You need a Mac on Apple silicon, and `gh` installed and signed in to a GitHub ac
 | --- | --- |
 | `SHA256:HHIhqJp+wTKHHeykdFwBheK2O6SCthyDqx+gHdEgVAA` | every release from v1.0.0 on |
 
-1. Download the release into a new folder. Set `TAG` to the release you install, such as `v1.0.0`:
+1. Download the release into a new folder. Set `TAG` to the release you install, such as `v1.0.1`:
 
    ```sh
-   TAG=v1.0.0
+   TAG=v1.0.1
    mkdir -p ~/prodcaptain-$TAG && cd ~/prodcaptain-$TAG
    gh release download $TAG --repo lbardelli/prodcaptain --pattern 'prodcaptain-*.tar.gz' --pattern checksums.txt --pattern checksums.txt.sig
    ```
@@ -77,7 +77,7 @@ You can then remove the download folder, and go on with [Setting up for the firs
 
 `gh` downloads files as they are. A browser marks each file it downloads as coming from the internet, and macOS then refuses to open `prodcaptain`, which Apple hasn't notarized. If you downloaded the release from its page in a browser, put the tarball, `checksums.txt` and `checksums.txt.sig` in one new folder. In that folder:
 
-1. Set `TAG` to the release you downloaded, such as `TAG=v1.0.0`. Steps 2 to 5 use it.
+1. Set `TAG` to the release you downloaded, such as `TAG=v1.0.1`. Steps 2 to 5 use it.
 2. Run steps 2 to 4 above, and stop at any failure as they say.
 3. Run step 5's `tar` and `mv` commands, then remove the mark from the installed binary:
 
@@ -1540,6 +1540,15 @@ Once a release is published, a new key never just takes the place of the old one
 
 The release tool runs from the checkout, which needs its profile (see [Importing a profile](#importing-a-profile)): `build` runs that profile's checks, and both commands publish to its `github.repo`.
 
+**Before you tag,** add the release's workflows to `testdata/snapshots/`, through a pull request merged to `main`:
+
+```sh
+mkdir -p testdata/snapshots/vX.Y.Z/workflows
+cp workflows/*.yaml testdata/snapshots/vX.Y.Z/workflows/
+```
+
+A test checks that every release's workflows still work with the current build, so that a run an earlier release started can be resumed after an update ([ADR-003](adr/ADR-003-run-folder-and-snapshot.md)). When a workflow changes on `main` after this and before the tag, copy them again. A test release has no such folder.
+
 1. Tag `origin/main`'s commit and check it out. Don't push the tag yet: a pushed release tag can't be moved or deleted, so a build that fails would use up the version.
 
    ```sh
@@ -1658,9 +1667,9 @@ When every check passes, it writes `acceptance-report.json` beside the binary, i
 
 ### Handing off the release
 
-Once `publish` has created v1.0.0, you can start this handoff, the switchover ([#84](https://github.com/lbardelli/prodcaptain/issues/84)). Until you have done its steps, 1 to 5 below, Old Factory builds ProdCaptain. Once you have, ProdCaptain builds itself. Archiving Old Factory is the switchover's last step, step 5, so it isn't archived before then. That handoff is Old Factory's requirement [#129](https://github.com/lbardelli/oldfactory/issues/129), and Release 1's release-readiness issue, [#88](https://github.com/lbardelli/prodcaptain/issues/88), records it (see [Release readiness](#release-readiness)). Only you close that issue, by hand. In order:
+v1.0.1 is the release ProdCaptain builds itself from. With it published, you can do this handoff, the switchover ([#84](https://github.com/lbardelli/prodcaptain/issues/84)). Until you have done its steps, 1 to 5 below, Old Factory builds ProdCaptain. Once you have, ProdCaptain builds itself. Archiving Old Factory is the switchover's last step, step 5, so it isn't archived before then. That handoff is Old Factory's requirement [#129](https://github.com/lbardelli/oldfactory/issues/129), and Release 1's release-readiness issue, [#88](https://github.com/lbardelli/prodcaptain/issues/88), records it (see [Release readiness](#release-readiness)). Only you close that issue, by hand. In order:
 
-1. Install v1.0.0 as [Installing from a release](#installing-from-a-release) says, in place of your source build.
+1. Install v1.0.1 as [Installing from a release](#installing-from-a-release) says, in place of your source build.
 2. Check ProdCaptain's profile. The release steps already need it ([Releasing](#releasing)), so it exists. In the checkout, print it:
 
    ```sh
@@ -1668,6 +1677,8 @@ Once `publish` has created v1.0.0, you can start this handoff, the switchover ([
    ```
 
    The checks `deps`, `go-test`, `govulncheck` and `vscode-test` must each have `"network": true`: `go-test`'s tests serve on `localhost`, which a check can't reach without it. When one doesn't, add `"network": true` to that check in the profile file that the first line names, `~/.prodcaptain/projects/<id>.json`, as you would edit any check in it (see [Adding a check](#adding-a-check)), and run `prodcaptain profile show` again to see it.
+
+   `go-test` must also run `go test -json ./...` and have `"skips": "go-test-json"`, so that each delivery names the tests it skipped. Without them, its skipped tests show as unknown, and one can hide a failure. When either is missing, change the check's `command` and add the `skips` key in the same file: `profile add-check` doesn't change a check the profile already has.
 
 3. Point the skills at ProdCaptain:
 
@@ -1679,19 +1690,18 @@ Once `publish` has created v1.0.0, you can start this handoff, the switchover ([
 4. In the checkout, at the release commit, run doc triage on ProdCaptain (see [Reconciling documentation](#reconciling-documentation)):
 
    ```sh
-   git switch --detach v1.0.0
+   git switch --detach v1.0.1
    prodcaptain run doc-triage --wait
    ```
 
    It must open no `docs` issue against this guide. When it opens one, fix the guide through a pull request, then run doc triage again on the fixed `main`.
-5. Archive Old Factory and the agent-runner copy it pins:
+5. Archive Old Factory. The agent-runner copy it pins, `lbardelli/agent-runner-upstream`, stays as it is:
 
    ```sh
    gh repo archive lbardelli/oldfactory
-   gh repo archive lbardelli/agent-runner-upstream
    ```
 
-6. Once every acceptance criterion of the release-readiness issue holds, among them Stage 7's three closeouts closed (documentation reconciliation, test audit and phase overview), record your approval of the release on the issue, and close it. No run closes it.
+6. Once every acceptance criterion of the release-readiness issue holds, among them Stage 7's one closeout closed ([#87](https://github.com/lbardelli/prodcaptain/issues/87): documentation reconciliation, test audit and phase overview), record your approval of the release on the issue, and close it. No run closes it.
 
 ## Known limitations
 

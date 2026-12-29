@@ -23,7 +23,7 @@ prodcaptain status <run> --graph                # every step and its state
 
 | Group | Meaning |
 | --- | --- |
-| **Waiting for you** | It can't go on without you |
+| **Waiting for you** | It can't go on without you, or it completed with criteria only you can confirm |
 | **Running** | Nothing to do |
 | **Stopped or failed** | Resume, re-run or abandon it |
 | **Completed** | Read the output. A next action may be left |
@@ -40,6 +40,7 @@ The status bar's number is the size of the first group.
 | A conversation in a terminal | `prodcaptain resume <run> --attach`, or **Continue here** | `terminal` |
 | A problem to be fixed | Do what it says, then resume | `blocked` |
 | A usage limit | [Usage Limits](Usage-Limits.md) | `quota` |
+| Criteria it couldn't confirm | [Record outcomes](Develop-an-Issue.md#criteria-the-run-couldnt-confirm) | `completed` |
 
 **Blocked isn't failed.** A blocked run found something missing before doing damage. Fix it, resume, and the same step checks again. A failed run tried and didn't succeed.
 
