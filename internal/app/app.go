@@ -128,6 +128,10 @@ const usage = `usage:
   prodcaptain profile devices android [<profile>] --avd=<name> [--json]   (the AVD a run starts read-only for its mobile checks)
   prodcaptain profile devices ios|android none [<profile>] [--json]   (removes the device; refused while a check uses it)
   prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json]   (sets a role field or budget for one project, by default the current checkout's, over your settings; an empty value removes it)
+  prodcaptain setup [--review] [--json]   (the project's setup in plain words: what you allowed, what ProdCaptain worked out and repaired, what is missing with the deliveries waiting for it, and the last known results; runs no check)
+  prodcaptain setup --diagnose [--for=<run>] [--json]   (runs each check on a separate copy of the code, or of a blocked run's own files, and says if it is ready, repairable, needs you or fails because of the code; also shows what no check covers)
+  prodcaptain setup --confirm=<check> [--optional] [--json]   (saves a check --diagnose found uncovered, with its settings, in the profile)
+  prodcaptain setup --allow=downloads|--deny=downloads|--undo=<repair> [--json]   (changes a permission, or forgets a saved repair)
   prodcaptain config get [<key>] [--json]
   prodcaptain config set <key> [--] <value> [--json]   (an empty value removes the setting; after --, the value is taken as given)
   prodcaptain dismiss newer-release <key> [--json]   (Home stops showing the newer-release warning with that key, which Home gives, until its words change; doctor and run start still give it)
@@ -330,6 +334,8 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.planCommand(args[1:])
 		case "secret-scan":
 			return a.secretScan(args[1:])
+		case "setup":
+			return a.setupCommand(args[1:])
 		case "guard":
 			return a.guardCommand(args[1:])
 		case "onboarding":
