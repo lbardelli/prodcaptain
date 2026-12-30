@@ -38,8 +38,8 @@ When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
 - Recommend a path, by step 4. Never choose it. ProdCaptain follows your recommendation, unless the launch form preset a path:
   - `research_first` starts one research pass, whatever path the launch form preset, which writes a research document; you then draft the brief again with it, within the run's research budget. When the budget is spent, the run fails with your `open_questions[]`. Recommend it again only for questions the research left open that still block the classification.
   - `direct` publishes one issue from the brief: its `acceptance[]` becomes the issue's acceptance criteria, so make each one observable and testable on its own line. ProdCaptain adds each `check_plan[]` entry's line, a `Required checks:` line naming their checks, which its delivery then runs, and the guide-review criterion.
-- The checks are the profile's `checks[]` in the contract block, with their runner, services, seed, setup tasks, runtime and network, and the `permissions` the operator gave. ProdCaptain adds an outstanding requirement to each `check_plan[]` entry whose check the profile lacks or marks not applicable; add the others yourself (step 3).
   - `architecture` and `standard_design` keep the brief for the design path; `stop` publishes nothing.
+- The checks are the profile's `checks[]` in the contract block, with their runner, services, seed, setup tasks, runtime and network, and the `permissions` the operator gave. ProdCaptain adds an outstanding requirement to each `check_plan[]` entry whose check the profile lacks or marks not applicable; add the others yourself (step 3).
 
 ## Rules
 
