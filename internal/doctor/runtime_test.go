@@ -5,12 +5,38 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"prodcaptain/internal/lima"
 	"prodcaptain/internal/lima/limatest"
+	"prodcaptain/internal/steps"
 )
+
+// J1.2, J3.1: a missing Lima affects only the checks that need the runtime: an
+// edit run's preflight is not refused for it, and doctor still reports it.
+func TestRuntimeCheckDoesNotRefuseAnEditRun(t *testing.T) {
+	t.Parallel()
+	root := gitTree(t, map[string]string{"a.txt": "a\n"}, nil)
+	git(t, root, "add", "-A")
+	git(t, root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "c")
+	e := testEnv(t, "")
+	vars := map[string]string{"PATH": "", "HOME": e.Getenv("HOME")}
+	e.Getenv = func(k string) string { return vars[k] }
+	write(t, e.Home, map[string]string{"projects/demo.json": `{"version": 1, "id": "demo", "worktree": ` + strconv.Quote(root) +
+		`, "context": {"docs": []}, "github": {"repo": "o/r", "base_branch": "main"}, "runtime": {"kind": "lima"}}`})
+	pre := Default.Preflight(func() (Env, error) { return e, nil })
+	in := steps.Input{With: map[string]string{"class": ClassEdit}, WorkingDir: root, ProjectRoot: root, RunDir: filepath.Join(t.TempDir(), "run-1")}
+	ctx := context.Background()
+
+	if got := checkRuntime(ctx, e); got.Status != StatusProblem || len(got.Problems) != 1 || !strings.Contains(got.Problems[0].Fix, "brew install lima") {
+		t.Errorf("doctor with no Lima: %+v; want a problem fixed by brew install lima", got)
+	}
+	if res, err := pre(ctx, in); err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("an edit run's preflight with no Lima: %+v, %v; want ok, as a missing Lima affects only the checks that need it", res.Outcome, err)
+	}
+}
 
 // J1.2, J3.1: a project with a runtime needs Lima at the minimum version,
 // which ProdCaptain never installs: a missing or old Lima is a problem whose
