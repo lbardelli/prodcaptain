@@ -1,0 +1,200 @@
+package checks
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/profile"
+)
+
+const tempRefusedCommand = "if [ -n \"$JAVA_TOOL_OPTIONS\" ]; then exit 0; fi; echo 'Could not create temporary directory /var/folders/x: Operation not permitted'; exit 1"
+
+func demoOptions(t *testing.T, f fixture) DiagnoseOptions {
+	t.Helper()
+	p, err := profile.Load(f.home, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return DiagnoseOptions{Home: f.home, Profile: p, Worktree: f.in.ProjectRoot}
+}
+
+// J1.7, #356: --fix makes the repair its permissions allow and runs the
+// affected check again, and reports a fix only for a check that could run;
+// what only the operator can provide becomes one requirement and one
+// question; a requirement whose check can run is met, with the deliveries
+// that waited for it. Nothing is removed from the profile.
+func TestFixRepairsAsksAndMeetsRequirements(t *testing.T) {
+	t.Parallel()
+	f := setup(t,
+		check("temp", tempRefusedCommand, true, ""),
+		check("tool", "echo 'sh: frobnicate: command not found'; exit 127", true, ""),
+		check("broken", "echo 'assertion failed: want 1, got 2'; exit 1", false, ""),
+	)
+	f.r.Exe = stub(t, passthrough)
+	since := time.Now().UTC()
+	for _, id := range []string{"temp", "tool"} {
+		if err := record(f.home, "demo", Requirement{Text: "Old sentence for " + id + ".", Check: id}, Delivery{Run: "run-" + id, Since: since}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profileBefore, err := os.ReadFile(demoOptions(t, f).Profile.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := f.r.Fix(context.Background(), demoOptions(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Fixed) != 1 || rep.Fixed[0].ID != "temp" || rep.Fixed[0].Repair != "temp-folder" || rep.Fixed[0].State != StateReady {
+		t.Errorf("fixed = %+v; want only temp, by temp-folder, now ready", rep.Fixed)
+	}
+	if saved := readSaved(f.home, "demo"); len(saved) != 1 || saved["temp-folder"].Run == "" {
+		t.Errorf("saved repairs = %+v; want temp-folder, saved for the next run", saved)
+	}
+	states := map[string]string{}
+	for _, c := range rep.Diagnosis.Checks {
+		states[c.ID] = c.State
+	}
+	want := map[string]string{"temp": StateReady, "tool": StateOperator, "broken": StateCode}
+	for id, s := range want {
+		if states[id] != s {
+			t.Errorf("state of %s = %q; want %q (all %v)", id, states[id], s, states)
+		}
+	}
+	if len(rep.Questions) != 1 || !slices.Equal(rep.Questions[0].Checks, []string{"tool"}) || rep.Questions[0].Text == "" || rep.Questions[0].Answer == "" {
+		t.Errorf("questions = %+v; want one for tool", rep.Questions)
+	}
+	if len(rep.Met) != 1 || rep.Met[0].Check != "temp" || len(rep.Met[0].Deliveries) != 1 || rep.Met[0].Deliveries[0].Run != "run-temp" {
+		t.Errorf("met = %+v; want temp's requirement, with the delivery that waited", rep.Met)
+	}
+	reqs, err := ReadRequirements(f.home, "demo")
+	if err != nil || len(reqs) != 1 || reqs[0].Check != "tool" || strings.HasPrefix(reqs[0].Text, "Old sentence") ||
+		len(reqs[0].Deliveries) != 1 || reqs[0].Deliveries[0].Run != "run-tool" {
+		t.Errorf("requirements = %+v, %v; want tool's alone, in its new sentence, still holding its delivery", reqs, err)
+	}
+	if last, err := ReadDiagnosis(f.home, "demo"); err != nil || last == nil || len(last.Checks) != 3 {
+		t.Errorf("last diagnosis = %+v, %v; want the one the fix ended with", last, err)
+	}
+	if after, _ := os.ReadFile(demoOptions(t, f).Profile.Path); string(after) != string(profileBefore) {
+		t.Error("the fix changed the profile; it may not remove a check, make it optional or widen a permission")
+	}
+
+	// A second fix has nothing left to repair, and keeps the one question.
+	again, err := f.r.Fix(context.Background(), demoOptions(t, f))
+	if err != nil || len(again.Questions) != 1 || len(again.Met) != 0 {
+		t.Errorf("second fix = %+v, %v; want one question and no requirement met", again, err)
+	}
+}
+
+// J1.7, #356: a fix waits while a run is in progress in the project, and
+// goes on once the run's claim is gone.
+func TestWaitIdleWaitsForTheRunInProgress(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	gitDir, err := claim.GitDir(f.in.ProjectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run, err := RunInProgress(f.in.ProjectRoot); err != nil || run != "" {
+		t.Fatalf("run in progress before any claim = %q, %v", run, err)
+	}
+	if err := claim.Take(gitDir, "run-5", claim.Self()); err != nil {
+		t.Fatal(err)
+	}
+	var told []string
+	err = WaitIdle(context.Background(), f.in.ProjectRoot, 10*time.Millisecond, 50*time.Millisecond, func(run string) { told = append(told, run) })
+	if err == nil || !strings.Contains(err.Error(), "run-5") || !slices.Equal(told, []string{"run-5"}) {
+		t.Errorf("wait with a run in progress = %v, told %v; want a refusal naming run-5, said once", err, told)
+	}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		_, _ = claim.Release(gitDir, "run-5")
+	}()
+	if err := WaitIdle(context.Background(), f.in.ProjectRoot, 10*time.Millisecond, 5*time.Second, nil); err != nil {
+		t.Errorf("wait until the run finished = %v; want nil", err)
+	}
+}
+
+// J1.7, #356: a proposed command is shown, and only the operator's
+// confirmation changes the check; nothing else of the check changes, and a
+// proposal for a command the check no longer has is dropped.
+func TestConfirmProposalChangesOnlyTheCommand(t *testing.T) {
+	t.Parallel()
+	cmd := "echo build > /tmp/out; true"
+	f := setup(t, check("build", cmd, true, `, "network": true`))
+	if err := recordProposal(f.home, "demo", Proposal{Check: "build", Text: "Use $TMPDIR.", From: cmd, Command: "echo build > $TMPDIR/out; true"}); err != nil {
+		t.Fatal(err)
+	}
+	p := demoOptions(t, f).Profile
+	if _, err := ConfirmProposal(f.home, p, "other"); err != ErrNoCommandProposal {
+		t.Errorf("confirming a check nothing proposed = %v; want ErrNoCommandProposal", err)
+	}
+	if _, err := ConfirmProposal(f.home, p, "build"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := profile.Load(f.home, "demo")
+	list, _ := got.Checks()
+	if len(list) != 1 || list[0].Command != "echo build > $TMPDIR/out; true" || !list[0].Required || !list[0].Network || list[0].TimeoutS != 60 {
+		t.Errorf("check after the confirmation = %+v; want the new command, every other value kept", list)
+	}
+	if props, _ := ReadProposals(f.home, "demo"); len(props) != 0 {
+		t.Errorf("proposals after the confirmation = %+v; want none", props)
+	}
+
+	// A check that changed since is not changed again, and its proposal goes.
+	if err := recordProposal(f.home, "demo", Proposal{Check: "build", Text: "Use $TMPDIR.", From: cmd, Command: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConfirmProposal(f.home, got, "build"); err == nil {
+		t.Error("a proposal made for another command was applied")
+	}
+	if props, _ := ReadProposals(f.home, "demo"); len(props) != 0 {
+		t.Errorf("proposals after a stale confirmation = %+v; want it dropped", props)
+	}
+}
+
+// ADR-024, ADR-025, #356: a diagnosis runs a VM check and a device check in
+// the environment a run uses, never as "not started": a VM check runs in the
+// project's VM, with its setup task, and a device check runs through the
+// check service with the services its setup started. Both run on the copy.
+func TestDiagnoseRunsVMAndDeviceChecksInTheRunEnvironment(t *testing.T) {
+	t.Parallel()
+	check := func(t *testing.T, f fixture) CheckDiagnosis {
+		t.Helper()
+		f.r.Exe = stub(t, passthrough)
+		d, err := f.r.Diagnose(context.Background(), demoOptions(t, f))
+		if err != nil || len(d.Checks) != 1 {
+			t.Fatalf("diagnose: %+v, %v", d, err)
+		}
+		return d.Checks[0]
+	}
+	t.Run("vm", func(t *testing.T) {
+		t.Parallel()
+		f := setup(t)
+		f.runtimeProfile(t, "true")
+		f.withLimactl(t)
+		if c := check(t, f); c.State != StateReady || !strings.Contains(c.Reason, "environment a run uses") {
+			t.Errorf("vm check = %+v; want it run in the VM, and ready", c)
+		}
+	})
+	t.Run("device", func(t *testing.T) {
+		t.Parallel()
+		f := setup(t)
+		f.mobileProfile(t)
+		f.withLimactl(t)
+		f.withSSH(t)
+		if c := check(t, f); c.State != StateReady || !strings.Contains(c.Reason, "environment a run uses") {
+			t.Errorf("device check = %+v; want it run through the check service, and ready", c)
+		}
+		if _, err := os.Stat(filepath.Join(f.in.ProjectRoot, ".artifacts", "env.txt")); err == nil {
+			t.Error("the device check wrote in the worktree: it must run on the copy")
+		}
+	})
+}

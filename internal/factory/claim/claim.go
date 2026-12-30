@@ -50,6 +50,21 @@ func (o Owner) Works(runID string) bool {
 	return runID != "" && (o.RunID == runID || o.Child == runID)
 }
 
+// Running reports whether the claim's run may still be editing the worktree:
+// one of its recorded processes runs, or it recorded none (then it is taken
+// to run).
+func (o Owner) Running() bool {
+	if len(o.Processes) == 0 {
+		return true
+	}
+	for _, p := range o.Processes {
+		if p.alive() {
+			return true
+		}
+	}
+	return false
+}
+
 // Process names one process across PID reuse: its PID and its start time, as
 // interactive.ReadProcessIdentity reads it. In a claim, it also names the run
 // that recorded it.

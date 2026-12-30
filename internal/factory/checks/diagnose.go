@@ -170,6 +170,24 @@ type DiagnoseOptions struct {
 // Diagnose runs each check of the profile on a copy of the code and says
 // what each needs. It saves the diagnosis as the last known one.
 func (r Runner) Diagnose(ctx context.Context, o DiagnoseOptions) (Diagnosis, error) {
+	d, err := r.diagnoseSome(ctx, o, nil)
+	if err != nil {
+		return Diagnosis{}, err
+	}
+	return d, saveDiagnosis(o.Home, o.Profile.ID, d)
+}
+
+func saveDiagnosis(home, project string, d Diagnosis) error {
+	return updateSetup(home, project, func(f *setupFile) {
+		if raw, err := json.Marshal(d); err == nil {
+			f.Other[diagnosisKey] = raw
+		}
+	})
+}
+
+// diagnoseSome diagnoses the checks named in only, or every check when it is
+// nil, without saving the result.
+func (r Runner) diagnoseSome(ctx context.Context, o DiagnoseOptions, only []string) (Diagnosis, error) {
 	list, err := o.Profile.Checks()
 	if err != nil {
 		return Diagnosis{}, err
@@ -194,25 +212,26 @@ func (r Runner) Diagnose(ctx context.Context, o DiagnoseOptions) (Diagnosis, err
 	if err != nil {
 		return Diagnosis{}, err
 	}
+	selected := func(c profile.Check) bool {
+		return c.NotApplicableReason == nil && (only == nil || slices.Contains(only, c.ID))
+	}
+	env, closeEnv, err := r.openDiagEnv(o, dir, list, selected)
+	if err != nil {
+		return Diagnosis{}, err
+	}
+	defer closeEnv()
 	d := Diagnosis{At: time.Now().UTC(), For: o.For, Checks: []CheckDiagnosis{}}
 	for _, c := range list {
-		if c.NotApplicableReason != nil {
+		if !selected(c) {
 			continue
 		}
-		cd, err := r.diagnoseOne(ctx, o, dir, plan, perm, c)
+		cd, err := r.diagnoseOne(ctx, o, dir, plan, perm, env, c)
 		if err != nil {
 			return Diagnosis{}, err
 		}
 		d.Checks = append(d.Checks, cd)
 	}
 	d.Uncovered = Uncovered(o.Worktree, list, tasksOf(o.Profile))
-	if err := updateSetup(o.Home, o.Profile.ID, func(f *setupFile) {
-		if raw, err := json.Marshal(d); err == nil {
-			f.Other[diagnosisKey] = raw
-		}
-	}); err != nil {
-		return Diagnosis{}, err
-	}
 	return d, nil
 }
 
@@ -226,13 +245,10 @@ func tasksOf(p *profile.Profile) []profile.Task {
 }
 
 // diagnoseOne diagnoses check c on the copy in dir.
-func (r Runner) diagnoseOne(ctx context.Context, o DiagnoseOptions, dir string, plan prepare.Plan, perm profile.Permissions, c profile.Check) (CheckDiagnosis, error) {
+func (r Runner) diagnoseOne(ctx context.Context, o DiagnoseOptions, dir string, plan prepare.Plan, perm profile.Permissions, env *diagEnv, c profile.Check) (CheckDiagnosis, error) {
 	cd := CheckDiagnosis{ID: c.ID, Required: c.Required}
 	if c.Runtime || len(c.Devices) > 0 {
-		cd.State = StateOperator
-		cd.Reason = "it runs in the project's VM or on a test device, which a diagnosis doesn't start, so it is not known to run"
-		cd.Next = "run `prodcaptain doctor`, which probes the runtime and the devices"
-		return cd, nil
+		return r.diagnoseInRunEnvironment(ctx, o, dir, env, c, cd)
 	}
 	spec, err := r.specFor(ctx, o.Home, o.Profile.ID, dir, c, false)
 	if errors.Is(err, ErrSandboxUnavailable) {

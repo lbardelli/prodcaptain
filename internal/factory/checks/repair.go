@@ -48,11 +48,16 @@ type savedRepair struct {
 	At       time.Time `json:"at"`
 }
 
-// Proposal is a command change that would repair a check. It is only
-// recorded: ProdCaptain never makes it, and no command shows it yet.
+// Proposal is a command change that would repair a check. ProdCaptain never
+// makes it: `prodcaptain setup` shows it, and only the operator's
+// confirmation changes the check (#356).
 type Proposal struct {
 	Check string `json:"check"`
 	Text  string `json:"text"`
+	// From is the check's command when it was proposed, and Command the one
+	// that would replace it. A proposal with no Command is advice only.
+	From    string `json:"from,omitempty"`
+	Command string `json:"command,omitempty"`
 }
 
 // repairEnv is what a repair works on.
@@ -70,6 +75,8 @@ type repairResult struct {
 	changed  bool
 	env      []string
 	proposal string
+	// command is the command the proposal would put in the check.
+	command string
 }
 
 // repairDef is a repair that ships with ProdCaptain and applies to every
@@ -143,7 +150,8 @@ func useCheckHomeTemp(e repairEnv) (repairResult, error) {
 	if sharedTmp.MatchString(e.check.Command) {
 		// Only a new command would work: propose it.
 		return repairResult{proposal: "Change check " + e.check.ID + " to write its temporary files under $TMPDIR, not /tmp: " +
-			"the sandbox refuses the shared /tmp, and ProdCaptain doesn't change a check's command."}, nil
+			"the sandbox refuses the shared /tmp, and ProdCaptain doesn't change a check's command without your confirmation.",
+			command: sharedTmp.ReplaceAllString(e.check.Command, "${1}$$TMPDIR${2}")}, nil
 	}
 	dir := filepath.Join(e.checkHome, "tmp")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
