@@ -157,7 +157,7 @@ None. Pricing is not needed and is left out (*operator*). There is no automatic 
 
 ## Constraints
 
-- **Deployment and configuration:** runs locally on the operator's machine, on macOS arm64 (Apple silicon) only (*operator*). The release is a signed binary built from a signed tag, with the VS Code extension package embedded in the signed binary. The release tool builds, accepts and publishes it on the operator's Mac, with no hosted pipeline ([ADR-010](adr/ADR-010-local-release-and-ssh-signing.md)). Distribution is private for now: the operator and invited people only, with no public listing (*operator*). User settings (accounts, models, efforts, role defaults, loop budgets) apply to all projects, and a project's profile can override them. A run pins its selections when it starts.
+- **Deployment and configuration:** runs locally on the operator's machine, on macOS arm64 (Apple silicon) only (*operator*). The release is a signed binary built from a signed tag, with the VS Code extension package embedded in the signed binary. The release tool builds, accepts and publishes it on the operator's Mac, with no hosted pipeline ([ADR-010](adr/ADR-010-local-release-and-ssh-signing.md)). Distribution is public: the releases of `lbardelli/prodcaptain` on GitHub, which any GitHub account can download, with no Marketplace listing (*operator*, #334). User settings (accounts, models, efforts, role defaults, loop budgets) apply to all projects, and a project's profile can override them. A run pins its selections when it starts.
 - **Security:** no regulation applies. ProdCaptain's own security baseline, with SEC-1 and SEC-2, is in the architecture's [Security](architecture.md#security) section. ProdCaptain must also meet these rules:
   - Each provider CLI does its own sign-in. ProdCaptain never reads, copies or stores tokens.
   - Agents never write externally. ProdCaptain makes commits, pushes, PRs, comments and issues itself, with reconciliation.
@@ -191,7 +191,7 @@ None. Pricing is not needed and is left out (*operator*). There is no automatic 
 - **Production thresholds:** none of these have a threshold (*operator*):
   - Reliability: no numeric target, because it is a local tool with no service uptime.
   - Recovery: no backup, data-loss or time-to-restore target, because git and GitHub keep the record and a new run reuses the existing branch, PR and issues.
-  - Support: no response-time target, because distribution is private and support is best effort.
+  - Support: no response-time target, because support is best effort.
 
 ## Open questions
 
