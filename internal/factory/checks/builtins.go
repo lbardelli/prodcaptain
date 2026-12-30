@@ -196,7 +196,7 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 		changed := false
 		if c.NotApplicableReason == nil {
 			outPath := filepath.Join(dir, c.ID+".out")
-			spec := specs[c.ID]
+			spec := applySaved(ctx, home, p.ID, c, specs[c.ID])
 			end := func() {}
 			var refused *lima.Refusal
 			if len(c.Devices) > 0 {
