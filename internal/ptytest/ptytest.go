@@ -7,12 +7,35 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 
 	"prodcaptain/internal/factory/sandbox/sandboxtest"
 )
+
+// redriveOpen is EREDRIVEOPEN, the macOS kernel's own code for "open it
+// again". It reaches the caller when several pseudo-terminals open at once.
+const redriveOpen = -6
+
+// openController opens a new pseudo-terminal's controller, again when the
+// kernel asks for that.
+func openController() (int, error) {
+	for try := 0; ; try++ {
+		fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+		if err == nil || !isRedrive(err) || try == 100 {
+			return fd, err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// isRedrive says whether err is redriveOpen.
+func isRedrive(err error) bool {
+	var errno unix.Errno
+	return errors.As(err, &errno) && int32(errno) == redriveOpen // #nosec G115 -- the code is a C int
+}
 
 // Open opens a pseudo-terminal: its controller, which the test reads and
 // writes as the operator's keyboard and screen, and its terminal, which the
@@ -21,7 +44,7 @@ import (
 // Nesting).
 func Open(t testing.TB) (controller, terminal *os.File) {
 	t.Helper()
-	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	fd, err := openController()
 	if errors.Is(err, unix.EPERM) {
 		sandboxtest.Require(t)
 	}
