@@ -852,8 +852,8 @@ func (r *cycleRun) delivered(t *testing.T, home string) {
 	tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
 	exit := 0
 	r.record(t, filepath.Join(checks.CertDir, tree, "go-test.json"), checks.Result{ID: "go-test", Command: "go test ./...", Exit: &exit,
-		Status: checks.StatusPass, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: p.SHA256()})
-	r.scanned(t, tree, checks.StatusPass, p.SHA256())
+		Status: checks.StatusPass, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: p.CheckSHA256()})
+	r.scanned(t, tree, checks.StatusPass, p.CheckSHA256())
 }
 
 // scanned records the secret scan on tree with status.
@@ -943,7 +943,7 @@ func TestReviewReadiness(t *testing.T) {
 		tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
 		exit := 0
 		r.record(t, filepath.Join(checks.CertDir, tree, "go-test.json"), checks.Result{ID: "go-test", Command: "go test ./...", Exit: &exit,
-			Status: checks.StatusPass, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: p.SHA256()})
+			Status: checks.StatusPass, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: p.CheckSHA256()})
 	}
 	certify()
 	// The secret scan is always required: readiness is refused while it is
@@ -951,9 +951,9 @@ func TestReviewReadiness(t *testing.T) {
 	// checks again, clears it once it passes.
 	tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
 	r.failed(t, ReadinessName, nil, "secret-scan missing")
-	r.scanned(t, tree, checks.StatusFail, p.SHA256())
+	r.scanned(t, tree, checks.StatusFail, p.CheckSHA256())
 	r.failed(t, ReadinessName, nil, "secret-scan failed (its status is FAIL)")
-	r.scanned(t, tree, checks.StatusPass, p.SHA256())
+	r.scanned(t, tree, checks.StatusPass, p.CheckSHA256())
 	// An optional check's record made under an earlier profile is no current
 	// result: the comment shows it as stale, never as its recorded PASS.
 	zero := 0
@@ -1027,7 +1027,7 @@ func TestReviewReadiness(t *testing.T) {
 	ledger.Pushed = moved
 	r.record(t, deliver.LedgerFile, ledger)
 	certify()
-	r.scanned(t, strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}")), checks.StatusPass, p.SHA256())
+	r.scanned(t, strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}")), checks.StatusPass, p.CheckSHA256())
 	r.failed(t, ReadinessName, nil, "HEAD "+moved+" is not the reviewed head")
 	r.review(t, moved)
 	r.ok(t, SelectName, nil)

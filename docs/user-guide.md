@@ -1118,7 +1118,7 @@ Otherwise the step fails with `not ready:` and each problem, and `status` gives 
 
 When it is ready, the run writes `readiness.json` and posts one readiness comment on the pull request. The comment starts with "Ready to merge", names the pull request and the head you approve by merging it, and lists:
 
-- each check's state on the head's tree, with a result recorded under an earlier profile shown as stale, and its skipped tests: their number and names, none, or unknown with why (see [Adding a check](#adding-a-check));
+- each check's state on the head's tree, with a result recorded under an earlier profile shown as stale (a change to the profile's permissions alone, such as `prodcaptain setup --allow=hosted_ci`, leaves it current, so the waiting delivery continues), and its skipped tests: their number and names, none, or unknown with why (see [Adding a check](#adding-a-check));
 - each finding with its decision, and for one accepted although the challenger rejected it, what it cites;
 - the user guide's disposition, the production evidence and the release checks still due (see [Delivery evidence](#agents-billing-and-the-worktree));
 - the assumptions and follow-ups, each with where it came from;

@@ -138,9 +138,10 @@ func TestReadinessPostsTheLocalResultAndRerunsTheGate(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
 	f.pinCI(t, profile.CILocal)
-	// Before the checks are certified, which record the profile's sha.
-	f.allow(t, profile.UseHostedCI)
 	f.changed(t)
+	// After the checks are certified: a permission alone keeps them current,
+	// so the result is posted.
+	f.allow(t, profile.UseHostedCI)
 	head := f.ok(t, CommitName, f.commitInput(), "committed")["sha"]
 	tree := f.ledger(t).Commits[0].Tree
 	runs := "api --include repos/o/r/actions/runs?head_sha=" + head + "&event=pull_request&status=failure&per_page=100"
@@ -234,7 +235,12 @@ func TestReadinessNeedsHostedCIToRunTheGateAgain(t *testing.T) {
 		t.Fatalf("outstanding requirements %+v, %v; want one, answered by allowing hosted_ci, with run-1 waiting", reqs, err)
 	}
 
+	// The answer changes only the profile's permissions, which keeps the
+	// checks the run certified current (J1.7, J5.7): nothing runs again.
 	f.allow(t, profile.UseHostedCI)
+	if found, problems, err := (checks.Runner{Getenv: f.d.getenv}).Certify(f.runDir, tree); err != nil || len(problems) != 0 || len(found) == 0 {
+		t.Fatalf("Certify once hosted_ci is allowed: %+v, %v, %v; want every check still passing", found, problems, err)
+	}
 	if out, err := f.d.LocalResult(context.Background(), f.input("readiness"), head, tree); err != nil || out.Status != steps.StatusOK {
 		t.Fatalf("readiness once hosted_ci is allowed: %+v, %v; want ok", out, err)
 	}

@@ -172,7 +172,7 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	out := RunOutput{HeadSHA: head, TreeSHA: tree, Checks: []Outcome{}}
 	var failedRequired int
 	var failedIDs, nexts []string
-	scan, hits, err := scanSecrets(ctx, in, dir, head, tree, p.SHA256())
+	scan, hits, err := scanSecrets(ctx, in, dir, head, tree, p.CheckSHA256())
 	var fetchErr *baseFetchError
 	if errors.As(err, &fetchErr) {
 		return steps.Result{Outcome: steps.Blocked(fetchErr.Error(), fetchErr.next+"; then `prodcaptain resume "+in.RunID()+"`")}, nil
@@ -195,7 +195,7 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 		}
 	}
 	for _, c := range list {
-		res := Result{ID: c.ID, Command: c.Command, Status: StatusNotApplicable, HeadSHA: head, TreeSHA: tree, ProfileSHA256: p.SHA256()}
+		res := Result{ID: c.ID, Command: c.Command, Status: StatusNotApplicable, HeadSHA: head, TreeSHA: tree, ProfileSHA256: p.CheckSHA256()}
 		line := Outcome{ID: c.ID, Required: required[c.ID]}
 		changed := false
 		if c.NotApplicableReason == nil {
@@ -658,7 +658,7 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 	if err != nil {
 		return steps.Result{}, err
 	}
-	found, problems := certify(in.RunDir, tree, ids, p.SHA256())
+	found, problems := certify(in.RunDir, tree, ids, p.CheckSHA256())
 	var fixes []string
 	if len(problems) > 0 {
 		fixes = append(fixes, "read each failed check's output in the run folder's "+CertDir+"/"+tree+"/ and fix its cause")
@@ -705,7 +705,7 @@ func (r Runner) Certify(runDir, tree string) ([]Finding, []string, error) {
 	var problems []string
 	required := 0
 	for _, c := range list {
-		f := find(runDir, tree, c.ID, p.SHA256())
+		f := find(runDir, tree, c.ID, p.CheckSHA256())
 		f.Optional = !set[c.ID]
 		found = append(found, f)
 		if set[c.ID] {
@@ -718,7 +718,7 @@ func (r Runner) Certify(runDir, tree string) ([]Finding, []string, error) {
 	for _, bad := range UnknownRequired(extra, list) {
 		problems = append(problems, "the issue requires the check "+bad)
 	}
-	scan := find(runDir, tree, secretscan.CheckID, p.SHA256())
+	scan := find(runDir, tree, secretscan.CheckID, p.CheckSHA256())
 	found = append(found, scan)
 	if scan.State != statePass {
 		problems = append(problems, fmt.Sprintf("%s %s (%s)", scan.ID, scan.State, scan.Detail))
@@ -820,9 +820,11 @@ func LastCertified(runDir string) (string, []Recorded) {
 	return tree, out
 }
 
-// find is the state of check id on tree, under the profile whose sha256 is
-// profileSHA. A record made under another profile is stale: the check's
-// definition, its command or whether it applies, may have changed since.
+// find is the state of check id on tree, under the profile whose
+// profile.CheckSHA256 is profileSHA. A record made under another profile is
+// stale: the check's definition, its command or whether it applies, may have
+// changed since. A change to the profile's permissions alone, an answer to an
+// outstanding requirement, leaves it current.
 func find(runDir, tree, id, profileSHA string) Finding {
 	f := Finding{ID: id}
 	res, err := readResult(runDir, filepath.Join(runDir, CertDir, tree, id+".json"))

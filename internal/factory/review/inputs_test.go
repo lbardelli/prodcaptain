@@ -255,8 +255,8 @@ func (r *cycleRun) failCheck(t *testing.T, home, output string) string {
 	out := filepath.Join(r.in.RunDir, checks.CertDir, tree, "go-test.out")
 	writeFile(t, out, output)
 	r.record(t, filepath.Join(checks.CertDir, tree, "go-test.json"), checks.Result{ID: "go-test", Command: "go test ./...", Exit: &exit,
-		Status: checks.StatusFail, OutputTailPath: &out, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: p.SHA256()})
-	r.scanned(t, tree, checks.StatusPass, p.SHA256())
+		Status: checks.StatusFail, OutputTailPath: &out, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: p.CheckSHA256()})
+	r.scanned(t, tree, checks.StatusPass, p.CheckSHA256())
 	return tree
 }
 
@@ -385,7 +385,7 @@ func TestRepairSpendsNoRepairOnSecrets(t *testing.T) {
 		r.delivered(t, home)
 		r.record(t, deliver.LedgerFile, deliver.Ledger{Branch: "feat/x", Base: "main", Commits: []deliver.Commit{}, Comments: []deliver.Comment{}})
 		tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
-		r.scanned(t, tree, checks.StatusFail, p.SHA256())
+		r.scanned(t, tree, checks.StatusFail, p.CheckSHA256())
 		return tree
 	}
 

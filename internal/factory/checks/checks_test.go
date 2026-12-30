@@ -85,14 +85,15 @@ func writeProfile(t *testing.T, home, worktree string, checks ...string) {
   "context": {"docs": []}, "checks": [`+strings.Join(checks, ", ")+`]}`)
 }
 
-// profileSHA is the sha256 of the project's profile as it is now.
+// profileSHA is the sha256 a check record keeps of the project's profile as
+// it is now.
 func (f fixture) profileSHA(t *testing.T) string {
 	t.Helper()
 	p, err := profile.Load(f.home, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p.SHA256()
+	return p.CheckSHA256()
 }
 
 // stub writes an executable sandbox-exec stand-in into a new temporary

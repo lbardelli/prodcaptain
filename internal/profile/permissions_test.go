@@ -25,6 +25,15 @@ func TestPermissions(t *testing.T) {
 	if perm, err := p.Permissions(); err != nil || perm.Granted() != nil {
 		t.Fatalf("a profile set up before #332 allows %v (%v); want nothing", perm.Granted(), err)
 	}
+	// J1.7, J5.7: an answer to a permission keeps the run's certified checks
+	// current, though the rewrite reformats the file.
+	certified := p.CheckSHA256()
+	sameChecks := func(when string) {
+		t.Helper()
+		if got := p.CheckSHA256(); got != certified {
+			t.Errorf("%s, the checks' profile sha256 is %s; want %s, as before any permission", when, got, certified)
+		}
+	}
 
 	given := []string{"ios.person", "downloads", "hosted_ci", "android.simulator"}
 	perm, err := PermissionsOf(given)
@@ -42,6 +51,7 @@ func TestPermissions(t *testing.T) {
 	if !strings.Contains(string(p.Doc), `"github"`) {
 		t.Errorf("the profile lost its other keys: %s", p.Doc)
 	}
+	sameChecks("after the first run's answer")
 
 	// One at a time, as `prodcaptain setup --allow` and `--deny` change them.
 	if err := SetPermission(home, p, "runtime", true); err != nil {
@@ -57,6 +67,7 @@ func TestPermissions(t *testing.T) {
 	if got.Allows("ios.person") || !got.Allows("android.simulator") || !got.Allows("downloads") {
 		t.Errorf("Allows disagrees with %v", got.Granted())
 	}
+	sameChecks("after allowing runtime and denying ios.person")
 
 	before, _ := os.ReadFile(path)
 	for _, id := range []string{"accounts", "ios.cloud", "web.person", ""} {
@@ -79,6 +90,16 @@ func TestPermissions(t *testing.T) {
 	}
 	if strings.Contains(string(p.Doc), `"permissions"`) {
 		t.Errorf("a profile that allows nothing still has permissions: %s", p.Doc)
+	}
+	sameChecks("after denying every permission")
+
+	// Any other change, such as a check's, makes them stale.
+	writeProfile(t, home, "sample", strings.TrimSuffix(doc, "}")+`, "checks": [{"id": "go-test", "command": "go test ./...", "required": true, "timeout_s": 600, "not_applicable_reason": null, "network": false}]}`)
+	if p, err = Load(home, "sample"); err != nil {
+		t.Fatal(err)
+	}
+	if p.CheckSHA256() == certified {
+		t.Errorf("a profile with a new check keeps the checks' profile sha256 %s; want another", certified)
 	}
 }
 
