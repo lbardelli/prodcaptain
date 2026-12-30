@@ -435,6 +435,59 @@ describe('the Run screen against a real run', function () {
     }
   });
 
+  // Issue 3: refreshes a few milliseconds apart left the cards unmeasured, so
+  // the canvas lost its links and Go to current step stopped moving it. The
+  // stopped run's own view is delivered six times, 0 to 9 ms apart, as the
+  // extension delivers it, with Go to current step clicked after the third.
+  it('keeps the links and Go to current step through refreshes close together (issue 3)', async () => {
+    const id = await launch();
+    await click('controls', 'stop');
+    const view = await shows(id, 'stopped');
+    assert.equal(view.step, DRAFT);
+    const links = view.graph.edges.length;
+    assert.ok(links > 0, 'the run has links between its steps');
+    const drawn = () => page.locator('.react-flow__edge').count();
+    await until(async () => (await drawn()) === links, 30000, 'every link drawn');
+    const env = await a.runner!.run(request('status-graph', { run: id }));
+    const message = { type: 'snapshot', route: { screen: 'run', runId: id }, envelope: env };
+    try {
+      for (let round = 1; round <= 20; round++) {
+        await moveCanvas();
+        // The gaps change from round to round, each from 0 to 9 ms.
+        const gaps = [0, 1, 2, 3, 4, 5].map((i) => (round * 7 + i * 3) % 10);
+        await page.evaluate(
+          async ({ data, gaps }) => {
+            for (const [i, gap] of gaps.entries()) {
+              await new Promise((r) => setTimeout(r, gap));
+              window.dispatchEvent(new MessageEvent('message', { data }));
+              if (i === 2) {
+                document.querySelector<HTMLButtonElement>('button.go-current')!.click();
+              }
+            }
+          },
+          { data: message, gaps },
+        );
+        // Later refreshes, the watch's own included, may come meanwhile.
+        let found = { off: Infinity, drawn: 0 };
+        await until(
+          async () => {
+            found = { off: (await cardPlace(DRAFT)).off, drawn: await drawn() };
+            return found.off < 2 && found.drawn === links;
+          },
+          5000,
+        ).catch(() =>
+          assert.fail(
+            `round ${round}: the step is ${found.off.toFixed(0)} px from the centre with ${found.drawn} of ${links} links drawn; ` +
+              'want it centred, under 2 px, with every link drawn',
+          ),
+        );
+      }
+    } finally {
+      await click('controls', 'abandon');
+      await shows(id, 'abandoned');
+    }
+  });
+
   it('survivesWatchRestart: the run and the canvas go on after watch is killed', async () => {
     const id = await launch();
     const driver = (await status(id)) as RunView & { pid: number };

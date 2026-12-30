@@ -15,6 +15,7 @@ On `main`, and in the betas, `v1.0.2-beta.N`, which you install by name:
 - The review cycle: a finding no file edit can fix no longer loops, a problem found during a fix gets its decision, and a fix round can correct a wrong line in any section (#326, #338, #344).
 - Runs blocked by a dirty worktree or branch can be recovered, and the run screens show the issue and a readable start time (#319, #320).
 - A contract change says what changes for users before it asks them (#321).
+- On the Run screen, refreshes close together no longer take away the links between the steps or stop **Go to current step** from moving the canvas ([issue 3](https://github.com/lbardelli/prodcaptain/issues/3) of this repository).
 
 ## v1.0.1 — 2026-12-29
 

@@ -412,7 +412,8 @@ function JourneyCanvas({ graph, selected, onSelect }: { graph?: JourneyGraph; se
   }
   const nodes = graph.nodes.map((n): JourneyNode => {
     const { x, y, width, height } = boxes.get(n.id)!;
-    return { id: n.id, type: 'journey', position: { x, y }, width, height, data: { node: n, selected: !!n.step && n.step === selected, onSelect } };
+    // Measured at the size it is drawn at, as on the Run screen (issue 3).
+    return { id: n.id, type: 'journey', position: { x, y }, width, height, measured: { width, height }, data: { node: n, selected: !!n.step && n.step === selected, onSelect } };
   });
   const edges = graph.edges.map((e) => ({ id: `${e.from} ${e.to}`, source: e.from, target: e.to, focusable: false }));
   return (
