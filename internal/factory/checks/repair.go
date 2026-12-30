@@ -104,7 +104,8 @@ func tempRefused(output string) bool {
 		if !containsAny(line, "operation not permitted", "permission denied", "could not create", "failed to create") {
 			continue
 		}
-		if containsAny(line, "/tmp", "/var/folders", "java.io.tmpdir", "temporary", "tmpdir") {
+		// Java's File.createTempFile, which ignores TMPDIR, names no path.
+		if containsAny(line, "/tmp", "/var/folders", "java.io.tmpdir", "temporary", "tmpdir", "java.io.ioexception: operation not permitted") {
 			return true
 		}
 	}
@@ -158,7 +159,7 @@ func useCheckHomeTemp(e repairEnv) (repairResult, error) {
 		return repairResult{}, err
 	}
 	opt := "-Djava.io.tmpdir=" + dir
-	return repairResult{changed: true, env: []string{"JAVA_TOOL_OPTIONS=" + opt, "GRADLE_OPTS=" + opt, "TMP=" + dir, "TEMP=" + dir}}, nil
+	return repairResult{changed: true, env: []string{"JAVA_TOOL_OPTIONS=" + opt, sandbox.GradleOpts + " " + opt, "TMP=" + dir, "TEMP=" + dir}}, nil
 }
 
 // emptyCheckHome gives the check a fresh environment: the check home is safe

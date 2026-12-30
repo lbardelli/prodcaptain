@@ -131,6 +131,11 @@ func TestSetupDiagnosisIsCodeWhenNothingWasRepaired(t *testing.T) {
 			wantNext: NetworkHint,
 		},
 		{
+			name:     "Gradle's local socket refused",
+			command:  "echo '   > java.net.SocketException: Operation not permitted'; exit 1",
+			wantNext: NetworkHint,
+		},
+		{
 			name:     "go's name lookup refused",
 			command:  "echo 'dial tcp: lookup proxy.golang.org: no such host'; exit 1",
 			wantNext: NetworkHint,

@@ -65,6 +65,22 @@ func TestSetupFailureIsRepairedAndRemembered(t *testing.T) {
 	}
 }
 
+// The words of a refused temp folder, as real tools print them.
+func TestTempRefused(t *testing.T) {
+	t.Parallel()
+	for output, want := range map[string]bool{
+		// Gradle 8.14, where File.createTempFile is refused.
+		"> java.io.IOException: Operation not permitted":                        true,
+		"mktemp: mkstemp failed on /var/folders/x/T/a: Operation not permitted": true,
+		"java.io.IOException: Stream closed":                                    false,
+		"open /Users/someone/file: operation not permitted":                     false,
+	} {
+		if got := tempRefused(output); got != want {
+			t.Errorf("tempRefused(%q) = %v; want %v", output, got, want)
+		}
+	}
+}
+
 // A repair never changes a check's command: when only a new command would
 // work, the run records a proposal, and the failure goes to the coding agent.
 func TestRepairProposesACommandChange(t *testing.T) {

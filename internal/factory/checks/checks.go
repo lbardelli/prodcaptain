@@ -336,7 +336,7 @@ func socketPermissionDenied(line string) bool {
 	return !strings.Contains(line, "unix") &&
 		(strings.Contains(line, "connect eperm") ||
 			strings.Contains(line, "operation not permitted") &&
-				(strings.Contains(line, "connect") || strings.Contains(line, "listen") || strings.Contains(line, "bind")))
+				(strings.Contains(line, "connect") || strings.Contains(line, "socketexception") || strings.Contains(line, "listen") || strings.Contains(line, "bind")))
 }
 
 // lookupFailed is a failed name lookup in the full form a tool prints it,

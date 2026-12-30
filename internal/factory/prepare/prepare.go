@@ -98,9 +98,11 @@ func Detect(worktree string, o Options) (Plan, error) {
 	}
 	// add plans a step that generates files in the worktree only when git
 	// ignores each of them: a commit never carries what preparation made.
+	// Each is a folder, and git matches a pattern such as node_modules/ to
+	// one that doesn't exist yet only by a path that ends in a slash.
 	add := func(s Step, generated ...string) {
 		for _, g := range generated {
-			if o.Ignored == nil || !o.Ignored(g) {
+			if o.Ignored == nil || !o.Ignored(g) && (have(g) || !o.Ignored(g+"/")) {
 				p.Requirements = append(p.Requirements, "Run `"+s.Command+"` yourself: git doesn't ignore "+g+", so ProdCaptain doesn't generate it where a commit could carry it.")
 				return
 			}
@@ -225,7 +227,8 @@ func (p Plan) Versions() string {
 
 var safeDir = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
 
-// projectDirs are the worktree's root and its folders one level down.
+// projectDirs are the worktree's root, its folders one level down, and the
+// native projects in those: an Expo app in app/ generates app/android.
 func projectDirs(worktree string) ([]string, error) {
 	dirs := []string{"."}
 	entries, err := os.ReadDir(worktree)
@@ -238,6 +241,11 @@ func projectDirs(worktree string) ([]string, error) {
 			continue
 		}
 		dirs = append(dirs, n)
+		for _, native := range []string{"android", "ios"} {
+			if info, err := os.Stat(filepath.Join(worktree, n, native)); err == nil && info.IsDir() {
+				dirs = append(dirs, n+"/"+native)
+			}
+		}
 	}
 	return dirs, nil
 }
