@@ -100,8 +100,10 @@ func TestStacksFreshUpgradedAndWithoutTheirVerifier(t *testing.T) {
 			if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "the delivery is pending") {
 				t.Fatalf("a required check with no verifier: %+v, %v; want blocked, with the delivery pending", res.Outcome, err)
 			}
-			if _, err := os.Stat(filepath.Join(f.in.RunDir, pendingDir, pendingPatch)); err != nil {
-				t.Errorf("the patch is not saved: %v", err)
+			// The saved patch holds the worktree's change.
+			if patch, err := os.ReadFile(filepath.Join(f.in.RunDir, pendingDir, pendingPatch)); err != nil ||
+				!strings.Contains(string(patch), "feature.txt") || !strings.Contains(string(patch), "+the patch") {
+				t.Errorf("the saved patch %q, %v; want it to add feature.txt with \"the patch\"", patch, err)
 			}
 			if status := gittest.Git(t, wt, "status", "--porcelain"); strings.TrimSpace(status) != "" {
 				t.Errorf("the worktree after the park holds %q; want it clean, for the project's next run", status)

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
 )
@@ -71,14 +70,18 @@ func checkRuntime(ctx context.Context, e Env) Result {
 		if err != nil || rt == nil {
 			continue
 		}
+		// The install advice is the problem's fix, said once: never also in
+		// its message.
 		vm, err := lima.New(e.Home, p.ID, e.Getenv)
 		if err != nil {
-			res.Problems = append(res.Problems, Problem{Message: fmt.Sprintf("project %s has a runtime, and Lima %s or later is not installed: %v", p.ID, agentcli.MinLimaVersion, err), Fix: lima.InstallFix})
+			ref := lima.NotInstalled(err)
+			res.Problems = append(res.Problems, Problem{Message: "project " + p.ID + ": " + ref.Reason, Fix: ref.Next})
 			continue
 		}
 		version, err := vm.CheckVersion(ctx)
 		if err != nil {
-			res.Problems = append(res.Problems, Problem{Message: "project " + p.ID + ": " + err.Error(), Fix: lima.InstallFix})
+			ref := lima.NotInstalled(err)
+			res.Problems = append(res.Problems, Problem{Message: "project " + p.ID + ": " + ref.Reason, Fix: ref.Next})
 			continue
 		}
 		if e.RunDir != "" {

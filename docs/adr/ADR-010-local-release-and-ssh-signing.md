@@ -49,7 +49,8 @@ supersedes: null
   - comes from a clean tree.
 - **No Apple notarization.** Installs and updates download with `gh`. `prodcaptain update` verifies the SSH signature and the sha256, then renames the new binary into place.
 - **The VSIX is embedded in the signed binary,** and `prodcaptain extension install` installs it.
-- **Acceptance** runs with the candidate binary, against the exact bytes built. `publish` refuses unless the acceptance report names the same sha256. The targets are in [architecture, Release, signing and acceptance](../architecture.md#release-signing-and-acceptance) (D14).
+- **Acceptance** runs with the candidate binary, against the exact bytes built. For a full release (`vX.Y.Z`), `publish` refuses unless the acceptance report names the same sha256. The targets are in [architecture, Release, signing and acceptance](../architecture.md#release-signing-and-acceptance) (D14).
+- **Pre-releases.** A beta (`vX.Y.Z-beta.N`) and a test release (`vX.Y.Z-test.N`) are built and signed like a release. They are published as GitHub pre-releases with no acceptance report, and `prodcaptain update` installs one only when it is named. A beta stays, for people to try a release before its acceptance; a test release exists only to test update and rollback, and is deleted afterwards.
 
 ## Consequences
 
@@ -72,4 +73,5 @@ All are rejected, by the operator's no-recurring-cost decision.
 ## Approval record
 
 - Proposed: 2026-12-14, project inception (`contract-doc-update`).
+- Amended: 2026-12-30, to record betas and test releases, which are published as pre-releases without an acceptance report (#373).
 - Accepted: pending the operator's approval of the PR.

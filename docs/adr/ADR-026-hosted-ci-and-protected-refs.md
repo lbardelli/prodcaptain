@@ -32,11 +32,11 @@ supersedes: ADR-010 (in part)
 
 - **CI on every pull request.** `.github/workflows/ci.yml` runs vet, the Go tests, the secret scan and the extension's tests on macOS arm64, and `govulncheck` and the workflow linters on Linux. The leak check stays on the operator's Mac, because its terms name private projects.
 - **CI holds nothing worth stealing.** No secret, a read-only token, `pull_request` and never `pull_request_target`, and every action pinned by commit.
-- **Releases are still built, accepted, signed and published on the operator's Mac.** `.github/workflows/verify-release.yml` only checks a published release, with `main`'s script and keys: the tag's signature, the files, their signature and checksum, the binary's commit and the acceptance report. It runs on publication, and every week on the latest release.
+- **Releases are still built, accepted, signed and published on the operator's Mac.** `.github/workflows/verify-release.yml` only checks a published release, with `main`'s script and keys: the tag's signature, the files, their signature and checksum, the binary's commit and, for a full release, the acceptance report. It runs on publication, and every week on the latest full release, or, while there is none, on the newest published beta.
 - **Rulesets,** kept as files in `.github/rulesets/` and applied by `.github/protect.sh`:
   - `main` changes only through a pull request, with no force push or deletion, and nobody bypasses it;
   - once the repository is public, `CI result` must pass;
-  - only an admin creates a `v*` tag, and nobody moves or deletes one, test tags aside.
+  - only an admin creates a `v*` tag, and nobody moves or deletes one, test tags aside: a beta's tag is protected like a release's.
 - **Immutable releases.** The files and tag of a release published from now on can't change.
 - **Three shell scripts are an exception to D11** (no shell scripts and no `jq`): `.github/protect.sh`, which the operator runs to apply the repository settings; `.github/verify-release.sh`, which `verify-release.yml` or anyone with a checkout runs to check a release; and `docs/maintainers/wiki-publish.sh`, which the operator runs to publish the wiki pages. They only call `git`, `gh` and other command-line tools, and no binary, workflow, skill or check of ProdCaptain runs them. Any other script still has to be Go.
 - **No approving review is required,** because GitHub doesn't let the operator, who works alone, approve their own pull request.
@@ -58,4 +58,5 @@ supersedes: ADR-010 (in part)
 
 - Proposed: 2026-12-28, at the operator's request to secure the repository before opening it.
 - Amended: 2026-12-29, to record the exception to D11 and what it supersedes in ADR-010, as the documentation triage of v1.0.1 found (#303, #304).
+- Amended: 2026-12-30, so that the weekly check verifies the newest beta while there is no full release, and to say that a beta's tag is protected (#373).
 - Accepted: pending the operator's approval of the PR.

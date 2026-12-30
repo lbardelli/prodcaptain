@@ -23,6 +23,7 @@ import (
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/profile"
 )
 
 // The tests use real git with bare remotes, real SSH keys made with
@@ -975,6 +976,19 @@ func TestBuildRefusesWithoutRequiredCheck(t *testing.T) {
 				t.Fatalf("build with a required check: %v", err)
 			}
 		})
+	}
+}
+
+// The CLIs named for the live tests never reach a check: its own tests put
+// stand-ins on PATH, which a real CLI named in the tool's environment would
+// override.
+func TestChecksGetNoLiveCLIs(t *testing.T) {
+	t.Parallel()
+	dir := repo(t, "", nil)
+	tl := tool(dir, "PRODCAPTAIN_CLAUDE=/opt/claude/bin/claude", "PRODCAPTAIN_CODEX=/opt/codex/bin/codex")
+	checks := []profile.Check{{ID: "unit", Command: `test -z "$PRODCAPTAIN_CLAUDE$PRODCAPTAIN_CODEX"`, Required: true, TimeoutS: 60}}
+	if err := tl.runChecks(context.Background(), checks, "HEAD"); err != nil {
+		t.Fatalf("a check that fails when PRODCAPTAIN_CLAUDE or PRODCAPTAIN_CODEX is set: %v; want it run with both empty", err)
 	}
 }
 

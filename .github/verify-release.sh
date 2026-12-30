@@ -3,7 +3,8 @@
 #
 #   .github/verify-release.sh <owner/repo> [<tag>]
 #
-# Without a tag it checks the latest release. Run it from a checkout of main
+# Without a tag it checks the latest full release, or the newest published
+# beta while there is none. Run it from a checkout of main
 # with its whole history. It needs gh, git, ssh-keygen, go and jq.
 set -euo pipefail
 
@@ -16,9 +17,14 @@ signer=prodcaptain-release
 fail() { echo "verify-release: $*" >&2; exit 1; }
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
-# With no tag, the latest release, or the newest beta while there is none.
-[ -n "$tag" ] || tag=$(gh api "repos/$repo/releases/latest" --jq .tag_name 2>/dev/null) ||
-  tag=$(gh api "repos/$repo/releases?per_page=1" --jq '.[0].tag_name')
+# With no tag, the latest full release, or the newest published beta while
+# there is none: never a test release or a draft.
+if [ -z "$tag" ]; then
+  tag=$(gh api "repos/$repo/releases/latest" --jq .tag_name 2>/dev/null) ||
+    tag=$(gh api "repos/$repo/releases?per_page=100" \
+      --jq '[.[] | select((.draft | not) and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-beta\\.[1-9][0-9]*$")))][0].tag_name // empty')
+  [ -n "$tag" ] || fail "there is no full release and no published beta to check; name a tag"
+fi
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|test)\.[1-9][0-9]*)?$ ]] || fail "$tag is not a release tag"
 pre_release=${BASH_REMATCH[1]}
 
