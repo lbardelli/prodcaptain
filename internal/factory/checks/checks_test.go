@@ -707,6 +707,7 @@ func TestNetworkFailureHint(t *testing.T) {
 		{"go: downloading x\ndial tcp: lookup proxy.golang.org: no such host", true},
 		{"nc: connectx to 1.1.1.1 port 443 (tcp) failed: Operation not permitted", true},
 		{"npm error code ENOTFOUND", true},
+		{"Caused by: java.net.UnknownHostException: services.gradle.org", true},
 		{"curl: (6) Could not resolve host: example.com", true},
 		{"curl: (7) Failed to connect to 1.1.1.1 port 443 after 0 ms: Couldn't connect to server", true},
 		{"--- FAIL: TestX\n    x_test.go:9: got 1, want 2", false},
@@ -718,6 +719,26 @@ func TestNetworkFailureHint(t *testing.T) {
 		if got := networkFailure(c.output); got != c.want {
 			t.Errorf("networkFailure(%q) = %v; want %v", c.output, got, c.want)
 		}
+	}
+}
+
+// A setup diagnosis stands only when its repair changes the result.
+func TestSetupDiagnosisStands(t *testing.T) {
+	t.Parallel()
+	gradle := "java.net.UnknownHostException: services.gradle.org"
+	setup := classifyOutput(gradle, false)
+	if setup.Class != ClassSetup || setup.Why == "" {
+		t.Errorf("classifyOutput(gradle) = %+v; want setup with a reason", setup)
+	}
+	if c := classifyOutput("--- FAIL: TestX\n x_test.go:9: got 1, want 2", false); c.Class != ClassCode {
+		t.Errorf("a failing assertion = %+v; want code", c)
+	}
+	assertion := "--- FAIL: TestDial\n x_test.go:9: want error no such host, got nil"
+	if c := Stands(setup, true, assertion, false); c.Class != ClassCode {
+		t.Errorf("same failure after repair, mentioning a network error: %+v; want code", c)
+	}
+	if c := Stands(setup, true, "ok", false); c.Class != ClassSetup {
+		t.Errorf("repair changed the result: %+v; want setup", c)
 	}
 }
 

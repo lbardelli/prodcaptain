@@ -51,6 +51,9 @@ type Outcome struct {
 	Status   string `json:"status"`
 	Output   string `json:"output,omitempty"`
 	Next     string `json:"next,omitempty"`
+	// Class is a failed check's class, setup or code, and Why the reason.
+	Class string `json:"class,omitempty"`
+	Why   string `json:"why,omitempty"`
 	// Skipped are its skipped tests, known or unknown, when it ran (#289);
 	// absent for the secret scan and a check that doesn't apply.
 	Skipped *gotest.Skips `json:"skipped,omitempty"`
@@ -125,7 +128,7 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	}
 	if len(list) > 0 {
 		// Before the checks, the run prepares what they need (#348).
-		if err := r.prepare(ctx, in, home, p); err != nil {
+		if err := r.prepare(ctx, in, home, p, nil); err != nil {
 			return steps.Result{}, err
 		}
 	}
@@ -225,6 +228,14 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 			if err != nil {
 				return steps.Result{}, err
 			}
+			if refused == nil && got.status == StatusFail && got.class.Class == ClassSetup && len(c.Devices) == 0 {
+				// A setup diagnosis stands only when its repair changes the
+				// result (#354): repair, run the check again, and a check that
+				// fails the same way goes to the coding agent as a code failure.
+				if got, err = r.settle(ctx, in, home, p, tr, c, tasks, spec, outPath, got); err != nil {
+					return steps.Result{}, err
+				}
+			}
 			if refused != nil {
 				if required[c.ID] {
 					// A required check that can't run is never a pass, nor its
@@ -256,6 +267,9 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 			}
 			res.Status, res.Exit, res.DurationMS, res.OutputTailPath = got.status, got.exit, got.duration, &outPath
 			line.Output, line.Next = outPath, got.next
+			if got.status == StatusFail {
+				line.Class, line.Why = got.class.Class, got.class.Why
+			}
 			// Its skipped tests (#289): unknown when its setup failed, as
 			// the check didn't run.
 			skips := gotest.Unknown("the check didn't run, as its setup failed")
