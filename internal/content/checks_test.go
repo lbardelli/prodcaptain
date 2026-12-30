@@ -1,6 +1,7 @@
-// Package prodcaptain's tests are factory checks on the whole module: its
-// dependencies, its build and its formatting.
-package prodcaptain
+// Package content_test checks the whole module: the content it embeds, its
+// dependencies, its build and its formatting. Its tests are outside the root
+// package, so the root holds no test files.
+package content_test
 
 import (
 	"bytes"
@@ -37,10 +38,14 @@ var (
 	}
 )
 
+// moduleRoot is the module's root, from this package's folder.
+var moduleRoot = filepath.Join("..", "..")
+
 // goCmd runs the go command in the module root and returns its output.
 func goCmd(t *testing.T, env []string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("go", args...)
+	cmd.Dir = moduleRoot
 	cmd.Env = append(os.Environ(), env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -104,12 +109,12 @@ func TestBuildNoCgo(t *testing.T) {
 func TestGofmt(t *testing.T) {
 	t.Parallel()
 	var unformatted []string
-	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(moduleRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if path != "." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
+			if path != moduleRoot && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
 				return filepath.SkipDir
 			}
 			return nil

@@ -1,4 +1,4 @@
-package prodcaptain
+package content_test
 
 import (
 	"encoding/json"
@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"prodcaptain"
 )
 
 // The shipped content: the imported skills and schemas (docs/imports.md),
@@ -36,7 +38,7 @@ var (
 // names lists a folder of Content, sorted.
 func names(t *testing.T, dir string) []string {
 	t.Helper()
-	entries, err := fs.ReadDir(Content, dir)
+	entries, err := fs.ReadDir(prodcaptain.Content, dir)
 	if err != nil {
 		t.Fatalf("Content has no %s: %v", dir, err)
 	}
@@ -55,7 +57,7 @@ func TestContentSkills(t *testing.T) {
 	}
 	for _, name := range wantSkills {
 		p := path.Join("skills", name, "SKILL.md")
-		if data, err := fs.ReadFile(Content, p); err != nil || len(data) == 0 {
+		if data, err := fs.ReadFile(prodcaptain.Content, p); err != nil || len(data) == 0 {
 			t.Errorf("%s: %d bytes, err %v; want a non-empty file", p, len(data), err)
 		}
 	}
@@ -216,11 +218,11 @@ func TestOperativeLinesSkipFencedTemplates(t *testing.T) {
 // operator defers, which no template or production-requirements line holds.
 func TestSkillsAlwaysProductReady(t *testing.T) {
 	t.Parallel()
-	err := fs.WalkDir(Content, "skills", func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(prodcaptain.Content, "skills", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		data, err := fs.ReadFile(Content, p)
+		data, err := fs.ReadFile(prodcaptain.Content, p)
 		if err != nil {
 			return err
 		}
@@ -239,7 +241,7 @@ func TestSkillsAlwaysProductReady(t *testing.T) {
 		"project-shape", "implementation-plan", "implementation-plan-review",
 	} {
 		p := path.Join("skills", name, "SKILL.md")
-		data, err := fs.ReadFile(Content, p)
+		data, err := fs.ReadFile(prodcaptain.Content, p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -257,7 +259,7 @@ func TestContentSchemas(t *testing.T) {
 	}
 	for _, name := range wantSchemas {
 		p := path.Join("schemas", name)
-		data, err := fs.ReadFile(Content, p)
+		data, err := fs.ReadFile(prodcaptain.Content, p)
 		if err != nil {
 			t.Errorf("%s: %v", p, err)
 			continue

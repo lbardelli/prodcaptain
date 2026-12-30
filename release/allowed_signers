@@ -1,7 +1,7 @@
 # The release key's public half (ADR-010). `go run ./tools/release` verifies
 # every release tag and checksums.txt against the keys in this file, and
-# refuses while it holds none. Add the one line that docs/user-guide.md,
-# Repository settings, gives:
+# refuses while it holds none. Add the one line that
+# docs/maintainers/releasing.md, under The release key, gives:
 #
 #   prodcaptain-release namespaces="git,prodcaptain-release" ssh-ed25519 AAAA... prodcaptain-release
 prodcaptain-release namespaces="git,prodcaptain-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAtbJ3EZCMM8nxWtllm9SkVBvAfIPsiZ1B7aj/kyP9sh prodcaptain-release

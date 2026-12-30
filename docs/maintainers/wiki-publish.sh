@@ -1,7 +1,7 @@
 #!/bin/sh
-# Publishes docs/wiki/ to the repository's GitHub Wiki. See docs/wiki-maintenance.md.
+# Publishes docs/wiki/ to the repository's GitHub Wiki. See docs/maintainers/wiki-maintenance.md.
 #
-#   sh docs/wiki-publish.sh <source ref> <release tag>
+#   sh docs/maintainers/wiki-publish.sh <source ref> <release tag>
 #
 # The source ref holds the pages. Links to other documents go to the release
 # tag. It works in a temporary folder and leaves the checkout as it is. It shows

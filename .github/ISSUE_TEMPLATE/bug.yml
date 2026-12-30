@@ -1,0 +1,67 @@
+name: Bug report
+description: Something ProdCaptain does wrong, or a step of the documentation that doesn't work.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Don't paste credentials, tokens, keys or private code** in this issue: anyone who can read this repository can read it. Remove them from every output below, and don't attach a run's folder.
+
+        A security problem goes to the private report form instead, as [SECURITY.md](https://github.com/lbardelli/prodcaptain/blob/main/SECURITY.md) says. Never report it here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what ProdCaptain did instead. Copy an error message as text.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The commands you ran or the buttons you pressed, in order, from a state someone else can reach.
+      placeholder: |
+        1. prodcaptain run develop-issue issue=12 --wait
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `prodcaptain version`.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `prodcaptain doctor`
+      description: Run it in the project's checkout. Check it for names or paths you don't want to publish, and replace them.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - Command line
+        - VS Code extension
+        - Both
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: run
+    attributes:
+      label: Run ID and status
+      description: For a run that failed or stopped, its ID and the status or error kind it shows. Leave it empty otherwise.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: This issue holds no credentials, tokens, keys or private code.
+          required: true
+        - label: I searched the open issues and found none for this bug.
+          required: true

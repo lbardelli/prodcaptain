@@ -1,4 +1,4 @@
-package prodcaptain
+package content_test
 
 import (
 	"io/fs"
@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"prodcaptain"
 	"prodcaptain/internal/engine/flowctl"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
@@ -54,7 +55,7 @@ func TestNoEmbeddedConditionReadsBlocker(t *testing.T) {
 	// Walk the whole tree with the catalog's extension rule, so a nested or
 	// .yml workflow is checked too.
 	var files []string
-	err := fs.WalkDir(Content, "workflows", func(file string, entry fs.DirEntry, err error) error {
+	err := fs.WalkDir(prodcaptain.Content, "workflows", func(file string, entry fs.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() && workflowcatalog.HasYAMLExtension(file) {
 			files = append(files, file)
 		}
@@ -64,7 +65,7 @@ func TestNoEmbeddedConditionReadsBlocker(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range files {
-		data, err := fs.ReadFile(Content, file)
+		data, err := fs.ReadFile(prodcaptain.Content, file)
 		if err != nil {
 			t.Fatal(err)
 		}

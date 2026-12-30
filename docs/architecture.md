@@ -56,7 +56,7 @@ How it works:
 - **Providers.**
   - Agents run on the operator's own Claude and ChatGPT subscriptions, each signed in through its CLI. API billing is refused unless the profile allows it.
   - Each provider can have up to three accounts (operator, 2026-12-14). The terms risk is in [SA Risks](2026-12-14-prodcaptain-solution-architecture.md#risks-and-operational-notes).
-- **No throwaway code** (D11). All repository code and tooling is Go, except `vscode/`. There are no shell scripts and no `jq`, except three maintenance scripts that no binary, workflow, skill or check of ProdCaptain runs: `.github/protect.sh`, `.github/verify-release.sh`, which also uses `jq`, and `docs/wiki-publish.sh` ([ADR-026](adr/ADR-026-hosted-ci-and-protected-refs.md)).
+- **No throwaway code** (D11). All repository code and tooling is Go, except `vscode/`. There are no shell scripts and no `jq`, except three maintenance scripts that no binary, workflow, skill or check of ProdCaptain runs: `.github/protect.sh`, `.github/verify-release.sh`, which also uses `jq`, and `docs/maintainers/wiki-publish.sh` ([ADR-026](adr/ADR-026-hosted-ci-and-protected-refs.md)).
 
 ## Runtime model
 
@@ -700,7 +700,7 @@ The webview:
   - **The layout.** The header holds the status, Stop, Abandon… and More actions. The next-step bar sits below it, and the tabs This step, Output and Variables sit on the right.
   - **The Journeys screen.** It draws a journey's graph on the same canvas as the journey builder, read-only.
   - **Narrow panels.** In a narrow panel, each screen is one column, and the Run screen's Steps becomes a tab.
-- **The design system.** The source is `docs/design/ProdCaptain design system.html`, and the rules are in ADR-017:
+- **The design system.** The source is `docs/design/prodcaptain-design-system.html`, and the rules are in ADR-017:
   - **Colours.** One token file. The neutral tokens map to the editor theme's `--vscode-*` colours. Only blue (ProdCaptain working), amber (the operator's turn) and danger are ProdCaptain's own.
   - **Fonts.** The editor's own fonts. Nothing is loaded from the network.
   - **Buttons.** Every button has a word label. An action that can't be undone asks for confirmation. An unavailable action says when it will become available.
@@ -1047,6 +1047,7 @@ prodcaptain/
 │   ├── doctor/             one check registry (doctor, preflight.run, run start), leak check, sandbox self-test
 │   ├── ghx/ gitx/          gh and git wrappers: write pacing, rate-limit handling, test stubs
 │   ├── gotest/             reads go test -json as it streams: the tests' output as text, each test's end, a check's skipped tests (#289)
+│   ├── content/            tests only: the embedded content, the dependencies, the build and the formatting of the whole module
 │   ├── extension/          extension install: writes the root package's embedded VSIX and runs code --install-extension
 │   └── update/             prodcaptain update
 ├── skills/<name>/          OldFactory's skills + ProdCaptain's own (embedded; see imports.md)
@@ -1056,7 +1057,7 @@ prodcaptain/
 ├── vscode/                 package.json, package-lock.json, src/ (shim), webview/ (React), esbuild config, tests
 ├── tools/release/          release tool (not shipped)
 ├── release/allowed_signers public half of the release key (also embedded)
-├── docs/                   brief, journeys, architecture, adr/, plans/, research/, user-guide.md
+├── docs/                   brief, journeys, architecture, adr/, plans/, research/, user-guide.md, wiki/, maintainers/, media/, design/
 └── .github/                dependabot.yml, workflows/ (CI, release verification), rulesets/ and protect.sh (repository settings)
 ```
 
@@ -1091,7 +1092,7 @@ ProdCaptain's checks run twice: on the operator's Mac, and in hosted CI on each 
 - **Local CI** (J1.6, #325; [ADR-029](adr/ADR-029-local-or-hosted-ci.md)). For a project whose run pinned `local`, a pull request from one of the repository's own branches runs none of the hosted jobs whose checks the run certified on the Mac, and the base branch's required check passes only on a passing local result for its exact head, which names the tree it tested and where it ran. A missing, stale or failed result blocks it, with a next action. A pull request from a fork, or from any branch outside the repository, runs every hosted job, whatever its branch name, labels or text, and never a job on the Mac. `doctor` and preflight read whether the repository's one-time setup is done, and name what is missing.
 - **Readiness.** The readiness comment lists these results for the PR's head tree, and the operator merges only at readiness.
 - **The tag.** The release tool runs the full set again on the tagged commit.
-- **Repository settings** (one-time, in the user guide):
+- **Repository settings** (one-time, in `docs/maintainers/releasing.md`):
   - Dependabot alerts on, and `.github/dependabot.yml` for `gomod` and for `npm` in `/vscode`, with grouped updates;
   - the rulesets in `.github/rulesets/` and immutable releases, applied by `.github/protect.sh`;
   - Actions' default `GITHUB_TOKEN` permission set to read-only;
@@ -1375,7 +1376,7 @@ Nothing ships between stages 1 to 7, so their rows ship in release 1.0; the rows
 | #126 | Delivery evidence is recorded; implementation is bound to the technology set | Handoff schema fields `guide_disposition`, `production_evidence` and `release_checks_due`. `develop-gh` and `implement-cr` hand off `blocked` on an out-of-set technology, which parks the run as `blocked`. | 2 |
 | #127 | Review covers the guide and evidence; technology-set findings stay blocking | In the skills, and enforced in Go: `review.select` forces "accepted" for a finding that cites `#technology-set` or `SEC-<n>`; `review.readiness` refuses while one is unresolved; the readiness comment shows the guide disposition and evidence | 2 |
 | #128 | An operator-owned release-readiness issue | `plan-to-issues` drafts one per release increment with the `release` label, blocked by all delivery and closeout items. The Milestone Runner always skips it, whatever `milestone_runner.exclude_labels` holds. | 4, 6 |
-| #129 | The release-readiness handoff is documented | The user guide and this document | 7 |
+| #129 | The release-readiness handoff is documented | `docs/maintainers/releasing.md` (Handing off the release), the user guide's Release readiness, and this document | 7 |
 | #130–#132 | Closeouts: documentation reconciliation, test audit, phase overview | `plan-to-issues` closeout items, per stage of ProdCaptain's own plan | 4, every stage |
 
 ## Security

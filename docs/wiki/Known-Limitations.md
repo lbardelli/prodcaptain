@@ -42,7 +42,7 @@ Start small with them, and watch the first run.
 
 - macOS on Apple silicon only.
 - The program isn't notarized by Apple. A download with `gh` runs as it is. One from a browser needs [an extra step](Install-and-Update.md#install-a-release).
-- Releases are private. Installing and updating need `gh` signed in to an account that can read the repository.
+- Installing and updating need `gh` signed in to an account that can read `lbardelli/prodcaptain` (any account, once the repository is public).
 - `prodcaptain update` doesn't update the VS Code extension or the linked skills. Run their commands after it.
 - One product issue in one repository at a time. No coordinated merge across repositories.
 - One editing run per checkout.

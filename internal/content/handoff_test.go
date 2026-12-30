@@ -1,4 +1,4 @@
-package prodcaptain_test
+package content_test
 
 import (
 	"io/fs"
