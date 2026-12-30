@@ -53,7 +53,9 @@ jobs:
       # longer than a check's time limit to find a tool.
       - run: sudo xcode-select --switch /Library/Developer/CommandLineTools
       - run: go vet ./...
-      - run: go test ./...
+      # GitHub's machine has few cores, and internal/factory alone takes longer
+      # there than go test's default limit of 10 minutes for one package.
+      - run: go test -timeout=30m ./...
       - run: go run ./cmd/prodcaptain secret-scan
 
   extension:

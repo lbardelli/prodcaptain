@@ -463,17 +463,22 @@ func TestRunInterruptedAtTheHandoff(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	for _, c := range []struct {
 		name, shows string
+		resume      string // typed after Ctrl-C, for a lead that waits for a line
 		env         []string
 	}{
-		{"lead starting", `lead starting\.`, []string{leadDelay + "=30s"}},
-		{"command can't start", `terminal taken\.`, []string{leadPause + "=1", terminalCommand + "=" + missing}},
+		// Nothing is typed after Ctrl-C here: it ends the tool, and its
+		// terminal may be gone.
+		{"lead starting", `lead starting\.`, "", []string{leadDelay + "=30s"}},
+		{"command can't start", `terminal taken\.`, "go\r", []string{leadPause + "=1", terminalCommand + "=" + missing}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			s := underTerminal(t, "exit 0", time.Minute, c.env...)
 			s.until(t, regexp.MustCompile(c.shows))
 			s.typ(t, "\x03")
-			s.typ(t, "go\r")
+			if c.resume != "" {
+				s.typ(t, c.resume)
+			}
 			s.ended(t, errInterrupted.Error())
 		})
 	}
