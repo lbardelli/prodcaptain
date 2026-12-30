@@ -1376,7 +1376,7 @@ Nothing ships between stages 1 to 7, so their rows ship in release 1.0; the rows
 | #126 | Delivery evidence is recorded; implementation is bound to the technology set | Handoff schema fields `guide_disposition`, `production_evidence` and `release_checks_due`. `develop-gh` and `implement-cr` hand off `blocked` on an out-of-set technology, which parks the run as `blocked`. | 2 |
 | #127 | Review covers the guide and evidence; technology-set findings stay blocking | In the skills, and enforced in Go: `review.select` forces "accepted" for a finding that cites `#technology-set` or `SEC-<n>`; `review.readiness` refuses while one is unresolved; the readiness comment shows the guide disposition and evidence | 2 |
 | #128 | An operator-owned release-readiness issue | `plan-to-issues` drafts one per release increment with the `release` label, blocked by all delivery and closeout items. The Milestone Runner always skips it, whatever `milestone_runner.exclude_labels` holds. | 4, 6 |
-| #129 | The release-readiness handoff is documented | The user guide and this document | 7 |
+| #129 | The release-readiness handoff is documented | `docs/maintainers/releasing.md` (Handing off the release), the user guide's Release readiness, and this document | 7 |
 | #130–#132 | Closeouts: documentation reconciliation, test audit, phase overview | `plan-to-issues` closeout items, per stage of ProdCaptain's own plan | 4, every stage |
 
 ## Security
