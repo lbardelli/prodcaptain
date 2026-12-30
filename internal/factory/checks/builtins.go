@@ -123,6 +123,12 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if res, done, err := r.restorePending(ctx, in, home, p.ID); err != nil || done {
 		return res, err
 	}
+	if len(list) > 0 {
+		// Before the checks, the run prepares what they need (#348).
+		if err := r.prepare(ctx, in, home, p); err != nil {
+			return steps.Result{}, err
+		}
+	}
 	var vm *lima.Session
 	tr := taskRunner{r: r, home: home, project: p, runDir: in.RunDir, worktree: in.ProjectRoot, vm: func() (*lima.Session, error) {
 		if vm == nil {

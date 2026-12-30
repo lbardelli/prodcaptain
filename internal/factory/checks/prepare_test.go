@@ -1,0 +1,108 @@
+package checks
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/steps"
+)
+
+// prepareFixture is a project whose lockfile asks for `npm ci`, with a
+// stand-in npm and node on PATH that log each call, so no real download
+// happens. permit writes the project's downloads permission.
+func prepareFixture(t *testing.T, permit bool) (f fixture, npmLog string) {
+	t.Helper()
+	f = setup(t, check("ok", "true", true, ""))
+	wt := f.in.ProjectRoot
+	writeFile(t, filepath.Join(wt, "package.json"), "{\"name\": \"demo\"}\n")
+	writeFile(t, filepath.Join(wt, "package-lock.json"), "{}\n")
+	writeFile(t, filepath.Join(wt, ".nvmrc"), "20\n")
+	gittest.Git(t, wt, "add", "-A")
+	gittest.Git(t, wt, "commit", "-q", "-m", "lock")
+	bin := t.TempDir()
+	npmLog = filepath.Join(f.userHome, "npm.log")
+	writeFile(t, filepath.Join(bin, "npm"), "#!/bin/sh\necho \"$@\" >> '"+npmLog+"'\nmkdir -p node_modules\n")
+	writeFile(t, filepath.Join(bin, "node"), "#!/bin/sh\n")
+	for _, n := range []string{"npm", "node"} {
+		if err := os.Chmod(filepath.Join(bin, n), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// node_modules is the project's own ignored folder.
+	writeFile(t, filepath.Join(wt, ".git", "info", "exclude"), "node_modules\n")
+	path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
+	get := f.r.Getenv
+	f.r.Getenv = func(k string) string {
+		if k == "PATH" {
+			return path
+		}
+		return get(k)
+	}
+	f.r.Exe = stub(t, passthrough)
+	if permit {
+		data, err := os.ReadFile(filepath.Join(f.home, "projects", "demo.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(f.home, "projects", "demo.json"),
+			strings.Replace(string(data), `"lifecycle"`, `"permissions": {"downloads": true}, "lifecycle"`, 1))
+	}
+	return f, npmLog
+}
+
+// Before its checks, the run prepares what the lockfile asks for within the
+// project's permission, once while the lockfile and the versions are the
+// same, and never records its own failure as the checks' result (#348).
+func TestRunPreparesBeforeTheChecksWithinPermission(t *testing.T) {
+	t.Parallel()
+	f, npmLog := prepareFixture(t, true)
+	ctx := context.Background()
+	for run := 1; run <= 2; run++ {
+		res, err := f.r.Run(ctx, f.in)
+		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["failed"] != "0" {
+			t.Fatalf("run %d: %+v, %v; want the checks passed after the preparation", run, res, err)
+		}
+	}
+	log, err := os.ReadFile(npmLog)
+	if err != nil || strings.TrimSpace(string(log)) != "ci" {
+		t.Errorf("npm was called as %q (%v); want `npm ci` once, the second run finding it current", log, err)
+	}
+	reqs, err := ReadRequirements(f.home, "demo")
+	if err != nil || len(reqs) != 0 {
+		t.Errorf("the outstanding requirements %+v, %v; want none", reqs, err)
+	}
+
+	// A changed lockfile is prepared again with no operator action.
+	writeFile(t, filepath.Join(f.in.ProjectRoot, "package-lock.json"), "{\"lockfileVersion\": 3}\n")
+	if res, err := f.r.Run(ctx, f.in); err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("after the lockfile changed: %+v, %v", res, err)
+	}
+	if log, _ := os.ReadFile(npmLog); strings.Count(string(log), "ci") != 2 {
+		t.Errorf("npm was called as %q; want `npm ci` again after the lockfile changed", log)
+	}
+}
+
+// With no downloads permission nothing is downloaded: the run records one
+// outstanding requirement, once, and the checks still run and decide their
+// own result, as a check that didn't run is never a pass.
+func TestPreparationNeverDownloadsWithoutPermission(t *testing.T) {
+	t.Parallel()
+	f, npmLog := prepareFixture(t, false)
+	ctx := context.Background()
+	for run := 1; run <= 2; run++ {
+		if res, err := f.r.Run(ctx, f.in); err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("run %d: %+v, %v", run, res, err)
+		}
+	}
+	if _, err := os.Stat(npmLog); err == nil {
+		t.Errorf("npm ran without the downloads permission")
+	}
+	reqs, err := ReadRequirements(f.home, "demo")
+	if err != nil || len(reqs) != 1 || reqs[0].Check != prepareCheck || !strings.Contains(reqs[0].Text, "Allow downloads") {
+		t.Fatalf("the outstanding requirements %+v, %v; want the one downloads requirement, once", reqs, err)
+	}
+}
