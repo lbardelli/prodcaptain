@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: 163
-evidence: docs/design/ProdCaptain design system.html
+evidence: docs/design/prodcaptain-design-system.html
 supersedes: ADR-007 (in part: the native TreeView sidebar and the four-screen router)
 ---
 
@@ -22,7 +22,7 @@ It replaces two parts of [ADR-007](ADR-007-extension-stack.md): the native TreeV
 ## Context
 
 - **Operators can't find the next action.** Stage 4's verification (#59) closed with "the user never know were to go". #60 fixed the worst screens, but each screen still places its actions differently.
-- **The design system answers it.** The design in `docs/design/ProdCaptain design system.html` has four rules:
+- **The design system answers it.** The design in `docs/design/prodcaptain-design-system.html` has four rules:
   - **Colour.** Blue is ProdCaptain working; amber is the person's turn.
   - **Next step.** Every run opens with one sentence and one button for what to do now.
   - **Buttons.** Buttons carry words; an icon never replaces a label.

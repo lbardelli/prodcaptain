@@ -29,7 +29,7 @@ That way nobody spends time on a change that can't be merged.
 | `vscode/` | The VS Code extension, in TypeScript: `src/`, the webviews in `webview/`, and `test/unit/` and `test/integration/` |
 | `workflows/`, `skills/`, `schemas/` | Content the program ships: the workflows, the agents' skills and the JSON schemas |
 | `embed.go`, `vsix_dev.go`, `vsix_release.go` | The root package, which embeds that content, and the extension in a release build. Go embeds only files below the package that names them, so these stay in the root |
-| `*_test.go` in the root | Tests of the whole module: the embedded content, the shipped workflows' gates, the dependency allowlist and formatting. They are in the root package because they test what it embeds, unexported names included |
+| `internal/content/` | Tests of the whole module: the embedded content, the shipped workflows' gates, the dependency allowlist and formatting |
 | `testdata/` | The workflows of each release, the extension's view-model fixtures and the `watch` fixtures |
 | `tools/` | `tools/release`, which builds and publishes a release, and `tools/startcost` |
 | `release/` | `allowed_signers`, the keys that sign releases |
@@ -54,7 +54,7 @@ To build the binary and try it, follow the user guide's [Building and installing
 
 ```sh
 go test ./internal/update -run TestUpdate -v      # one package, the tests whose name matches
-go test . -run TestGofmt -v                        # a test of the whole module, in the root
+go test ./internal/content -run TestGofmt -v       # a test of the whole module
 ```
 
 One package takes a few seconds. For the extension, compile it, then run one unit test file:

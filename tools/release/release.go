@@ -258,7 +258,7 @@ func (t *Tool) Build(ctx context.Context, name string) error {
 		return err
 	}
 	if _, err := os.Stat(t.Key); err != nil {
-		return refuse("make the release key, as docs/user-guide.md says under Repository settings, or name it with -key",
+		return refuse("make the release key, as docs/maintainers/releasing.md says under The release key, or name it with -key",
 			"the release key %s can't be read: %v", t.Key, err)
 	}
 	repo, checks, err := t.project()
@@ -460,7 +460,7 @@ func (t *Tool) signedTag(ctx context.Context, tag string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	addKey := "add the release key to " + allowedSigners + ", as docs/user-guide.md says under Repository settings, and tag a commit that holds it"
+	addKey := "add the release key to " + allowedSigners + ", as docs/maintainers/releasing.md says under The release key, and tag a commit that holds it"
 	committed, err := gitx.Repo{Dir: t.Dir, Env: t.Env}.Run(ctx, "cat-file", "blob", commit+":"+allowedSigners)
 	if err != nil {
 		return "", refuse(addKey, "the tag %s's commit has no %s", tag, allowedSigners)

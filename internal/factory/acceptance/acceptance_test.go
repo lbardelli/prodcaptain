@@ -886,18 +886,18 @@ func TestRunImportsAProdCaptainProfile(t *testing.T) {
 	}
 }
 
-// The guide's sample spec passes the spec check, covers every journey, and
+// The release procedure's sample spec passes the spec check, covers every journey, and
 // gives each workflow the parameters it requires, and no other.
 func TestGuideSampleSpec(t *testing.T) {
-	guide, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "user-guide.md"))
+	guide, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "maintainers", "releasing.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, section, _ := strings.Cut(string(guide), "\n### Release acceptance\n")
+	_, section, _ := strings.Cut(string(guide), "\n## Release acceptance\n")
 	_, sample, _ := strings.Cut(section, "\n```json\n")
 	sample, _, found := strings.Cut(sample, "\n```\n")
 	if !found {
-		t.Fatal("the guide's Release acceptance section has no sample spec")
+		t.Fatal("docs/maintainers/releasing.md's Release acceptance section has no sample spec")
 	}
 	file := filepath.Join(t.TempDir(), SpecName)
 	writeFiles(t, filepath.Dir(file), map[string]string{SpecName: sample})
