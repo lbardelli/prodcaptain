@@ -42,6 +42,16 @@ func TestSetupReviewGivesTheViewItsButtonsAndAnswers(t *testing.T) {
 	if r := setupResult(t, w.call(t, "setup", "--review")); len(r.Missing) != 1 || r.Missing[0].Deliveries == nil {
 		t.Errorf("missing = %+v; want its deliveries as an empty list", r.Missing)
 	}
+	// A run that waits for hosted CI, after its checks, is continued by the
+	// project's fix once hosted_ci is allowed (J1.8): its answer has no --for,
+	// which only a run blocked on setup takes.
+	writeSetupFile(t, w, `{"version": 1, "requirements": [{"text": "running the failed jobs again uses GitHub-hosted CI, and the project's permissions don't allow hosted_ci; allow it with `+
+		"`prodcaptain setup --allow=hosted_ci`"+`.", "check": "hosted-ci", "permission": "hosted_ci", "deliveries": [{"run": "run-6", "since": "2026-12-01T00:00:00Z"}]}]}`)
+	if r := setupResult(t, w.call(t, "setup", "--review")); len(r.Missing) != 1 || len(r.Missing[0].Answers) != 2 ||
+		r.Missing[0].Answers[0].ID != "allow_hosted_ci" || !slices.Equal(r.Missing[0].Answers[0].Argv, []string{"setup", "--allow=hosted_ci", "--fix"}) ||
+		r.Missing[0].Answers[0].Params != nil || r.Missing[0].Answers[1].Params != nil {
+		t.Errorf("hosted CI answers = %+v; want Allow hosted_ci, then the project's fix, with no --for", r.Missing)
+	}
 	writeSetupFile(t, w, `{"version": 1, "requirements": [
   {"text": "pip can't download the project's packages; allow downloads with `+"`prodcaptain setup --allow=downloads`"+`.", "check": "pytest",
    "deliveries": [{"run": "run-7", "issue": "12", "since": "2026-12-01T00:00:00Z"}]},

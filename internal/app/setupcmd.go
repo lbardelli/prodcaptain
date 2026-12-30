@@ -207,6 +207,13 @@ func (a *app) setupCommand(args []string) (any, error) {
 		if err := profile.SetPermission(home, p, value, form == "allow"); err != nil {
 			return nil, profileError(err)
 		}
+		if form == "deny" {
+			// A permission no longer allowed isn't tried: its failed trial is
+			// no longer outstanding (J1.7).
+			if err := checks.DropTrial(home, p.ID, value); err != nil {
+				return nil, err
+			}
+		}
 		changed = value + " " + map[string]string{"allow": "allowed", "deny": "no longer allowed"}[form]
 		if thenFix {
 			a.text("%s", changed)
@@ -348,17 +355,20 @@ func buttonsOf(working *checks.Work, run string) []setupButton {
 
 // answersOf are a requirement's answer buttons. Each ends with the fix that
 // continues the deliveries waiting for it: of its one delivery's own files
-// when it has one, else of the project's code. Allow downloads answers yes
-// to a requirement that needs them; Check again says the operator provided
-// what it asks for. They are available when Fix is.
-func answersOf(q checks.Requirement, downloads bool, fix setupButton) []setupAnswer {
+// when it has one, else of the project's code. Allow <permission> answers
+// yes to a requirement that asks for a permission the project doesn't give,
+// such as downloads or runtime; Check again says the operator provided what
+// it asks for. They are available when Fix is.
+func answersOf(q checks.Requirement, perm profile.Permissions, fix setupButton) []setupAnswer {
 	var params map[string]string
-	if len(q.Deliveries) == 1 {
+	// A run that needs hosted CI waits after its checks, with no files of its
+	// own to fix: the project's fix continues it.
+	if len(q.Deliveries) == 1 && q.Check != checks.HostedCICheck {
 		params = map[string]string{"for": q.Deliveries[0].Run}
 	}
 	again := setupAnswer{ID: "check_again", Label: "Done: check again", Argv: []string{"setup", "--fix"}, Params: params, Available: fix.Available, When: fix.When}
-	if checks.NeedsDownloads(q.Text) && !downloads {
-		allow := setupAnswer{ID: "allow_downloads", Label: "Allow downloads", Argv: []string{"setup", "--allow=downloads", "--fix"}, Params: params, Available: fix.Available, When: fix.When}
+	if id := checks.AllowAsked(q.Text); id != "" && !perm.Allows(id) {
+		allow := setupAnswer{ID: "allow_" + id, Label: "Allow " + id, Argv: []string{"setup", "--allow=" + id, "--fix"}, Params: params, Available: fix.Available, When: fix.When}
 		again.Label = "Check again"
 		return []setupAnswer{allow, again}
 	}
@@ -404,7 +414,7 @@ func (a *app) reviewOf(home string, p *profile.Profile, worktree string, fresh *
 		if q.Deliveries == nil {
 			q.Deliveries = []checks.Delivery{}
 		}
-		r.Missing = append(r.Missing, requirementView{Requirement: q, Answers: answersOf(q, perm.Downloads, r.Buttons[1])})
+		r.Missing = append(r.Missing, requirementView{Requirement: q, Answers: answersOf(q, perm, r.Buttons[1])})
 	}
 	if r.Proposals, err = checks.ReadProposals(home, p.ID); err != nil {
 		return nil, err

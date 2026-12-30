@@ -266,6 +266,11 @@ func tasksOf(p *profile.Profile) []profile.Task {
 // diagnoseOne diagnoses check c on the copy in dir.
 func (r Runner) diagnoseOne(ctx context.Context, o DiagnoseOptions, dir string, plan prepare.Plan, perm profile.Permissions, env *diagEnv, c profile.Check) (CheckDiagnosis, error) {
 	cd := CheckDiagnosis{ID: c.ID, Required: c.Required}
+	if ref := permissionRefusal(perm, c); ref != nil {
+		// What the project doesn't allow is never used, nor tried (J1.8).
+		cd.State, cd.Reason, cd.Next = StateOperator, ref.Reason, ref.Next
+		return cd, nil
+	}
 	if c.Runtime || len(c.Devices) > 0 {
 		return r.diagnoseInRunEnvironment(ctx, o, dir, env, c, cd)
 	}

@@ -111,6 +111,10 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	perm, err := p.Permissions()
+	if err != nil {
+		return steps.Result{}, err
+	}
 	tasks, err := p.Tasks()
 	if err != nil {
 		return steps.Result{}, err
@@ -198,8 +202,10 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 			outPath := filepath.Join(dir, c.ID+".out")
 			spec := applySaved(ctx, home, p.ID, c, specs[c.ID])
 			end := func() {}
-			var refused *lima.Refusal
-			if len(c.Devices) > 0 {
+			// A check that needs what the project doesn't allow, such as its
+			// VM or a simulator, can't run (J1.8): nothing of it is used.
+			refused := permissionRefusal(perm, c)
+			if refused == nil && len(c.Devices) > 0 {
 				// A mobile check reaches the run's devices through its
 				// check service, with a grant of its own (ADR-025).
 				svc := serviceFor(in.RunDir)

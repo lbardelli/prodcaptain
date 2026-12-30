@@ -204,16 +204,82 @@ func recordTrials(home, project string, tried []Trial) error {
 }
 
 // withTrials is list with its permissions requirements replaced by one per
-// trial that failed, in place of the old ones.
+// trial that failed, in place of the old ones. Each names the permission it
+// tried.
 func withTrials(list []Requirement, tried []Trial) []Requirement {
 	kept := slices.DeleteFunc(slices.Clone(list), func(q Requirement) bool { return q.Check == permissionsCheck })
 	for _, t := range tried {
 		if !t.Works {
-			kept = append(kept, Requirement{Text: oneSentence(t.Text, ""), Check: permissionsCheck, Deliveries: []Delivery{}})
+			kept = append(kept, Requirement{Text: oneSentence(t.Text, ""), Check: permissionsCheck, Permission: t.ID, Deliveries: []Delivery{}})
 		}
 	}
 	return kept
 }
+
+// DropTrial removes the requirement a failed trial of the permission id
+// recorded: the operator no longer allows it, so nothing is tried, and
+// nothing is outstanding for it. A requirement recorded before trials named
+// their permission is replaced on the next trial.
+func DropTrial(home, project, id string) error {
+	list, err := ReadRequirements(home, project)
+	if err != nil {
+		return err
+	}
+	trial := func(q Requirement) bool { return q.Check == permissionsCheck && q.Permission == id }
+	if !slices.ContainsFunc(list, trial) {
+		return nil
+	}
+	return updateSetup(home, project, func(f *setupFile) { f.Requirements = slices.DeleteFunc(f.Requirements, trial) })
+}
+
+// HostedCICheck is the Check of the requirement a run records when it would
+// run GitHub-hosted CI jobs and the project doesn't allow hosted_ci.
+const HostedCICheck = "hosted-ci"
+
+// allowRe finds the permission a sentence asks the operator to allow.
+var allowRe = regexp.MustCompile("setup --allow=([a-z_]+(?:\\.[a-z_]+)?)")
+
+// AllowAsked is the permission whose `prodcaptain setup --allow=<id>` answers
+// text, the sentence of a requirement or what resolves a check; "" when it
+// asks for none.
+func AllowAsked(text string) string {
+	m := allowRe.FindStringSubmatch(text)
+	if m == nil || !slices.Contains(profile.PermissionIDs(), m[1]) {
+		return ""
+	}
+	return m[1]
+}
+
+// NeedsPermission is the refusal of what needs the permission id, which the
+// project doesn't allow (J1.8): what is the one sentence of what it is, and
+// the answer is `prodcaptain setup --allow=<id>`.
+func NeedsPermission(id, what string) *lima.Refusal {
+	return &lima.Refusal{Reason: what + ", and the project's permissions don't allow " + id,
+		Next: "allow it with `prodcaptain setup --allow=" + id + "`"}
+}
+
+// simulatorOf is the evidence source a mobile check runs on for platform:
+// the iOS Simulator or the Android emulator (ADR-025).
+func simulatorOf(platform string) string { return platform + "." + profile.SourceSimulator }
+
+// permissionRefusal is the refusal of check c when it needs what the
+// project's permissions don't allow (J1.8): the project's VM for a runtime
+// check, and for a mobile check the simulator or emulator of each of its
+// platforms. nil when they allow it.
+func permissionRefusal(perm profile.Permissions, c profile.Check) *lima.Refusal {
+	if c.Runtime && !perm.Allows(profile.UseRuntime) {
+		return NeedsPermission(profile.UseRuntime, "the check "+c.ID+" runs in the project's VM")
+	}
+	for _, platform := range c.Devices {
+		if id := simulatorOf(platform); !perm.Allows(id) {
+			return NeedsPermission(id, "the mobile check "+c.ID+" runs on "+deviceWords[platform])
+		}
+	}
+	return nil
+}
+
+// deviceWords name the test device of each platform (ADR-025).
+var deviceWords = map[string]string{profile.PlatformIOS: "the iOS Simulator", profile.PlatformAndroid: "an Android emulator"}
 
 // ReadPermissionsAnswer reads the operator's answer to the permissions form
 // of the run in runDir, if there is one.

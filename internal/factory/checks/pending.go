@@ -63,10 +63,14 @@ type parkedGit struct {
 
 // Requirement is one outstanding requirement of a project: something only
 // the operator can provide, in one plain sentence, with the deliveries that
-// wait for it.
+// wait for it. Permission is the permission it is about, a flat ID of
+// profile.PermissionIDs: for a permission's failed trial, the permission
+// tried, and for a need of a permission the profile doesn't give, the one it
+// asks for; "" for any other.
 type Requirement struct {
 	Text       string     `json:"text"`
 	Check      string     `json:"check"`
+	Permission string     `json:"permission,omitempty"`
 	Deliveries []Delivery `json:"deliveries"`
 }
 
@@ -172,6 +176,41 @@ func record(home, project string, req Requirement, d Delivery) error {
 		if !slices.ContainsFunc(r.Deliveries, func(x Delivery) bool { return x.Run == d.Run }) {
 			r.Deliveries = append(r.Deliveries, d)
 		}
+	})
+}
+
+// RecordNeed records that the run of d waits for q, an outstanding
+// requirement of the project, once.
+func RecordNeed(home, project string, q Requirement, d Delivery) error {
+	return record(home, project, q, d)
+}
+
+// ForgetNeed removes the run's delivery from the project's requirements of
+// check, and such a requirement nothing waits for any more. It writes
+// nothing when none of them holds the run.
+func ForgetNeed(home, project, check, run string) error {
+	list, err := ReadRequirements(home, project)
+	if err != nil {
+		return err
+	}
+	holds := func(q Requirement) bool {
+		return q.Check == check && slices.ContainsFunc(q.Deliveries, func(d Delivery) bool { return d.Run == run })
+	}
+	if !slices.ContainsFunc(list, holds) {
+		return nil
+	}
+	return updateSetup(home, project, func(f *setupFile) {
+		kept := []Requirement{}
+		for _, q := range f.Requirements {
+			if holds(q) {
+				q.Deliveries = slices.DeleteFunc(slices.Clone(q.Deliveries), func(d Delivery) bool { return d.Run == run })
+				if len(q.Deliveries) == 0 {
+					continue
+				}
+			}
+			kept = append(kept, q)
+		}
+		f.Requirements = kept
 	})
 }
 

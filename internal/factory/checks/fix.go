@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
-	"strings"
 	"time"
 
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
 
@@ -141,18 +141,35 @@ func (r Runner) Fix(ctx context.Context, o DiagnoseOptions) (FixReport, error) {
 	if err := saveDiagnosis(o.Home, o.Profile.ID, d); err != nil {
 		return FixReport{}, err
 	}
-	// The permissions the operator gave are tried again (J1.8): one that
-	// works now meets its requirement.
+	// The permissions the operator gave are tried again (J1.8): one whose
+	// trial works now meets its requirement; one that fails again keeps it,
+	// with what this trial found; one no longer allowed isn't tried, and its
+	// requirement is dropped, never met.
 	tried := r.TryPermissions(ctx, o.Home, o.Profile, o.Worktree)
-	failed := func(q Requirement) bool {
-		return slices.ContainsFunc(tried, func(t Trial) bool { return !t.Works && oneSentence(t.Text, "") == q.Text })
+	perm, err := o.Profile.Permissions()
+	if err != nil {
+		return FixReport{}, err
 	}
+	works := func(q Requirement) bool {
+		return q.Permission != "" && slices.ContainsFunc(tried, func(t Trial) bool { return t.ID == q.Permission && t.Works })
+	}
+	var needs []Requirement
 	err = updateSetup(o.Home, o.Profile.ID, func(f *setupFile) {
 		kept := []Requirement{}
+		needs = nil
 		for _, q := range f.Requirements {
 			if q.Check == permissionsCheck {
-				if !failed(q) {
+				if works(q) {
 					rep.Met = append(rep.Met, q)
+				}
+				continue
+			}
+			if q.Check == HostedCICheck {
+				// A run that needs GitHub-hosted CI continues once it is allowed.
+				if perm.Allows(profile.UseHostedCI) {
+					rep.Met = append(rep.Met, q)
+				} else {
+					kept, needs = append(kept, q), append(needs, q)
 				}
 				continue
 			}
@@ -187,6 +204,9 @@ func (r Runner) Fix(ctx context.Context, o DiagnoseOptions) (FixReport, error) {
 				Answer: "do it, then run `prodcaptain setup --fix` again, or no longer allow " + t.ID + " with `prodcaptain setup --deny=" + t.ID + "`"})
 		}
 	}
+	for _, q := range needs {
+		rep.Questions = append(rep.Questions, Question{Checks: []string{}, Text: q.Text, Answer: allowAnswer(q.Permission)})
+	}
 	// One question for each distinct requirement of the diagnosis.
 	for _, c := range d.Checks {
 		if c.State != StateOperator {
@@ -198,18 +218,18 @@ func (r Runner) Fix(ctx context.Context, o DiagnoseOptions) (FixReport, error) {
 			continue
 		}
 		answer := "do it, then run `prodcaptain setup --fix` again"
-		if NeedsDownloads(c.Next) {
-			answer = "answer yes with `prodcaptain setup --allow=downloads`, or no by leaving it"
+		if id := AllowAsked(c.Next); id != "" {
+			answer = allowAnswer(id)
 		}
 		rep.Questions = append(rep.Questions, Question{Checks: []string{c.ID}, Text: text, Answer: answer})
 	}
 	return rep, nil
 }
 
-// NeedsDownloads reports whether what resolves a check, or a requirement's
-// sentence, is the operator's answer to allow downloads.
-func NeedsDownloads(text string) bool {
-	return strings.Contains(text, "setup --allow=downloads")
+// allowAnswer is how the operator answers a question that asks for the
+// permission id.
+func allowAnswer(id string) string {
+	return "answer yes with `prodcaptain setup --allow=" + id + "`, or no by leaving it"
 }
 
 // RunInProgress is the run that holds the project's worktree and may still

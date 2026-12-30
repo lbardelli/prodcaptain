@@ -36,6 +36,16 @@ func TestSetupFixTriesThePermissionsAgain(t *testing.T) {
 	if r = setupResult(t, w.call(t, "setup", "--review")); len(r.Missing) != 1 {
 		t.Errorf("review = %+v; want the requirement kept", r.Missing)
 	}
+	// The same permission fails again, in other words: it is not met, and
+	// its requirement says what this trial found.
+	if err := os.WriteFile(filepath.Join(stub.Dir, "version"), []byte("2.2.1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = setupResult(t, w.call(t, "setup", "--fix"))
+	if len(r.Missing) != 1 || !strings.Contains(r.Missing[0].Text, "Lima 2.2.1 is older than") || r.Missing[0].Permission != profile.UseRuntime ||
+		r.Fix == nil || len(r.Fix.Met) != 0 || len(r.Fix.Questions) != 1 {
+		t.Fatalf("fix while runtime still fails = missing %+v, fix %+v; want its requirement kept, with the new sentence, and none met", r.Missing, r.Fix)
+	}
 	// The operator upgrades Lima, as the fix says, then checks again.
 	if err := os.WriteFile(filepath.Join(stub.Dir, "version"), []byte("2.3.2"), 0o600); err != nil {
 		t.Fatal(err)
@@ -48,15 +58,43 @@ func TestSetupFixTriesThePermissionsAgain(t *testing.T) {
 	if d := w.call(t, "setup", "--allow=cloud"); d.Error == nil || d.Error.Kind != KindInvalidInput || !strings.Contains(d.Error.Message, "runtime, hosted_ci, ios.simulator") {
 		t.Errorf("allow cloud = %+v; want invalid input, listing the permissions", d.Error)
 	}
-	// Lima breaks again, but runtime is no longer allowed: nothing is tried.
+	// Lima breaks again, and its trial is outstanding once more.
 	if err := os.WriteFile(filepath.Join(stub.Dir, "version"), []byte("1.0.0"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if r = setupResult(t, w.call(t, "setup", "--deny=runtime")); r.Changed != "runtime no longer allowed" {
-		t.Errorf("deny runtime = %q", r.Changed)
+	if r = setupResult(t, w.call(t, "setup", "--fix")); len(r.Missing) != 1 || r.Missing[0].Permission != profile.UseRuntime {
+		t.Fatalf("fix with Lima 1.0.0 = %+v; want runtime's requirement", r.Missing)
 	}
-	if r = setupResult(t, w.call(t, "setup", "--fix")); len(r.Missing) != 0 {
-		t.Errorf("fix with runtime denied = %+v; want nothing missing", r.Missing)
+	// The operator answers as the question says, no longer allowing it: its
+	// requirement goes at once, before any fix, and nothing is tried.
+	if r = setupResult(t, w.call(t, "setup", "--deny=runtime")); r.Changed != "runtime no longer allowed" || len(r.Missing) != 0 {
+		t.Errorf("deny runtime = %q, missing %+v; want nothing missing", r.Changed, r.Missing)
+	}
+	if r = setupResult(t, w.call(t, "setup", "--review")); len(r.Missing) != 0 {
+		t.Errorf("review after deny runtime = %+v; want nothing missing", r.Missing)
+	}
+	if r = setupResult(t, w.call(t, "setup", "--fix")); len(r.Missing) != 0 || r.Fix == nil || len(r.Fix.Met) != 0 {
+		t.Errorf("fix with runtime denied = missing %+v, fix %+v; want nothing missing, and nothing reported met", r.Missing, r.Fix)
+	}
+}
+
+// J1.7: a requirement a trial recorded before trials named
+// their permission is never reported met by a fix: the fix replaces it with
+// what its own trials find. A denied permission's requirement, recorded with
+// its permission, is dropped, not met, also when the profile was changed by
+// hand.
+func TestSetupFixDropsTrialsItDidNotMake(t *testing.T) {
+	w := newApproveWorld(t, profile.LifecycleActive)
+	home := w.vars["PRODCAPTAIN_HOME"]
+	if err := os.MkdirAll(filepath.Join(home, "setup"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, filepath.Join(home, "setup"), map[string]string{"demo.json": `{"version": 1, "requirements": [
+  {"text": "Lima, which the project's VM runs on, is not installed.", "check": "permissions", "deliveries": []},
+  {"text": "gh is not installed.", "check": "permissions", "permission": "hosted_ci", "deliveries": []}]}`})
+	r := setupResult(t, w.call(t, "setup", "--fix"))
+	if len(r.Missing) != 0 || r.Fix == nil || len(r.Fix.Met) != 0 {
+		t.Errorf("fix with nothing allowed = missing %+v, fix %+v; want both dropped, none met", r.Missing, r.Fix)
 	}
 }
 

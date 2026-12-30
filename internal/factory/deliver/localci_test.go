@@ -27,6 +27,22 @@ func (f fixture) pinCI(t *testing.T, mode string) {
 	}
 }
 
+// home is the fixture's ProdCaptain home, which holds its run folder.
+func (f fixture) home() string { return filepath.Dir(filepath.Dir(filepath.Dir(f.runDir))) }
+
+// allow gives the fixture's project the permission id, as `prodcaptain setup
+// --allow` does.
+func (f fixture) allow(t *testing.T, id string) {
+	t.Helper()
+	p, err := profile.Load(f.home(), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := profile.SetPermission(f.home(), p, id, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // J1.6, ADR-029 (#325): a run that pinned Local CI posts, right after its
 // push, its passing result on the head the checks certified, naming where
 // they ran, the tree and the run; once per head, also when the push is
@@ -61,6 +77,7 @@ func TestPushPostsTheLocalResult(t *testing.T) {
 
 	// readiness finds it posted and posts it no more, but runs the head's
 	// failed gates again, as they may have run before the post; once.
+	f.allow(t, profile.UseHostedCI)
 	runs := "api --include repos/o/r/actions/runs?head_sha=" + head + "&event=pull_request&status=failure&per_page=100"
 	f.gh.On(t, runs, ghtest.Reply{Stdout: `{"total_count": 1, "workflow_runs": [{"id": 41}]}`})
 	for range 2 {
@@ -121,6 +138,8 @@ func TestReadinessPostsTheLocalResultAndRerunsTheGate(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
 	f.pinCI(t, profile.CILocal)
+	// Before the checks are certified, which record the profile's sha.
+	f.allow(t, profile.UseHostedCI)
 	f.changed(t)
 	head := f.ok(t, CommitName, f.commitInput(), "committed")["sha"]
 	tree := f.ledger(t).Commits[0].Tree
@@ -147,6 +166,7 @@ func TestReadinessRetriesAFailedRerun(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
 	f.pinCI(t, profile.CILocal)
+	f.allow(t, profile.UseHostedCI)
 	f.changed(t)
 	head := f.ok(t, CommitName, f.commitInput(), "committed")["sha"]
 	tree := f.ledger(t).Commits[0].Tree
@@ -175,5 +195,53 @@ func TestReadinessRetriesAFailedRerun(t *testing.T) {
 	}
 	if l := f.ledger(t); l.LocalCIRerun != head {
 		t.Errorf("ledger %+v; want the rerun recorded on %s", l, head)
+	}
+}
+
+// J1.8: running a head's failed jobs again uses GitHub-hosted CI, which a
+// project set up before its permissions doesn't allow. Readiness then runs
+// none, fails with the answer as its next action, and records one
+// outstanding requirement naming the run, answered with `prodcaptain setup
+// --allow=hosted_ci`; once it is allowed, the resume runs them, and the
+// requirement no longer holds the run.
+func TestReadinessNeedsHostedCIToRunTheGateAgain(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.pinCI(t, profile.CILocal)
+	f.changed(t)
+	head := f.ok(t, CommitName, f.commitInput(), "committed")["sha"]
+	tree := f.ledger(t).Commits[0].Tree
+	runs := "api --include repos/o/r/actions/runs?head_sha=" + head + "&event=pull_request&status=failure&per_page=100"
+	rerun := "api --include --method POST repos/o/r/actions/runs/41/rerun-failed-jobs"
+	f.gh.On(t, runs, ghtest.Reply{Stdout: `{"total_count": 1, "workflow_runs": [{"id": 41}]}`})
+
+	for range 2 {
+		out, err := f.d.LocalResult(context.Background(), f.input("readiness"), head, tree)
+		if err != nil || out.Status != steps.StatusFailed || !strings.Contains(out.Reason, "hosted_ci") ||
+			!strings.Contains(out.Next, "`prodcaptain setup --allow=hosted_ci`") || !strings.Contains(out.Next, "prodcaptain resume run-1") {
+			t.Fatalf("readiness without hosted_ci: %+v, %v; want failed, asking to allow hosted_ci, then resume", out, err)
+		}
+	}
+	if n := f.count(t, rerun); n != 0 {
+		t.Errorf("the failed jobs ran again %d times without hosted_ci; want none", n)
+	}
+	if l := f.ledger(t); l.LocalCI != head || l.LocalCIRerun != "" {
+		t.Errorf("ledger %+v; want the status on %s and no rerun", l, head)
+	}
+	reqs, err := checks.ReadRequirements(f.home(), "demo")
+	if err != nil || len(reqs) != 1 || reqs[0].Check != checks.HostedCICheck || reqs[0].Permission != profile.UseHostedCI ||
+		checks.AllowAsked(reqs[0].Text) != profile.UseHostedCI || len(reqs[0].Deliveries) != 1 || reqs[0].Deliveries[0].Run != "run-1" {
+		t.Fatalf("outstanding requirements %+v, %v; want one, answered by allowing hosted_ci, with run-1 waiting", reqs, err)
+	}
+
+	f.allow(t, profile.UseHostedCI)
+	if out, err := f.d.LocalResult(context.Background(), f.input("readiness"), head, tree); err != nil || out.Status != steps.StatusOK {
+		t.Fatalf("readiness once hosted_ci is allowed: %+v, %v; want ok", out, err)
+	}
+	if n := f.count(t, rerun); n != 1 {
+		t.Errorf("the failed jobs ran again %d times once allowed; want once", n)
+	}
+	if reqs, err := checks.ReadRequirements(f.home(), "demo"); err != nil || len(reqs) != 0 {
+		t.Errorf("outstanding requirements once the jobs ran again: %+v, %v; want none", reqs, err)
 	}
 }

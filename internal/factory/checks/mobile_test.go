@@ -24,12 +24,13 @@ func init() {
 
 // mobileProfile is the demo profile with a Lima runtime, a backend service
 // task in it that listens on 54321, and the mobile check ios-smoke, whose
-// setup is that service: its command saves its environment.
+// setup is that service: its command saves its environment. It allows the
+// runtime and the iOS Simulator.
 func (f fixture) mobileProfile(t *testing.T) {
 	t.Helper()
 	w, _ := json.Marshal(f.in.ProjectRoot)
 	writeFile(t, filepath.Join(f.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "inception",
-  "context": {"docs": []}, "runtime": {"kind": "lima"},
+  "context": {"docs": []}, "runtime": {"kind": "lima"}, "permissions": {"uses": ["runtime"], "evidence": {"ios": ["simulator"]}},
   "devices": {"ios": {"device_type": "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation", "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-3"}},
   "tasks": [{"id": "backend", "command": "echo backend", "timeout_s": 60, "runtime": true, "service": true, "ports": [54321]}],
   "checks": [{"id": "ios-smoke", "command": "mkdir -p .artifacts && env > .artifacts/env.txt", "required": true, "timeout_s": 60, "devices": ["ios"], "setup": ["backend"]}]}`)
