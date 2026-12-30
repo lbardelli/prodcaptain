@@ -33,13 +33,33 @@ func TestSetupBlockFixable(t *testing.T) {
 	}
 }
 
+// #357: the note is shown only to the prompt of the agent step it was written
+// for, not to a step of another scope, and not when it names no agent.
+func TestFixedNoteIsForItsAgentStepOnly(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		agent, prompt string
+		want          bool
+	}{
+		{"implement", "prompt", true},
+		{"review/remediation/remediate", "review/remediation/prompt", true},
+		{"implement", "review/remediation/prompt", false},
+		{"review/remediation/remediate", "prompt", false},
+		{"", "prompt", false},
+	} {
+		if got := (handoff.Fixed{Agent: c.agent}).For(c.prompt); got != c.want {
+			t.Errorf("record for agent %q shown to prompt %q = %v; want %v", c.agent, c.prompt, got, c.want)
+		}
+	}
+}
+
 // #357: the agent step that runs again is told what it couldn't run and what
 // changed, and its edits stay; the record is read once.
 func TestFixedNoteTellsTheAgentWhatChanged(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	rep := FixReport{Fixed: []FixedCheck{{ID: "build", Repair: "temp-folder", State: StateReady}}}
-	if err := handoff.WriteFixed(dir, handoff.Fixed{Reason: "gradle could not download", Changes: FixedLines(rep)}); err != nil {
+	if err := handoff.WriteFixed(dir, handoff.Fixed{Agent: "implement", Reason: "gradle could not download", Changes: FixedLines(rep)}); err != nil {
 		t.Fatal(err)
 	}
 	f, ok, err := handoff.ReadFixed(dir)

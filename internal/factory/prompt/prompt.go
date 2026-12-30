@@ -299,7 +299,7 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		if err != nil {
 			return steps.Result{}, err
 		}
-		if ok {
+		if ok && fixed.For(in.Path) {
 			b.fixed = fixed.Note()
 			defer func() { _ = handoff.ClearFixed(in.RunDir) }()
 		}

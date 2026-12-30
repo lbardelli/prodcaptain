@@ -101,12 +101,21 @@ func (a *app) continueBlocked(info runs.Info, b checks.SetupBlock, rep checks.Fi
 	if !b.Fixable(rep.Diagnosis, true) {
 		return []string{fmt.Sprintf("Run %s stays blocked until what it waits for is provided: answer the question above, then run `prodcaptain setup --fix --for=%s` again.", info.ID, info.ID)}
 	}
+	wroteFixed := false
 	if b.Kind == checks.BlockAgent {
-		if err := handoff.WriteFixed(info.Dir, handoff.Fixed{Reason: b.Reason, Changes: checks.FixedLines(rep)}); err != nil {
+		rerun, ok := handoff.RerunOf(info.Park)
+		if !ok {
+			return []string{fmt.Sprintf("Run %s has no agent step to run again; resume it with `prodcaptain resume %s`", info.ID, info.ID)}
+		}
+		if err := handoff.WriteFixed(info.Dir, handoff.Fixed{Agent: rerun.Agent, Reason: b.Reason, Changes: checks.FixedLines(rep)}); err != nil {
 			return []string{fmt.Sprintf("Run %s could not be told what changed (%v); resume it with `prodcaptain resume %s`", info.ID, err, info.ID)}
 		}
+		wroteFixed = true
 	}
 	if err := a.resumeRun(info.ID); err != nil {
+		if wroteFixed {
+			_ = handoff.ClearFixed(info.Dir)
+		}
 		return []string{fmt.Sprintf("Run %s waited for setup and could not continue: %v; resume it with `prodcaptain resume %s`", info.ID, err, info.ID)}
 	}
 	return []string{fmt.Sprintf("Run %s continues, with the same ID, from where it stopped.", info.ID)}

@@ -10,6 +10,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/profile"
 )
 
@@ -92,6 +93,31 @@ func TestSetupFixForARunNotWaitingForSetup(t *testing.T) {
 	}
 	if d := w.call(t, "setup", "--review", "--for="+id); d.Error == nil {
 		t.Error("--for with --review was accepted; want it refused")
+	}
+}
+
+// #357: when the resume of a fixed agent block fails (here the run never
+// reached its agent step), the Setup fixed record is removed, so it can't be
+// shown later to another step.
+func TestSetupFixRemovesItsRecordWhenTheResumeFails(t *testing.T) {
+	w := newApproveWorld(t, profile.LifecycleActive)
+	t.Setenv("PRODCAPTAIN_HOME", w.vars["PRODCAPTAIN_HOME"])
+	writeSetupFile(t, w, `{"version": 1, "requirements": [], "diagnosis": {"at": "2026-12-30T00:00:00Z",
+  "checks": [{"id": "build", "required": true, "state": "operator", "reason": "gradle is not installed"}], "uncovered": []}}`)
+	agent := w.parked(t, "develop-issue", func(string) *model.Park {
+		return &model.Park{Kind: model.ParkBlocked, Step: "implement", Reason: "the tests can't run: gradle is missing",
+			Data: map[string]any{"rerun": map[string]any{"agent": "implement", "reason": "the tests can't run: gradle is missing"}}}
+	})
+	d := w.call(t, "setup", "--fix", "--for="+agent)
+	if d.Error != nil {
+		t.Fatalf("fix = %+v", d.Error)
+	}
+	r := setupResult(t, d)
+	if len(r.Continued) != 1 || !strings.Contains(r.Continued[0], "could not continue") || !strings.Contains(r.Continued[0], "prodcaptain resume "+agent) {
+		t.Errorf("continued = %q; want the run said not to continue, with the command to resume it", r.Continued)
+	}
+	if _, err := os.Stat(filepath.Join(w.runDirOf(t, agent), handoff.FixedFile)); err == nil {
+		t.Error("a Setup fixed record outlived the failed resume")
 	}
 }
 

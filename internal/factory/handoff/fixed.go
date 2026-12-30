@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 )
 
@@ -16,6 +17,9 @@ const FixedFile = "setup-fixed.json"
 
 // Fixed is what a setup fix changed for a blocked agent step.
 type Fixed struct {
+	// Agent is the agent step that runs again, by its step IDs from the top
+	// of the workflow (Rerun.Agent): only that step's prompt shows the note.
+	Agent string `json:"agent"`
 	// Reason is what the agent said it couldn't run.
 	Reason string `json:"reason"`
 	// Changes are the repairs and answers that made it possible, one line each.
@@ -53,6 +57,12 @@ func ClearFixed(runDir string) error {
 		return nil
 	}
 	return err
+}
+
+// For reports whether the prompt step at stepPath is the one the record was
+// written for: it sits in the same scope as the agent step that runs again.
+func (f Fixed) For(stepPath string) bool {
+	return f.Agent != "" && path.Dir(f.Agent) == path.Dir(stepPath)
 }
 
 // Note is what the agent step's new session is told: what it couldn't run,
