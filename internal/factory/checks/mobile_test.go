@@ -93,6 +93,15 @@ func TestMobileCheckGrantAndServicePorts(t *testing.T) {
 		t.Fatalf("certification with no check service: %+v, %v; want it blocked, with the next action", res.Outcome, err)
 	}
 
+	// This test is about the grant, not the park: the pending delivery the
+	// block left (its own test follows it) is put back as it was.
+	restoreIgnore := func() {
+		writeFile(t, filepath.Join(f.in.ProjectRoot, ".gitignore"), ".artifacts/\n.prodcaptain/\n")
+		if err := os.RemoveAll(filepath.Join(f.in.RunDir, pendingDir)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restoreIgnore()
 	s := f.startService(t)
 	// The agent starts the service, then runs the mobile check.
 	access, err := s.Access(ctx, "implement", "claude")

@@ -120,6 +120,9 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	blocked := func(ref *lima.Refusal) steps.Result {
 		return steps.Result{Outcome: steps.Blocked(ref.Reason, ref.Next+"; then `prodcaptain resume "+in.RunID()+"`")}
 	}
+	if res, done, err := r.restorePending(ctx, in, home, p.ID); err != nil || done {
+		return res, err
+	}
 	var vm *lima.Session
 	tr := taskRunner{r: r, home: home, project: p, runDir: in.RunDir, worktree: in.ProjectRoot, vm: func() (*lima.Session, error) {
 		if vm == nil {
@@ -220,7 +223,7 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 				if required[c.ID] {
 					// A required check that can't run is never a pass, nor its
 					// failure: the run parks.
-					return blocked(refused), nil
+					return r.parkPending(ctx, in, home, p.ID, c.ID, refused)
 				}
 				// An optional one is recorded not run, with its reason, and
 				// holds nothing (#332).
@@ -237,6 +240,9 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 				}
 				if _, err := collectArtifacts(ctx, in.RunDir, dir, in.ProjectRoot, c, s, io.Discard); err != nil {
 					if ref, ok := isRefusal(err); ok {
+						if required[c.ID] {
+							return r.parkPending(ctx, in, home, p.ID, c.ID, ref)
+						}
 						return blocked(ref), nil
 					}
 					return steps.Result{}, err
