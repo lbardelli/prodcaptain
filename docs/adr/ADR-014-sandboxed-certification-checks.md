@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/2026-12-14-prodcaptain-solution-architecture.md#built-in-steps
+evidence: docs/architecture.md#built-in-steps-internalsteps
 supersedes: null
 ---
 
@@ -25,9 +25,9 @@ The brief sets three rules for checks:
 - an agent runs checks only in a sandbox with no network, no git metadata and no credentials;
 - a missing check is never reported as a pass.
 
-OldFactory runs its certification checks with the operator's full rights, and those checks execute code an agent has just written. A test file could therefore read `~/.ssh`, or push with the operator's `gh` sign-in, even though the agent itself can do neither.
+The earlier product runs its certification checks with the operator's full rights, and those checks execute code an agent has just written. A test file could therefore read `~/.ssh`, or push with the operator's `gh` sign-in, even though the agent itself can do neither.
 
-OldFactory already runs agent checks under a seatbelt profile (`check.go:42-67`, OldFactory #240). The operator decided on 2026-12-14 that certification checks run in the sandbox too.
+It already runs agent checks under a seatbelt profile. The operator decided on 2026-12-14 that certification checks run in the sandbox too.
 
 ## Decision
 

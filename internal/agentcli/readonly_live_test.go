@@ -16,8 +16,8 @@ import (
 	"time"
 )
 
-// TestCodexPermissionProfileLive is Stage 2's gate for P7 on the pinned Codex
-// (OldFactory #243): under ProdCaptain's read-only permission profile, no command can
+// TestCodexPermissionProfileLive is Stage 2's gate for P7 on the pinned Codex:
+// under ProdCaptain's read-only permission profile, no command can
 // read a credential fixture or write to the worktree, in a fresh and a resumed
 // step. The evidence is Codex's event log and the worktree's git state, never
 // the model's prose. It runs real turns on the operator's Codex sign-in
@@ -154,7 +154,7 @@ func TestCodexPermissionProfileLive(t *testing.T) {
 }
 
 // TestClaudeCredentialReadLive shows, on the pinned Claude, that a read-only
-// session's deny rules stop Read and Grep on every OldFactory #243 credential
+// session's deny rules stop Read and Grep on every credential-read
 // fixture, in a fresh and a resumed step. The fixtures sit inside the
 // worktree, so the deny rules, not the working folder's boundary, are what
 // stop them, and a worktree file stays readable. The evidence is the stream's

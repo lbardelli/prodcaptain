@@ -19,8 +19,7 @@ import (
 
 type profileDoc = profile.Doc
 
-// briefToIssue is intake.briefToIssue, the direct path (J2.4; ports OldFactory
-// intake.go:840-883, with OldFactory #125): it drafts one issue from the brief, as
+// briefToIssue is intake.briefToIssue, the direct path (J2.4): it drafts one issue from the brief, as
 // a schemas/backlog.json document of a feature-brief source, which
 // publish.validate and publish.issues then publish. Its acceptance criteria
 // are the brief's, then each line of its check plan (#329), then the
@@ -117,7 +116,7 @@ func (n *intake) noAcceptanceNext(s State) string {
 
 // guide is the user guide's path, for the guide-review criterion: the one
 // file of the profile's context.canonical_docs whose name says guide, as
-// implementation-plan registers it (OldFactory #125). Without exactly one, the run
+// implementation-plan registers it. Without exactly one, the run
 // fails before anything is drafted.
 func (n *intake) guide() (string, error) {
 	var found []string

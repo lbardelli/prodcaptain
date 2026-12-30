@@ -76,7 +76,7 @@ type ResultIssue struct {
 	URL    string `json:"url,omitempty"`
 	Number int    `json:"number,omitempty"`
 	// Operator is true for the release-readiness item: only the operator
-	// does it (OldFactory #128).
+	// does it.
 	Operator bool `json:"operator"`
 	// Missing are the dependencies publish.issues couldn't link yet.
 	Missing []string `json:"missing"`

@@ -364,7 +364,7 @@ func (b *builder) budget() (int, *steps.Outcome) {
 }
 
 // Input is the designer's input for one turn: the full state, as each turn
-// is a new session (SA, Human input). Documents are the profile's contract
+// is a new session (architecture, Human input). Documents are the profile's contract
 // documents, which a review reads with the research and the code for what
 // no journey covers; Research is the research documents a setup run wrote
 // outside them (with.research). Pending is the answer the unclear question

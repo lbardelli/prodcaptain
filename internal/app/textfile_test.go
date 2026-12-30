@@ -161,7 +161,7 @@ func TestRunGoalFile(t *testing.T) {
 	overview := "# Export\n\nLet operators export a run's summary.\n\n## Scope\n- Markdown\n- JSON\n"
 	writeFiles(t, outside, map[string]string{"overview.md": overview, "empty.md": ""})
 	out := filepath.Join(t.TempDir(), "goal")
-	writeFiles(t, home, map[string]string{"oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+	writeFiles(t, home, map[string]string{"earlier.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
 		"context": {"docs": []}, "agent_runner_profile": "default",
 		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
 	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain")}
@@ -191,7 +191,7 @@ steps:
 		})
 		return code, stdout.String()
 	}
-	if code, out := call(home, "profile", "import", "oldfactory.json"); code != 0 {
+	if code, out := call(home, "profile", "import", "earlier.json"); code != 0 {
 		t.Fatalf("profile import: %s", out)
 	}
 	file := filepath.Join(outside, "overview.md")

@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/2026-12-14-prodcaptain-solution-architecture.md#repository-and-package-layout
+evidence: docs/architecture.md#embedded-content-and-native-skills
 supersedes: null
 ---
 
@@ -19,7 +19,7 @@ supersedes: null
 
 ## Context
 
-The factory skills are also used natively, in Claude Code and Codex, without a run. OldFactory links `~/.claude/skills/<name>` to a checkout (`bin/factory:477-484`).
+The factory skills are also used natively, in Claude Code and Codex, without a run. The earlier product links `~/.claude/skills/<name>` to a checkout.
 
 Six of the skills' bundled files are shell scripts. The brief asks for Go only, and the operator decided on no shell scripts (D11).
 
@@ -43,7 +43,7 @@ Six of the skills' bundled files are shell scripts. The brief asks for Go only, 
 ## Consequences
 
 - The skills work natively wherever the binary is installed, and versions can sit side by side.
-- At the switchover, `~/.claude/skills` and `~/.codex/skills` point at ProdCaptain, and OldFactory can be archived.
+- At the switchover, `~/.claude/skills` and `~/.codex/skills` point at ProdCaptain, and the earlier product can be archived.
 
 ## Approval record
 

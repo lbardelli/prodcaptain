@@ -93,7 +93,7 @@ func (x fixture) approve(t *testing.T, sum string) (ApproveResult, error) {
 // gate.contracts parks the run as approval{manifest, manifest_sha256,
 // git_sha}, with the diff of the changed documents, unless an approval of
 // that manifest at its sha256 and HEAD exists: the run's own, or the
-// project's record, which is then copied to the run (SA, Human input).
+// project's record, which is then copied to the run (architecture, Human input).
 func TestGateParksWithoutApproval(t *testing.T) {
 	t.Parallel()
 	x := setup(t, false)
@@ -276,7 +276,7 @@ func TestEditReopensGate(t *testing.T) {
 	says(t, "a listed document gone", x.run(t, GateName, "manifest", manifestPath), steps.StatusFailed, journeys, "restore")
 }
 
-// There is no Reject (SA, No Reject button): a run at the contracts gate
+// There is no Reject (architecture, Human input): a run at the contracts gate
 // allows approve, resume, stop and abandon, and Stop leaves the gate open;
 // the gate names only approve, and an approval is only ever an approve.
 func TestNoRejectAction(t *testing.T) {

@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/project-shape.md#5-recommendation
+evidence: docs/architecture.md#repository-and-package-layout
 supersedes: null
 ---
 
@@ -21,27 +21,27 @@ supersedes: null
 
 Brief open question 5 asks two things: what the module path is, and whether the VS Code extension lives in the same repository. The worktree's `origin` is `lbardelli/prodcaptain`.
 
-[Project-shape](../project-shape.md#3-repository-structure-options) compared three options:
+The project shape, made in project inception on 2026-12-14, compared three options:
 
 - one repository;
 - separate binary and extension repositories;
 - a separate content repository.
 
-OldFactory's leak check searches code for every local profile's repository owner, which owns all of the operator's repositories (OldFactory `bin/factory:545-579`).
+The earlier product's leak check searches code for every local profile's repository owner, which owns all of the operator's repositories.
 
 ## Decision
 
 - **One repository,** `lbardelli/prodcaptain`: private, base `main`. This closes brief open question 5 (D6).
 - **One Go module,** with module path `prodcaptain` and no host. The binary ships as a signed release and is never fetched with `go get`.
 - **Top-level folders.**
-  - `skills/`, `workflows/` and `schemas/` keep OldFactory's paths and are embedded by `embed.go`.
+  - `skills/`, `workflows/` and `schemas/` keep the paths they were imported from, and are embedded by `embed.go`.
   - `vscode/` holds the extension, with its own `package.json` and lockfile.
   - The rest of the layout is in [architecture, Repository and package layout](../architecture.md#repository-and-package-layout): `tools/release/`, `release/allowed_signers` and `.github/dependabot.yml`.
 - **No workspace tooling.**
 
 ## Consequences
 
-- Imported content diffs cleanly against the OldFactory baseline `a903784`, and native skill links keep the form `<checkout>/skills/<name>`.
+- Imported content diffs cleanly against the source it was imported from, and native skill links keep the form `<checkout>/skills/<name>`.
 - No owner name appears in any import path.
 - One commit is one release candidate and one acceptance record. A CLI change and the UI change that uses it land in one PR.
 - Checks run two toolchains: Go and Node.

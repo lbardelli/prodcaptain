@@ -319,7 +319,7 @@ func covered(path string, denied []string) bool {
 
 var codexFilesystemEntry = regexp.MustCompile(`("(?:[^"\\]|\\.)*")="(read|write|deny)"`)
 
-// TestCredentialReadFixtures guards P7 with OldFactory #243's fixtures: for both
+// TestCredentialReadFixtures guards P7 with the credential-read fixtures: for both
 // CLIs, fresh and resumed, every credential file and sign-in folder is denied
 // to a read-only role, as given and with its links resolved, while the
 // worktree stays readable.

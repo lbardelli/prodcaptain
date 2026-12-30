@@ -39,7 +39,7 @@ const (
 	ActionRerun   = "rerun"
 	ActionAbandon = "abandon"
 	// ActionApprove approves the contracts gate a run waits at, and
-	// ActionAnswer answers the question it waits at (SA, Human input).
+	// ActionAnswer answers the question it waits at (architecture, Human input).
 	ActionApprove = "approve"
 	ActionAnswer  = "answer"
 	// ActionFixHandoff sends an invalid handoff a run is blocked at back to

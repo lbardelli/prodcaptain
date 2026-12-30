@@ -9,8 +9,8 @@ Two workflows set up a project. Choose by one question: **has any product been b
 ```mermaid
 flowchart TD
   start["A folder with no profile"]
-  oldfactory{"Does a Old Factory<br/>profile name it?"}
-  importp["Import OldFactory's profile"]
+  earlier{"Does an earlier<br/>profile name it?"}
+  importp["Import the earlier profile"]
   built{"Is there product code,<br/>history or a backlog?"}
   git{"At least one commit, and<br/>origin on GitHub?"}
   prep["Create the repository<br/>and a first commit"]
@@ -18,9 +18,9 @@ flowchart TD
   onboard["Onboard existing project<br/>onboard-project"]
   active["Active profile and<br/>contract documents to save"]
 
-  start --> oldfactory
-  oldfactory -->|"yes"| importp
-  oldfactory -->|"no"| built
+  start --> earlier
+  earlier -->|"yes"| importp
+  earlier -->|"no"| built
   built -->|"yes"| onboard
   built -->|"no"| git
   git -->|"no"| prep --> new
@@ -31,7 +31,7 @@ flowchart TD
   classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
   classDef you fill:#FFB224,stroke:#E0A62E,color:#1A1200
   classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
-  class oldfactory,built,git,importp,prep you
+  class earlier,built,git,importp,prep you
   class new,onboard work
   class start,active calm
 ```

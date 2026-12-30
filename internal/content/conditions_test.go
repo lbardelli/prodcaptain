@@ -16,7 +16,7 @@ import (
 
 // blockerWords are the names a blocker goes by. A blocker is a park, never a
 // skip: the built-in that finds one returns blocked, so no condition may read
-// one (SA, Built-in steps).
+// one (architecture, Built-in steps).
 var blockerWords = []string{"blocked", "blocker", "blockers"}
 
 // conditionsReadingBlockers returns each skip_if or break_if in steps whose

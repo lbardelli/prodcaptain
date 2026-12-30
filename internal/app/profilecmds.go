@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	profileUsage = "usage: prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json], prodcaptain profile show [<id>] [--json], " +
+	profileUsage = "usage: prodcaptain profile import <earlier-profile.json> [--network <id,...>] [--json], prodcaptain profile show [<id>] [--json], " +
 		addCheckUsage + ", " + addTaskUsage + ", " + runtimeUsage + ", or " + profileSetUsage
 	addCheckUsage   = "prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--skips=go-test-json] [--runtime] [--setup=<task,...>] [--artifacts=<path,...>] [--devices=<ios,android>] [--for=<run>] [--json]"
 	profileSetUsage = "prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json], where the key is roles.<role>.<cli|model|effort|label>, budgets.<name> or ci.mode (hosted|local), and an empty value removes it"
@@ -42,7 +42,7 @@ func profileError(err error) error {
 	case errors.Is(err, fs.ErrExist):
 		return &Error{Kind: KindProfileExists, Message: err.Error()}
 	case errors.Is(err, fs.ErrNotExist):
-		return &Error{Kind: KindProfileNotFound, Message: err.Error(), Next: "prodcaptain profile import <oldfactory-profile.json>"}
+		return &Error{Kind: KindProfileNotFound, Message: err.Error(), Next: "prodcaptain profile import <earlier-profile.json>"}
 	case errors.As(err, &file):
 		return err
 	default:

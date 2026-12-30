@@ -1,7 +1,7 @@
 // Package selection decides who runs a role and whether it may start: role
 // resolution from the run's pins, the edit role class, the agent environment
-// cleanup and the billing check before every launch (SA, Agents, roles and
-// accounts; OldFactory selection.go).
+// cleanup and the billing check before every launch (architecture, Agents,
+// roles and accounts).
 package selection
 
 import (
@@ -160,8 +160,7 @@ func (e *BillingError) Error() string {
 	return fmt.Sprintf("billing check for %s: %s; %s", e.Provider, e.Reason, e.Next)
 }
 
-// CheckBilling is the billing check before every launch (P9, OldFactory
-// selection.go:812-859). It refuses while any API-billing variable is set,
+// CheckBilling is the billing check before every launch (P9). It refuses while any API-billing variable is set,
 // even to an empty value, unless allowAPIBilling; such a launch then keeps
 // those variables. The provider's own status command, run with the environment
 // the agent will get, must then report a sign-in, whatever is allowed:

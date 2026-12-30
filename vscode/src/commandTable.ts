@@ -79,11 +79,11 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'criteria', parts: [lit('criteria'), word('run'), word('n'), word('outcome', ['confirmed', 'not-met']), { kind: 'options', names: ['note'] }] },
   // The operator's decision on one secret-scan finding of a run, its place after -- (J3.11, issue 322).
   { id: 'secret-scan-review', parts: [lit('secret-scan'), lit('review'), word('run'), word('decision', ['threat', 'false-positive']), { kind: 'rest', name: 'place' }] },
-  // The contracts gate, bound to the manifest sha256 it shows, and a question's answer (SA, Human input).
+  // The contracts gate, bound to the manifest sha256 it shows, and a question's answer (architecture, Human input).
   { id: 'approve', parts: [lit('approve'), word('run'), { kind: 'value', flag: '--sha256', name: 'sha256' }] },
   { id: 'answer', parts: [lit('answer'), word('run'), { kind: 'payload', name: 'answer' }] },
   { id: 'account-login', parts: [lit('account'), lit('login'), word('provider'), word('n')] },
-  // A checkout no profile names: import the OldFactory profile Go found for it (J1.1).
+  // A checkout no profile names: import the earlier profile Go found for it (J1.1).
   { id: 'profile-import', parts: [lit('profile'), lit('import'), word('file')] },
   // Add a check, as the operator confirmed it, then continue the run it names (J1.4, issue 198).
   { id: 'profile-add-check', parts: [lit('profile'), lit('add-check'), word('id'), { kind: 'options', names: ['command', 'timeout', 'optional', 'network', 'for'] }] },

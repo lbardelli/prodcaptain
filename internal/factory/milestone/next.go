@@ -39,7 +39,7 @@ type issue struct {
 // is still open on its delivery branch (J3b.1), when an earlier run's merged
 // pull request left criteria not confirmed, until their outcomes are
 // recorded (J3b.1, J3.10), or while a "Blocked by"
-// issue of its Dependencies section is open (OldFactory milestone.go:1085-1191). The
+// issue of its Dependencies section is open. The
 // ledger records why each one waits.
 //
 // An issue the ledger records as delivering is picked again, so a resumed run
@@ -306,7 +306,7 @@ func (m *milestoneRun) openIssues(ctx context.Context, number int) ([]issue, err
 }
 
 // excluded are the labels whose issues the runner never picks: the profile's
-// milestone_runner.exclude_labels, and the release label always (OldFactory #128).
+// milestone_runner.exclude_labels, and the release label always.
 func (m *milestoneRun) excluded() []string {
 	return append([]string{ReleaseLabel}, m.settings.Runner.ExcludeLabels...)
 }

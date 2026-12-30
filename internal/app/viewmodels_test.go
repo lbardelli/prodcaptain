@@ -1343,7 +1343,7 @@ func TestHomeListsNewProjectWhileItCanStart(t *testing.T) {
 // (J1.1), which say they are not in this build until it ships their
 // workflows, and the warning of a newer
 // agent CLI release (SEC-2), which the operator can dismiss there until its
-// words change. When OldFactory's profile names the checkout, the fix is
+// words change. When an earlier profile names the checkout, the fix is
 // a button that imports it, and after it Home shows the project (J1.1).
 func TestHomeWithoutProfile(t *testing.T) {
 	t.Parallel()
@@ -1360,7 +1360,7 @@ func TestHomeWithoutProfile(t *testing.T) {
 	if err := json.Unmarshal(d.Result, &v); code != 0 || err != nil {
 		t.Fatalf("home: exit %d, %s (%v)", code, stdout, err)
 	}
-	if v.Project != nil || v.Setup == nil || v.Setup.Fix != "prodcaptain profile import <oldfactory-profile.json>" || len(v.Workflows) == 0 {
+	if v.Project != nil || v.Setup == nil || v.Setup.Fix != "prodcaptain profile import <earlier-profile.json>" || len(v.Workflows) == 0 {
 		t.Fatalf("home = %s; want no project, the import fix, and the workflows", stdout)
 	}
 	if r := v.NewerRelease; r.Status != doctor.StatusWarning || !strings.Contains(r.Summary, "claude 99.0.1 (pinned "+agentcli.Pins["claude"].Version+")") {
@@ -1397,7 +1397,7 @@ func TestHomeWithoutProfile(t *testing.T) {
 		t.Errorf("Home without a profile offers %v; want only %v", cards, want)
 	}
 	if v.Setup.Action != nil {
-		t.Errorf("setup action = %v with no OldFactory profile; want the fix as text only", v.Setup.Action)
+		t.Errorf("setup action = %v with no earlier profile; want the fix as text only", v.Setup.Action)
 	}
 
 	// The operator dismisses the warning: Home stops showing it, keeping the
@@ -1434,18 +1434,18 @@ func TestHomeWithoutProfile(t *testing.T) {
 		t.Errorf("after a newer release: dismissed %v, action %+v, %q; want the new warning shown again", hv.NewerReleaseDismissed, hv.NewerReleaseDismiss, hv.NewerRelease.Summary)
 	}
 
-	oldfactory := filepath.Join(vars["HOME"], ".factory", "projects", "sample.json")
-	writeFiles(t, filepath.Dir(oldfactory), map[string]string{"sample.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+	earlier := filepath.Join(vars["HOME"], ".factory", "projects", "sample.json")
+	writeFiles(t, filepath.Dir(earlier), map[string]string{"sample.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
 		"context": {"docs": []}, "agent_runner_profile": "default",
 		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
 	code, stdout, _ = invoke(t, "darwin", "arm64", vars, repo, "home", "--json")
 	v = homeView{}
 	if err := json.Unmarshal(decode(t, stdout).Result, &v); code != 0 || err != nil || v.Setup == nil {
-		t.Fatalf("home with OldFactory's profile: exit %d, %s (%v)", code, stdout, err)
+		t.Fatalf("home with an earlier profile: exit %d, %s (%v)", code, stdout, err)
 	}
-	want = []string{"profile", "import", oldfactory}
-	if !slices.Equal(v.Setup.Action, want) || v.Setup.Fix != "prodcaptain "+strings.Join(want, " ") || v.Setup.Label != "Import OldFactory's profile" {
-		t.Fatalf("setup = %+v; want the button that imports %s", *v.Setup, oldfactory)
+	want = []string{"profile", "import", earlier}
+	if !slices.Equal(v.Setup.Action, want) || v.Setup.Fix != "prodcaptain "+strings.Join(want, " ") || v.Setup.Label != "Import the earlier profile" {
+		t.Fatalf("setup = %+v; want the button that imports %s", *v.Setup, earlier)
 	}
 	// Start a run offers it on each setup card too, without keeping the card
 	// from starting.
@@ -1874,7 +1874,7 @@ func TestGraphSkippedSteps(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
-	writeFiles(t, home, map[string]string{"oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+	writeFiles(t, home, map[string]string{"earlier.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
 		"context": {"docs": []}, "agent_runner_profile": "default",
 		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
 	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain"), "PATH": "/usr/bin:/bin"}
@@ -1922,7 +1922,7 @@ steps:
 		}
 		return stdout.String()
 	}
-	call("profile", "import", filepath.Join(home, "oldfactory.json"))
+	call("profile", "import", filepath.Join(home, "earlier.json"))
 	var started runDoc
 	if err := json.Unmarshal([]byte(call("run", "flow", "go=no", "--foreground")), &started); err != nil {
 		t.Fatal(err)

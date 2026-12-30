@@ -3,7 +3,7 @@ hidden: true
 description: >-
   Design a capability from feature intake's brief (J2.5–J2.8), a
   sub-workflow of feature-intake on the standard design path, and of
-  architecture-design with entry=architecture. In BF's order: a research
+  architecture-design with entry=architecture. In this order: a research
   pass (research-codebase, headless, as the designer); on the architecture
   path only, solution-architecture, interactive, which proposes the ADRs;
   contract-doc-update, interactive, which updates the contract documents

@@ -265,7 +265,7 @@ func TestIntakeFromIssue(t *testing.T) {
 	closed.fails(t, RequestName, []string{"goal", "Do it", "path", "research_first"}, `path "research_first"`)
 }
 
-// OldFactory #125: the direct path's issue carries the brief's acceptance criteria,
+// The direct path's issue carries the brief's acceptance criteria,
 // then the guide-review criterion for the profile's user guide, as the issue
 // template words it. Without one user guide, nothing is drafted.
 func TestBriefToIssueAppendsGuideReview(t *testing.T) {

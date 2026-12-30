@@ -17,6 +17,8 @@ supersedes: null
 
 **Proposed** on 2026-12-26, with issue #238. As an ADR, it is accepted when the operator approves the PR that adds it.
 
+**Superseded in part** by [ADR-030](ADR-030-earlier-names-leave-the-files.md) (#334): the dated records leave the repository, and the earlier product's names leave the files, except in this ADR, `testdata/snapshots/` and the licence notices. `~/.factory`, `.factory/`, `factory-claim/` and the `Factory-*` trailers keep their names. The rest stands.
+
 ## Context
 
 - **A new brand.** The product's name becomes ProdCaptain, with the domain `prodcaptain.run` (#238).

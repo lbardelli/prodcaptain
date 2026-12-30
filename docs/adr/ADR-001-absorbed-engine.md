@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/2026-12-14-prodcaptain-solution-architecture.md#engine
+evidence: docs/architecture.md#engine-internalengine
 supersedes: null
 ---
 
@@ -26,7 +26,7 @@ The brief asks for two things here:
 
 AR is MIT-licensed (brief, Constraints: Existing assets).
 
-At `v0.6.1` (`ce610f2`), AR has 63,609 lines of production Go. The code the journeys reach is about 20,400–24,000 of them, with about 41,500–44,400 lines of tests that pass today ([research §4 and §7](../research/2026-12-14-prodcaptain-reuse.md); [SA, Engine](../2026-12-14-prodcaptain-solution-architecture.md#engine)). Together it provides:
+At `v0.6.1` (`ce610f2`), AR has 63,609 lines of production Go. The code the journeys reach is about 20,400–24,000 of them, with about 41,500–44,400 lines of tests that passed when they were counted, on 2026-12-14. Together it provides:
 
 - resume;
 - nested state, loops and repair;
@@ -34,7 +34,7 @@ At `v0.6.1` (`ce610f2`), AR has 63,609 lines of production Go. The code the jour
 - the interactive handoff and the control channel;
 - the run lock and durable state.
 
-Old Factory (OldFactory) pinned AR as a forked binary, so that it would not have to keep a copy in sync (OldFactory ADR-002). The upstream is archived, so there is nothing left to keep in sync.
+The earlier product pinned AR as a forked binary, so that it would not have to keep a copy in sync. The upstream is archived, so there is nothing left to keep in sync.
 
 ## Decision
 
@@ -72,11 +72,11 @@ Old Factory (OldFactory) pinned AR as a forked binary, so that it would not have
 - **The notice keeps AR's name.** The leak check skips `internal/engine/NOTICE` ([ADR-012](ADR-012-leak-check-product-vocabulary.md)).
 - **The binary's third-party modules** are `yaml.v3`, `go-toml/v2`, `google/uuid`, `go-isatty`, `golang.org/x/sys` and `rogpeppe/go-internal`, with `go-cmp` for tests. The dependency allowlist test enforces this list.
 - **Test time.** The full absorbed suite takes about 2.5 minutes. During development, `go test -short` skips the slow tests.
-- **The exit stays open.** Workflows are declarative and built-ins are plain Go, so a custom sequencer remains possible (OldFactory ADR-001).
+- **The exit stays open.** Workflows are declarative and built-ins are plain Go, so a custom sequencer remains possible.
 
 ## Alternatives
 
-- **Keep OldFactory's layering:** AR as a pinned binary, plus a Go CLI and step scripts. **Rejected.** It means:
+- **Keep the earlier product's layering:** AR as a pinned binary, plus a Go CLI and step scripts. **Rejected.** It means:
   - two binaries;
   - a TTY requirement;
   - upgrades that break interrupted runs;

@@ -1,8 +1,7 @@
 // Command startcost measures the start cost of the reads the VS Code extension
 // makes (ADR-006): how long the prodcaptain binary takes from its start to the
 // JSON envelope it writes, cold and warm. It is the Stage 3 spike's harness;
-// the method, numbers and decision are in
-// docs/research/2026-12-20-cli-start-cost.md.
+// its decision and numbers are in ADR-006's Consequences.
 //
 //	go run ./tools/startcost [-projects 5] [-runs 20] [-warm 200] [-cold 30] [-limit 100ms]
 //
@@ -178,7 +177,7 @@ var stateSizes = []int{715, 787, 1306, 1477, 2376, 4236, 21949, 22434, 42678, 64
 
 // handoffSize is the size of the handoff summary in a completed or failed
 // run's summary.json: about the median size of the 28 handoff.json files
-// Old Factory's develop-issue runs of this repository left.
+// the earlier product's develop-issue runs of this repository left.
 const handoffSize = 6000
 
 // Indexes in statuses of the states that write a summary.json, and of the

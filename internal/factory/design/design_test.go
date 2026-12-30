@@ -91,8 +91,8 @@ func designed(t *testing.T, path string) []string {
 	return all[i+1:]
 }
 
-// The design path's steps after solution-architecture, in OldFactory's order
-// (standard-design-v1.1.yaml:44-87): the contract-doc update, the gate, the
+// The design path's steps after solution-architecture, in this order: the
+// contract-doc update, the gate, the
 // plan reviews, plan-to-issues, then the claim's release.
 var afterArchitecture = []string{
 	"skill:contract-doc-update interactive", "guard.no_git_moves", "agent:designer interactive", "guard.no_git_moves", "handoff.validate",

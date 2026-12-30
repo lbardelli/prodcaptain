@@ -2,8 +2,9 @@
 // push, the pull request and its comments. Each built-in looks for the effect
 // it would have before it writes, and reuses it, so a resumed or repeated run
 // never writes twice (P15; architecture, Restart and recovery: idempotence
-// keys). The names are Old Factory's, so its branches, commits, pull
-// requests and comments are found too.
+// keys). The names are those the develop-gh skill uses natively, so the
+// branches, commits, pull requests and comments of a native delivery are
+// found too.
 //
 // What a run delivered is in its delivery.json. That ledger is a record, not
 // the source of truth: git and GitHub are read first, and a write the run was

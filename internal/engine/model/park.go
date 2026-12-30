@@ -8,7 +8,7 @@ import (
 // ParkKind says what a parked run waits for.
 type ParkKind string
 
-// The park kinds (SA, Runtime model rule 3).
+// The park kinds (architecture, Runtime model).
 const (
 	ParkApproval ParkKind = "approval"
 	ParkForm     ParkKind = "form"

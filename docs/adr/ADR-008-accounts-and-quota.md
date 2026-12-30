@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/2026-12-14-prodcaptain-solution-architecture.md#agents-roles-and-accounts
+evidence: docs/architecture.md#agents-roles-and-accounts
 supersedes: null
 ---
 
@@ -80,7 +80,7 @@ The spike runs in Stage 3, before account rotation is built, on the copies `inst
 ## Alternatives
 
 - **Codex turns through `codex app-server`,** which gives a structured quota signal directly. Rejected for turns: it needs a new adapter, and its support for output schemas and permission profiles is not verified. It is adopted as the quota probe only.
-- **Switching on a message-text match,** as OldFactory's Milestone Runner does (`milestone.go:772-826`). Rejected: that switches on a guess, which the brief forbids.
+- **Switching on a message-text match,** as the earlier product's Milestone Runner does. Rejected: that switches on a guess, which the brief forbids.
 
 ## Approval record
 

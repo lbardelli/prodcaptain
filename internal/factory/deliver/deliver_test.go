@@ -985,8 +985,8 @@ func TestCommitOfNeitherIssueNorPR(t *testing.T) {
 	}
 }
 
-// The branch has Old Factory's name for the issue, so its branches are
-// found again.
+// The branch has the develop-gh skill's native name for the issue, so its
+// branches are found again.
 func TestIssueBranch(t *testing.T) {
 	t.Parallel()
 	for title, want := range map[string]string{
@@ -1673,7 +1673,7 @@ func listedWith(number int, state, base string, fork bool, body string) string {
 
 // handoffBody is the pull request body of setup's handoff, for issue #7. The
 // handoff's assumptions and every production evidence entry reach it, each on
-// one line, and so does what happened to the user guide (OldFactory #126): the
+// one line, and so does what happened to the user guide: the
 // reviewer reads the evidence there.
 const handoffBody = "<!-- prodcaptain:handoff -->\nCloses #7\n\n## Summary\nAdded a thing.\n\n## User guide\nupdated: Runs: things\n\n" +
 	"## Production evidence\n- PR-1 one owner: TestOwner: passed\n- PR-2 no retry: go vet: clean\n\n" +

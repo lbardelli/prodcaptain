@@ -13,8 +13,8 @@
 // auto-merge on, merges the child's pull request at the head its readiness
 // approved, unless it changes a contract document other than by filling in
 // what the round approved for later or by only adding lines that describe
-// its issue to the architecture. Ports OldFactory's milestone.go (selection, failure classification, the
-// quota wait and the merge at the approved head). After its round, a
+// its issue to the architecture. It selects the issues, classifies their
+// failures, waits out quota and merges at the approved head. After its round, a
 // milestone run never parks for a person (ADR-021, ADR-023).
 //
 // What the run has delivered is its ledger, milestone.json in the run folder:
@@ -67,8 +67,8 @@ const Workflow = "deliver-milestone"
 const LedgerFile = "milestone.json"
 
 // ReleaseLabel is the label of a release-readiness issue, which the runner
-// never delivers, whatever milestone_runner.exclude_labels says (J3b.1,
-// OldFactory #128): the operator owns it.
+// never delivers, whatever milestone_runner.exclude_labels says (J3b.1): the
+// operator owns it.
 const ReleaseLabel = "release"
 
 // DefaultMergeMethod is the merge method when milestone_runner.merge_method

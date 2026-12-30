@@ -15,14 +15,14 @@ import (
 	"prodcaptain/internal/schema"
 )
 
-// Comment is the readiness comment, which comment.post posts on the PR (J3.9,
-// OldFactory #127). It names the head the operator approves by merging, and shows:
+// Comment is the readiness comment, which comment.post posts on the PR
+// (J3.9). It names the head the operator approves by merging, and shows:
 //
 //   - the state of each of the profile's checks and of the secret scan on the
 //     head's tree, as certification finds it, so a record made under another
 //     profile shows as stale;
 //   - every finding with its decision, a forced one with what it cites;
-//   - the delivery evidence (OldFactory #126) of the run's handoff and of each
+//   - the delivery evidence of the run's handoff and of each
 //     delivered remediation: the user guide's disposition, the production
 //     evidence and the release checks still due. A run with no handoff of its
 //     own, as when it reviews a PR it did not deliver (J4.3), also shows the

@@ -21,7 +21,7 @@ import (
 	"prodcaptain/internal/steps"
 )
 
-// GateName is the one gate (SA, Human input): it approves the contract
+// GateName is the one gate (architecture, Human input): it approves the contract
 // documents a run's manifest lists, bound to each one's sha256 and HEAD.
 const GateName = "gate.contracts"
 
@@ -329,14 +329,13 @@ type ApproveResult struct {
 }
 
 // Approve approves the contracts gate the run in runDir waits at, at the
-// manifest sha256 sum the operator saw (`prodcaptain approve`; ports OldFactory
-// approve.go:87-266). It checks that the run waits at that gate, that sum is
+// manifest sha256 sum the operator saw (`prodcaptain approve`). It checks that the run waits at that gate, that sum is
 // the gate's and the manifest's current sha256, that every document the
 // manifest lists, and its brief, still has the sha256 it gives, and that HEAD
 // is the gate's. It then writes the project's record,
 // ~/.prodcaptain/approvals/<project>/<sum>.contracts.json, with a copy of the
 // manifest beside it, and the run's, <run>/approvals/contracts.json. It never
-// records a rejection: there is none (SA, No Reject button). The records are
+// records a rejection: there is none (architecture, Human input). The records are
 // written under the run lock, only while the run still waits at the gate as
 // it was read (runs.Record). Starting the driver is the caller's, from Seen.
 func (c Checker) Approve(ctx context.Context, runDir, sum string) (ApproveResult, error) {

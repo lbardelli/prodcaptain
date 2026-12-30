@@ -330,8 +330,8 @@ func TestReadiness(t *testing.T) {
 		t.Errorf("title %q, start %q, mark %q", w.Title, w.Start, w.NotReady)
 	}
 	noProject := homeWorkflow{Workflow: runs.Workflow{Name: "x"}}
-	describeWorkflow(&noProject, &doctor.Problem{Message: "no profile", Fix: "prodcaptain profile import <oldfactory-profile.json>"}, nil)
-	if noProject.Start != "Open the project first" || noProject.Readiness[0].Problems[0].Fix != "prodcaptain profile import <oldfactory-profile.json>" || noProject.Title != "x" {
+	describeWorkflow(&noProject, &doctor.Problem{Message: "no profile", Fix: "prodcaptain profile import <earlier-profile.json>"}, nil)
+	if noProject.Start != "Open the project first" || noProject.Readiness[0].Problems[0].Fix != "prodcaptain profile import <earlier-profile.json>" || noProject.Title != "x" {
 		t.Errorf("without a project: %+v", noProject)
 	}
 	// The sign-in checks, when read, come last, under the names of what they

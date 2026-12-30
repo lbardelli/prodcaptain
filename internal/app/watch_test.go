@@ -63,7 +63,7 @@ func TestWatchFixtures(t *testing.T) {
 	home := t.TempDir()
 	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
 	gate := filepath.Join(t.TempDir(), "gate")
-	writeFiles(t, home, map[string]string{"oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+	writeFiles(t, home, map[string]string{"earlier.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
 		"context": {"docs": []}, "agent_runner_profile": "default",
 		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
 	bfHome := filepath.Join(home, "prodcaptain")
@@ -86,7 +86,7 @@ func TestWatchFixtures(t *testing.T) {
 		}
 		return d
 	}
-	call(home, "profile", "import", "oldfactory.json")
+	call(home, "profile", "import", "earlier.json")
 
 	stdin, closeStdin := io.Pipe()
 	out, written := io.Pipe()

@@ -2,14 +2,13 @@
 // built-ins of the standard-design workflow, which architecture-design runs
 // with entry=architecture. Both are sub-workflows of feature-intake, which
 // runs one when its path is architecture or standard_design, under its own
-// claim. It ports OldFactory's design record (intake.go at a903784, designRecord and
-// factory design paths), with these differences:
+// claim. It keeps a design record of the run, with these rules:
 //
 //   - Every step runs in the run: research-codebase headless as the designer,
 //     solution-architecture (architecture path only), contract-doc-update and
 //     implementation-plan interactive as the designer, and
-//     implementation-plan-review read-only as the reviewer. OldFactory's manual steps
-//     are gone.
+//     implementation-plan-review read-only as the reviewer. There is no
+//     manual step.
 //   - The contracts gate is the only gate (P24). There is no plan gate and no
 //     merge prompt: a plan review that passes at the plan's sha256 binds the
 //     plan, and plan-to-issues runs right after it (D5).

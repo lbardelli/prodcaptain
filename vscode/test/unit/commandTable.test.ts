@@ -119,7 +119,7 @@ describe('command table', () => {
       ['profile', 'show'],
       ['profile', 'import'],
       ['profile', 'import', '--network', 'deps'],
-      ['profile', 'import', 'oldfactory.json', '--network=deps'],
+      ['profile', 'import', 'earlier.json', '--network=deps'],
       // A project's value names its project, and comes after --.
       ['profile', 'set', 'budgets.research', '--', '4'],
       ['profile', 'set', 'budgets.research', '--profile=sample', '4'],

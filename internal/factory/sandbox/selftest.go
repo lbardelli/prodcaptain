@@ -18,8 +18,8 @@ type Boundary struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// SelfTest probes the six boundaries of the check sandbox with exe (SA,
-// Built-in steps; architecture, Check sandbox): writes outside the worktree,
+// SelfTest probes the six boundaries of the check sandbox with exe
+// (architecture, Built-in steps: Check sandbox): writes outside the worktree,
 // writes to .git, reads of ~/.config/gh, reads of other files in the home
 // folder, network, and the credential store. The profile is the one ForCheck
 // gives a check with no network, for a fixture of its own: a home folder

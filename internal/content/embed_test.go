@@ -12,8 +12,8 @@ import (
 	"prodcaptain"
 )
 
-// The shipped content: the imported skills and schemas (docs/imports.md),
-// and ProdCaptain's own: the user-journeys, milestone-report and
+// The shipped content: the imported skills and schemas, and ProdCaptain's
+// own: the user-journeys, milestone-report and
 // milestone-contracts skills, the journeys schema (J9), the plan-review
 // schema (J2.7), the issue-report schema (J3b.5), the round-lists schema
 // (J3b.8) and the test-audit-review schema (J10). A skill or schema added or

@@ -18,8 +18,8 @@ func TestClaudeArgsWithQuestions(t *testing.T) {
 	args := adapter.BuildArgs(&BuildArgsInput{
 		Prompt: "ask", SessionID: "s-1", Context: ContextAutonomousHeadless,
 		Questions: &Questions{
-			Pre:            []string{"/opt/oldfactory/prodcaptain", "internal", "ask-hook", "pre", "/runs/r 1", "assess"},
-			PermissionHost: []string{"/opt/oldfactory/prodcaptain", "internal", "permission-host"},
+			Pre:            []string{"/opt/pc/prodcaptain", "internal", "ask-hook", "pre", "/runs/r 1", "assess"},
+			PermissionHost: []string{"/opt/pc/prodcaptain", "internal", "permission-host"},
 		},
 	})
 	settings := args[slices.Index(args, "--settings")+1]
@@ -33,14 +33,14 @@ func TestClaudeArgsWithQuestions(t *testing.T) {
 		t.Fatalf("settings %s: %v", settings, err)
 	}
 	pre := s.Hooks["PreToolUse"]
-	if len(pre) != 1 || pre[0].Matcher != AskTool || pre[0].Hooks[0].Command != `/opt/oldfactory/prodcaptain internal ask-hook pre '/runs/r 1' assess` {
+	if len(pre) != 1 || pre[0].Matcher != AskTool || pre[0].Hooks[0].Command != `/opt/pc/prodcaptain internal ask-hook pre '/runs/r 1' assess` {
 		t.Fatalf("PreToolUse = %+v; want the question tool's hook, its arguments quoted", pre)
 	}
 	if _, ok := s.Hooks["PostToolUse"]; ok {
 		t.Errorf("a box step got a PostToolUse hook: %s", settings)
 	}
 	i := slices.Index(args, "--mcp-config")
-	if i < 0 || !strings.Contains(args[i+1], `"command":"/opt/oldfactory/prodcaptain"`) || !strings.Contains(args[i+1], `"args":["internal","permission-host"]`) {
+	if i < 0 || !strings.Contains(args[i+1], `"command":"/opt/pc/prodcaptain"`) || !strings.Contains(args[i+1], `"args":["internal","permission-host"]`) {
 		t.Fatalf("args = %q; want the permission host's MCP server", args)
 	}
 	if j := slices.Index(args, "--permission-prompt-tool"); j < 0 || args[j+1] != PermissionTool {
@@ -52,7 +52,7 @@ func TestClaudeArgsWithQuestions(t *testing.T) {
 
 	terminal := adapter.BuildArgs(&BuildArgsInput{
 		Prompt: "ask", SessionID: "s-1", Context: ContextInteractive,
-		Questions: &Questions{Post: []string{"/opt/oldfactory/prodcaptain", "internal", "ask-hook", "post", "/runs/r", "assess"}},
+		Questions: &Questions{Post: []string{"/opt/pc/prodcaptain", "internal", "ask-hook", "post", "/runs/r", "assess"}},
 	})
 	if settings := terminal[slices.Index(terminal, "--settings")+1]; !strings.Contains(settings, `"PostToolUse"`) || strings.Contains(settings, `"PreToolUse"`) || slices.Contains(terminal, "--mcp-config") {
 		t.Fatalf("terminal args = %q; want only the PostToolUse hook", terminal)

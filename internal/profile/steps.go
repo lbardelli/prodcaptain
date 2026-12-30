@@ -19,7 +19,7 @@ import (
 	"prodcaptain/internal/steps"
 )
 
-// The built-ins this package registers (SA, Built-in steps): the first step of
+// The built-ins this package registers (architecture, Built-in steps): the first step of
 // both setup workflows, the onboarding check and the end of inception.
 const (
 	InitName     = "profile.init"

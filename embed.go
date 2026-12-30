@@ -11,8 +11,8 @@ import (
 var content embed.FS
 
 // Content is the shipped content, rooted at the repository root: skills/<name>/,
-// workflows/ and schemas/*.json. docs/imports.md records where each imported
-// file came from.
+// workflows/ and schemas/*.json. The architecture's Embedded content and
+// native skills section says which are imported and which are ProdCaptain's own.
 var Content fs.FS = content
 
 // AllowedSigners is release/allowed_signers, the release key's public half:

@@ -29,7 +29,7 @@ import (
 	"prodcaptain/internal/steps"
 )
 
-// The read-only roles' side of the review cycle (OldFactory ro-agent.sh). The
+// The read-only roles' side of the review cycle. The
 // reviewer, challenger and verifier get their inputs from ProdCaptain, never
 // from a model: review.inputs writes them to the agents' run folder in the
 // worktree, and prompt.compose lists them in the role's prompt. The engine

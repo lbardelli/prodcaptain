@@ -1,9 +1,7 @@
 // Package publish publishes a reviewed plan's issues (J7): the built-ins
 // publish.structure, publish.prefetch, publish.validate, publish.issues and
-// publish.place. It
-// ports OldFactory's publish.go and publication.go at a903784 (markers, draft
-// validation, plan binding, the ledger, dependencies and Project placement),
-// with these differences:
+// publish.place: the markers, draft validation, plan binding, the ledger,
+// dependencies and Project placement, with these rules:
 //
 //   - The plan is bound by its review, not by an approval: ProdCaptain has one
 //     gate, the contracts gate (D5, P24). A plan publishes only while its
@@ -14,8 +12,7 @@
 //   - publish.validate requires, in a plan's publication, the guide-review
 //     criterion on every item but the release-readiness one, a threshold,
 //     verification, owner and timing on every production criterion, and one
-//     release-readiness item labelled release, blocked by every other item
-//     (OldFactory #124 and #128).
+//     release-readiness item labelled release, blocked by every other item.
 //   - publish.structure creates, before the drafter, the labels, milestones
 //     and Project Status option publication needs where they are missing,
 //     only adding, as inception.apply does for a new project (#184).
@@ -87,7 +84,7 @@ const (
 	KindTestAudit = "test-audit"
 )
 
-// ReleaseLabel is the label of a plan's release-readiness issue (OldFactory #128).
+// ReleaseLabel is the label of a plan's release-readiness issue.
 const ReleaseLabel = "release"
 
 var registerOnce sync.Once

@@ -829,7 +829,7 @@ func TestPendingApproveNamesGateSHA256(t *testing.T) {
 }
 
 // A target's profile may be in ProdCaptain's format, with a version, as in
-// Old Factory's (fullSpec): it is imported for the fresh clone. One that
+// the earlier format (fullSpec): it is imported for the fresh clone. One that
 // can't be imported is refused with its next action before anything is
 // cloned, and correcting the file, or the spec, as it says clears the refusal
 // (#242).

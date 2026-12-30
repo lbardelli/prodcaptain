@@ -2,7 +2,7 @@ ProdCaptain's internal/engine and internal/agentcli packages are derived from
 Agent Runner, tag v0.6.1, commit ce610f2fa78706538e701f18f52f3555cfe8f768
 (https://github.com/lbardelli/agent-runner-upstream). Agent Runner is
 distributed under the MIT License below. ProdCaptain changed the code after
-import; docs/imports.md lists the changes.
+import; the Engine section of docs/architecture.md lists the changes.
 
 MIT License
 

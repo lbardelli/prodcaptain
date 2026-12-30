@@ -694,7 +694,7 @@ function addCheckOf(view: RunView): MainAction | undefined {
  * The parked step's own part. At the contracts gate: the documents, each
  * opened in the editor, and Approve this version, which approves exactly
  * the revision shown; Stop and Abandon are in the run's controls, and there
- * is no Reject (SA, Human input). At a question: Answer, Back and Skip. At
+ * is no Reject (architecture, Human input). At a question: Answer, Back and Skip. At
  * an interactive step's pause in the box: its questions, or its proposal to
  * finish (ADR-019).
  */

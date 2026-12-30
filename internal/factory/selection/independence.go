@@ -30,7 +30,7 @@ const UnknownFamily = "unknown"
 var oSeries = regexp.MustCompile(`^o[0-9]`)
 
 // ModelFamily is the family of a model ID: anthropic, openai or google, or
-// UnknownFamily (OldFactory selection.go, modelFamily).
+// UnknownFamily.
 func ModelFamily(model string) string {
 	m := strings.ToLower(model)
 	switch {
@@ -79,8 +79,7 @@ func SideOf(role string, pin config.RolePin) Side {
 }
 
 // Decide decides independence by the model family each side runs, never by
-// the CLI: a family that can't be determined is reduced (OldFactory selection.go,
-// writeIndependence).
+// the CLI: a family that can't be determined is reduced.
 func Decide(reviewer, challenger Side) Independence {
 	d := Independence{V: 1, Status: Reduced, Reviewer: reviewer, Challenger: challenger}
 	switch {

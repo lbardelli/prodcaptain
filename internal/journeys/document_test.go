@@ -24,7 +24,7 @@ const handWritten = `# Demo — User journeys
 | --- | --- | --- | --- | --- |
 | J1.1 | Create the profile | It exists | Refused when one exists \| or is invalid | must |
 | J1.2 | Check the setup | It passes | — | should |
-| J1.3 | Import OldFactory's profile | Imported | Only when OldFactory names the checkout | must |
+| J1.3 | Import the earlier profile | Imported | Only when an earlier profile names the checkout | must |
 
 ## J2 — No steps yet
 
@@ -53,7 +53,7 @@ func TestReadHandWrittenDocument(t *testing.T) {
 	want := []DocStep{
 		{ID: "J1.1", Text: "Create the profile", Success: "It exists", EdgeStates: "Refused when one exists | or is invalid", Priority: "must"},
 		{ID: "J1.2", Text: "Check the setup", Success: "It passes", Priority: "should"},
-		{ID: "J1.3", Text: "Import OldFactory's profile", Success: "Imported", EdgeStates: "Only when OldFactory names the checkout", Priority: "must"},
+		{ID: "J1.3", Text: "Import the earlier profile", Success: "Imported", EdgeStates: "Only when an earlier profile names the checkout", Priority: "must"},
 	}
 	if got, exp := asJSON(t, j.Steps), asJSON(t, want); got != exp {
 		t.Errorf("J1 steps %s; want %s", got, exp)
@@ -62,7 +62,7 @@ func TestReadHandWrittenDocument(t *testing.T) {
 		Nodes: []Node{
 			{ID: "J1_1", Kind: NodeStep, Label: "J1.1 Create the profile", Journey: "J1", Step: "J1.1"},
 			{ID: "J1_2", Kind: NodeStep, Label: "J1.2 Check the setup", Journey: "J1", Step: "J1.2"},
-			{ID: "J1_3", Kind: NodeStep, Label: "J1.3 Import OldFactory's profile", Journey: "J1", Step: "J1.3"},
+			{ID: "J1_3", Kind: NodeStep, Label: "J1.3 Import the earlier profile", Journey: "J1", Step: "J1.3"},
 		},
 		Edges: []Edge{{From: "J1_1", To: "J1_2"}, {From: "J1_2", To: "J1_3"}},
 	}

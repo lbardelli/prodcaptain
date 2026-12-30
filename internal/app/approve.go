@@ -38,7 +38,7 @@ type approved struct {
 // approve runs `prodcaptain approve <run> --sha256 <manifest-sha256>`: it
 // approves the contracts gate the run waits at, bound to the manifest the
 // gate showed, every document's sha256 and HEAD, then starts the driver,
-// which passes the gate (SA, Human input). A second approve is a no-op.
+// which passes the gate (architecture, Human input). A second approve is a no-op.
 func (a *app) approve(args []string) (any, error) {
 	var id, sum string
 	launch := runs.LaunchOptions{Out: a.errOut}
@@ -113,7 +113,7 @@ type answered struct {
 
 // answer runs `prodcaptain answer <run> [--] <reply>`: it records the reply
 // to the question the run waits at, as answers/<n>.json, then starts the
-// driver (SA, Human input). The reply is one JSON object, after -- when it
+// driver (architecture, Human input). The reply is one JSON object, after -- when it
 // is given by a program: the form's action and, for an answer, its text.
 func (a *app) answer(args []string) (any, error) {
 	var words []string

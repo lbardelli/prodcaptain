@@ -29,10 +29,10 @@ The brief, the journeys, the architecture and the decision records are the contr
 
 | Question | Document |
 | --- | --- |
-| How is ProdCaptain built with its own skills and workflows? | [Building ProdCaptain with the factory skills](maintainers/factory-workflow.md) |
+| How is ProdCaptain built with its own workflows? | [Building ProdCaptain with its own workflows](maintainers/factory-workflow.md) |
 | How is the repository protected, and how is a release built, accepted and published? | [Protecting the repository and releasing ProdCaptain](maintainers/releasing.md) |
 | How are the documentation pages changed and published to the Wiki? | [Maintaining and publishing the documentation pages](maintainers/wiki-maintenance.md), and [`wiki-publish.sh`](maintainers/wiki-publish.sh) |
-| Where did each imported skill and schema come from? | [Imports](imports.md) |
+| Which decisions of 2026-12-14 do the documents cite as D*n*? | [The operator's decisions](maintainers/decisions.md) |
 
 ## Media and design
 
@@ -42,16 +42,3 @@ The brief, the journeys, the architecture and the decision records are the contr
 | [`videos/`](media/videos/README.md) | The README's clips: a GIF to show in place, and the narrated MP4 |
 | [`design/`](design/) | The design system the VS Code extension follows ([ADR-017](adr/ADR-017-extension-design-system.md)) |
 | [`wiki/images/`](wiki/images/) | The documentation pages' banners and pictures |
-
-## Records
-
-Working papers kept for their history. They describe the project when they were written, not as it is now; the contract documents above are current.
-
-| Document | What it holds |
-| --- | --- |
-| [`plans/`](plans/) | The plans, and the contract files that runs write before they deliver |
-| [`research/`](research/) | Research, test audits and the qualification record |
-| [Solution architecture of 2026-12-14](2026-12-14-prodcaptain-solution-architecture.md) | The first research and the alternatives. Parts predate later decisions |
-| [Security baseline of 2026-12-14](2026-12-14-security.md) | The first security baseline |
-| [Project overview](PROJECT_OVERVIEW.md) | The original project overview |
-| [Project shape](project-shape.md) | Repository and GitHub project structure, as recommended before the build |

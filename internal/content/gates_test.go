@@ -87,7 +87,7 @@ func isPlanReview(s *model.Step) bool {
 }
 
 // isPublication is the step that publishes the issues: publish.issues, the
-// one issue write with GitHub write access (architecture, J7; plan, Phase 6).
+// one issue write with GitHub write access (architecture, J7).
 // publish.validate writes nothing to GitHub, and a step that only names
 // plan-to-issues publishes nothing.
 func isPublication(s *model.Step) bool {
@@ -366,8 +366,8 @@ const onboardingFlow = "workflows/onboard-project-v1.0.yaml"
 // onboardingProblems are the ways the steps an onboarding runs, in run order,
 // break D4: its contracts approval is the one contracts gate, on the manifest
 // contract.manifest builds, after the journeys and the contract drafts and
-// before profile.verify, with no docs pull request and none of OldFactory's
-// docs-PR approval checks.
+// before profile.verify, with no docs pull request and none of the earlier
+// product's docs-PR approval checks.
 func onboardingProblems(list []flatStep) []string {
 	var bad []string
 	manifests := map[string]bool{} // the captures of contract.manifest steps so far
@@ -395,7 +395,7 @@ func onboardingProblems(list []flatStep) []string {
 		case strings.HasPrefix(s.Builtin, "deliver.") || s.Builtin == "comment.post":
 			bad = append(bad, f.file+": "+s.ID+" runs "+s.Builtin+": onboarding opens no docs pull request (D4)")
 		case mentions(s, "verify-approval") || mentions(s, "check-citations"):
-			bad = append(bad, f.file+": "+s.ID+" runs OldFactory's docs-PR approval check (D4)")
+			bad = append(bad, f.file+": "+s.ID+" runs a docs-PR approval check (D4)")
 		}
 	}
 	switch {
@@ -414,7 +414,7 @@ func onboardingProblems(list []flatStep) []string {
 // TestOnboardingUsesContractsGate (D4, P24, J1b.6): onboarding approves its
 // contract documents, the journeys included, at the one contracts gate, on
 // the manifest ProdCaptain builds, between the drafts and profile.verify. There
-// is no docs-PR approval: no delivery step, no comment, and none of OldFactory's
+// is no docs-PR approval: no delivery step, no comment, and no
 // verify-approval or check-citations.
 func TestOnboardingUsesContractsGate(t *testing.T) {
 	app.RegisterBuiltins()
@@ -442,7 +442,7 @@ func TestOnboardingUsesContractsGate(t *testing.T) {
 	for name, tc := range map[string]struct{ flow, want string }{
 		"D4's order":                   {journeysStep + draftsStep + gateSteps + verifyStep, ""},
 		"a docs pull request":          {journeysStep + draftsStep + gateSteps + "  - id: pr\n    builtin: deliver.pr\n" + verifyStep, "no docs pull request"},
-		"OldFactory's approval check":          {journeysStep + draftsStep + gateSteps + "  - id: verify-approval\n    command: \"true\"\n" + verifyStep, "approval check"},
+		"a docs-PR approval check":     {journeysStep + draftsStep + gateSteps + "  - id: verify-approval\n    command: \"true\"\n" + verifyStep, "approval check"},
 		"a gate on another manifest":   {journeysStep + draftsStep + strings.Replace(gateSteps, "{{m.manifest}}", "{{other.manifest}}", 1) + verifyStep, "not the manifest"},
 		"verification before the gate": {journeysStep + draftsStep + verifyStep + gateSteps, "profile.verify"},
 		"no gate":                      {journeysStep + draftsStep + verifyStep, "0 contracts gates"},

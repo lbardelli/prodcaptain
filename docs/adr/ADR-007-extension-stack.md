@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/2026-12-14-prodcaptain-solution-architecture.md#watch-and-the-extension
+evidence: docs/architecture.md#vs-code-extension-vscode
 supersedes: null
 ---
 

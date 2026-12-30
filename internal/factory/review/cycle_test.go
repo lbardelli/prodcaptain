@@ -30,7 +30,7 @@ import (
 	"prodcaptain/internal/steps"
 )
 
-// The review scenarios of OldFactory's t4-review-cli, with real git: a worktree whose
+// The review scenarios, with real git: a worktree whose
 // HEAD the review was bound to, findings F1 (accepted, with a narrowed
 // remedy) and F2 (rejected), and a run folder with this build's schemas
 // snapshotted and the remediation budget pinned.
@@ -344,7 +344,7 @@ func TestReviewSelectDropsEarlierEvidence(t *testing.T) {
 
 func TestReviewSelectRefusesOtherDecisions(t *testing.T) {
 	for name, edit := range map[string]func(*cycleRun, *testing.T){
-		// The decision OldFactory's challenger could leave to the operator.
+		// The decision an earlier challenger could leave to the operator.
 		"needs_human": func(r *cycleRun, t *testing.T) { r.decide(t, "accepted", "needs_human") },
 		"deferred":    func(r *cycleRun, t *testing.T) { r.decide(t, "deferred", "rejected") },
 	} {
@@ -440,7 +440,7 @@ func (r *cycleRun) wantForced(t *testing.T, forced bool) {
 	}
 }
 
-// OldFactory #127: a rejected finding that cites the architecture's Technology set is
+// A rejected finding that cites the architecture's Technology set is
 // accepted by review.select, recorded as forced, and reaches the remediation
 // with its own remedy. A section that only resembles it keeps the rejection.
 // Blocking's table below covers the other citations.
@@ -460,7 +460,7 @@ func TestForcedAcceptTechnologySet(t *testing.T) {
 	}
 }
 
-// OldFactory #127: a rejected finding that names a SEC-<n> is accepted the same way.
+// A rejected finding that names a SEC-<n> is accepted the same way.
 // Text that only resembles one keeps the rejection.
 func TestForcedAcceptSEC(t *testing.T) {
 	for _, tc := range []struct {
@@ -478,7 +478,7 @@ func TestForcedAcceptSEC(t *testing.T) {
 	}
 }
 
-// OldFactory #127: what keeps a finding blocking: a contract_ref to the
+// What keeps a finding blocking: a contract_ref to the
 // architecture's #technology-set or #security section, in any case, or a
 // SEC-<n> in its contract_ref, problem or remedy. Text that only resembles
 // one cites nothing.
@@ -492,7 +492,7 @@ func TestBlockingCitations(t *testing.T) {
 		{"a journey step", "contract_ref", "docs/journeys.md#j3", ""},
 		{"no section", "contract_ref", "docs/architecture.md", ""},
 		{"the Security section", "contract_ref", "docs/architecture.md#security", "#security"},
-		{"a SEC-<n> in the contract_ref", "contract_ref", "docs/2026-12-14-security.md SEC-7", "SEC-7"},
+		{"a SEC-<n> in the contract_ref", "contract_ref", "docs/security.md SEC-7", "SEC-7"},
 		{"a SEC-<n> in the problem", "problem", "the token reaches the log, against SEC-4", "SEC-4"},
 		{"a SEC-<n> in the remedy", "remedy", "redact it, as SEC-12 requires", "SEC-12"},
 		{"another section", "contract_ref", "docs/architecture.md#security-baseline", ""},
@@ -516,7 +516,7 @@ func TestBlockingCitations(t *testing.T) {
 	}
 }
 
-// OldFactory #127: readiness is refused while a blocking finding is unresolved, and
+// Readiness is refused while a blocking finding is unresolved, and
 // the refusal names what it cites. Once resolved, the comment shows that it
 // was accepted against the challenge. A selection that rejected one, as
 // before #25, is refused.

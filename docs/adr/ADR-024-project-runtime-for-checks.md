@@ -39,7 +39,7 @@ supersedes: null
 ## Proof
 
 <!-- prodcaptain:later proof -->
-Run by hand on 2026-12-28, on an Apple M5 Max with 36 GB of memory and macOS 27.2.1, before the runtime was built: an agent step can't start a VM. A small stand-in served the check service on a Unix socket, with a token, and ran each command in the VM. The project was an exported copy of one with a local Supabase of nine containers, 7 SQL test files and one planted bug. The setup and the commands are in the [research note](../research/2026-12-28-project-runtime-proof.md).
+Run by hand on 2026-12-28, on an Apple M5 Max with 36 GB of memory and macOS 27.2.1, before the runtime was built: an agent step can't start a VM. A small stand-in served the check service on a Unix socket, with a token, and ran each command in the VM. The project was an exported copy of one with a local Supabase of nine containers, 7 SQL test files and one planted bug. The VM's settings the proof used are built into `internal/lima/template.go`.
 
 **Lima meets the decision.**
 

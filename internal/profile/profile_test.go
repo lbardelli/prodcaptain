@@ -571,30 +571,30 @@ func TestForWorktree(t *testing.T) {
 	}
 }
 
-// BFProfile finds the one OldFactory profile that names a checkout, also through a
-// link, and none when no profile or two of them name it.
+// BFProfile finds the one earlier profile that names a checkout, also through
+// a link, and none when no profile or two of them name it.
 func TestBFProfile(t *testing.T) {
 	t.Parallel()
-	oldfactory, worktree := t.TempDir(), checkout(t)
+	earlier, worktree := t.TempDir(), checkout(t)
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(worktree, link); err != nil {
 		t.Fatal(err)
 	}
-	if got := BFProfile(oldfactory, worktree); got != "" {
-		t.Errorf("with no OldFactory folder: %q; want none", got)
+	if got := BFProfile(earlier, worktree); got != "" {
+		t.Errorf("with no earlier folder: %q; want none", got)
 	}
-	writeProfile(t, oldfactory, "other", string(bfProfile(checkout(t), "")))
-	writeProfile(t, oldfactory, "broken", "{bad")
-	if got := BFProfile(oldfactory, worktree); got != "" {
-		t.Errorf("with no OldFactory profile of the checkout: %q; want none", got)
+	writeProfile(t, earlier, "other", string(bfProfile(checkout(t), "")))
+	writeProfile(t, earlier, "broken", "{bad")
+	if got := BFProfile(earlier, worktree); got != "" {
+		t.Errorf("with no earlier profile of the checkout: %q; want none", got)
 	}
-	writeProfile(t, oldfactory, "sample", string(bfProfile(link, "")))
-	if got, want := BFProfile(oldfactory, worktree), filepath.Join(oldfactory, "projects", "sample.json"); got != want {
-		t.Errorf("with one OldFactory profile of the checkout: %q; want %q", got, want)
+	writeProfile(t, earlier, "sample", string(bfProfile(link, "")))
+	if got, want := BFProfile(earlier, worktree), filepath.Join(earlier, "projects", "sample.json"); got != want {
+		t.Errorf("with one earlier profile of the checkout: %q; want %q", got, want)
 	}
-	writeProfile(t, oldfactory, "twin", string(bfProfile(worktree, "")))
-	if got := BFProfile(oldfactory, worktree); got != "" {
-		t.Errorf("with two OldFactory profiles of the checkout: %q; want none, as neither is the one", got)
+	writeProfile(t, earlier, "twin", string(bfProfile(worktree, "")))
+	if got := BFProfile(earlier, worktree); got != "" {
+		t.Errorf("with two earlier profiles of the checkout: %q; want none, as neither is the one", got)
 	}
 }
 
@@ -995,7 +995,7 @@ func TestImportForTakesEitherFormat(t *testing.T) {
 		network []bool
 	}{
 		"ProdCaptain's":      {[]byte(format1), 0, []bool{true, true}},
-		"Old Factory's": {bfProfile("/nowhere", `, "remediation_budget": 4`), 2, []bool{true, false}},
+		"the earlier format": {bfProfile("/nowhere", `, "remediation_budget": 4`), 2, []bool{true, false}},
 	} {
 		home, worktree := t.TempDir(), checkout(t)
 		if id, err := CheckFor(tc.data, "/not/yet", []string{"deps"}); err != nil || id != "sample" {
@@ -1031,8 +1031,8 @@ func TestImportForTakesEitherFormat(t *testing.T) {
 		// The worktree is replaced, but only once the profile is valid as written.
 		"a worktree that is no path":                          {strings.Replace(format1, `"/nowhere"`, `42`, 1), "$.worktree"},
 		"no worktree":                                         {strings.Replace(format1, `"worktree": "/nowhere", `, ``, 1), "$.worktree"},
-		"Old Factory's, with no worktree":                {strings.Replace(string(bfProfile("/nowhere", "")), `"worktree": "/nowhere",`, ``, 1), "$.worktree"},
-		"Old Factory's, with a worktree that is no path": {strings.Replace(string(bfProfile("/nowhere", "")), `"/nowhere"`, `42`, 1), "$.worktree"},
+		"the earlier format, with no worktree":                {strings.Replace(string(bfProfile("/nowhere", "")), `"worktree": "/nowhere",`, ``, 1), "$.worktree"},
+		"the earlier format, with a worktree that is no path": {strings.Replace(string(bfProfile("/nowhere", "")), `"/nowhere"`, `42`, 1), "$.worktree"},
 	} {
 		home := t.TempDir()
 		_, err := CheckFor([]byte(tc.data), "/not/yet", []string{"deps"})

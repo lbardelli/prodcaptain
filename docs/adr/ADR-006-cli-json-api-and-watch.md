@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/2026-12-14-prodcaptain-solution-architecture.md#watch-and-the-extension
+evidence: docs/architecture.md#extension-interface-cli-commands-and-watch
 supersedes: null
 ---
 
@@ -17,7 +17,7 @@ supersedes: null
 
 **Proposed** on 2026-12-14, in project inception. It is accepted when the operator approves the PR that adds it.
 
-This version replaces the first draft of ADR-006, "serve speaks JSON-RPC 2.0 over stdio", before acceptance. An architecture review of the solution architecture recommended the change, and the operator accepted it.
+This version replaces the first draft of ADR-006, "serve speaks JSON-RPC 2.0 over stdio", before acceptance. An architecture review of the design recommended the change, and the operator accepted it.
 
 ## Context
 
@@ -62,7 +62,7 @@ Two VS Code facts still apply:
   - a TypeScript test that the shim's command table holds only CLI commands.
 - Gone: the JSON-RPC framing and dispatcher (about 300 Go lines), the method table and its mapping test, and `vscode-jsonrpc`.
 - A `watch` crash stops only the live updates. The extension restarts it, at most 3 times in 3 minutes, and runs are unaffected.
-- Each read starts the static binary, which should take tens of milliseconds. The Stage 3 spike measures it.
+- Each read starts the static binary. The Stage 3 spike (#38, `tools/startcost`) measured it on 2026-12-20 and kept one process per call, with no `exec(argv)` proxy. The threshold is 100 ms at p95, warm: the slowest warm read, `runs --json`, took 17.1 ms at p95 with 100 runs and 67.9 ms with 500 runs, and grows by about 0.13 ms per run, so it would reach the threshold at about 750 runs. That time is spent reading the runs' `state.json` files, so only a change to how runs are listed would remove it. A new copy of the binary takes 143–266 ms to start the first time, once per installed binary, which a proxy would pay too.
 - Polling costs a few `stat` calls a second, and needs no kqueue or fsnotify dependency.
 - Terminals (sign-in, interactive steps) are returned as specs, and the extension opens them. When a terminal closes, the extension refreshes the run; nothing is reported back.
 

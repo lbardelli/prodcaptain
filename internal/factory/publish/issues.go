@@ -151,7 +151,7 @@ func (p *publication) lock() (func(), error) {
 	}, nil
 }
 
-// issues is publish.issues (J7.2; ports OldFactory publish.go:1122-1338): under the
+// issues is publish.issues (J7.2): under the
 // publish lock, it publishes the record's items one at a time. Each item's
 // issue is first looked for by its marker, in a fresh list of the
 // repository's issues: one found is reused, and only an item with none is
@@ -332,7 +332,7 @@ func (p *publication) create(ctx context.Context, it item) (string, error) {
 }
 
 // link writes each issue's "## Dependencies" section, where it differs from
-// what the issue has (ports OldFactory publish.go:1338-1440). An open
+// what the issue has. An open
 // revision-stable issue also takes this revision's acceptance criteria and
 // contract refs, keeping the ticks of the criteria that are unchanged, even
 // when it covered this revision before another one, and a covers line for

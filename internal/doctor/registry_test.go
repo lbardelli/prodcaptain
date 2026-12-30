@@ -385,7 +385,7 @@ func TestToolChecks(t *testing.T) {
 	t.Parallel()
 	bin := stubTools(t, map[string]string{"git": "git version 2.50.1", "gh": "gh version 2.107.0 (2026-12-01)\nhttps://github.com/cli/cli", "claude": "2.1.332 (Claude Code)"})
 	e := testEnv(t, bin)
-	// Codex inside the VS Code extension, where OldFactory looked, is not found,
+	// Codex inside the VS Code extension, where the earlier product looked, is not found,
 	// though a lookup there would find an executable.
 	extCodex := ".vscode/extensions/openai.chatgpt-1.0.0-darwin-arm64/bin/macos-aarch64/codex"
 	write(t, e.Getenv("HOME"), map[string]string{extCodex: "#!/bin/sh\necho codex-cli 0.1\n"})
@@ -534,7 +534,7 @@ func TestToolCheckTimeoutBounded(t *testing.T) {
 // The profiles check reads every profile: one that fails validation, or
 // whose worktree is gone, is a problem with a fix naming its file. With a
 // worktree given, only that checkout's profile is read, and when none names
-// it, the fix imports the OldFactory profile that does.
+// it, the fix imports the earlier profile that does.
 func TestProfilesCheck(t *testing.T) {
 	t.Parallel()
 	e := testEnv(t, "")
@@ -576,10 +576,10 @@ func TestProfilesCheck(t *testing.T) {
 	if r := checkProfiles(context.Background(), e); r.Status != StatusProblem || len(r.Problems) != 1 || r.Problems[0].Action != nil || !strings.HasSuffix(r.Problems[0].Fix, " for this checkout") {
 		t.Errorf("a checkout no profile names: %+v; want the import fix as text", r)
 	}
-	oldfactory := filepath.Join(BFHome(e.Getenv("HOME")), "projects", "new.json")
-	write(t, filepath.Dir(oldfactory), map[string]string{"new.json": profileDoc("new", e.Worktree)})
-	if r := checkProfiles(context.Background(), e); r.Status != StatusProblem || len(r.Problems) != 1 || !slices.Equal(r.Problems[0].Action, []string{"profile", "import", oldfactory}) {
-		t.Errorf("a checkout OldFactory's profile names: %+v; want the action that imports %s", r, oldfactory)
+	earlier := filepath.Join(BFHome(e.Getenv("HOME")), "projects", "new.json")
+	write(t, filepath.Dir(earlier), map[string]string{"new.json": profileDoc("new", e.Worktree)})
+	if r := checkProfiles(context.Background(), e); r.Status != StatusProblem || len(r.Problems) != 1 || !slices.Equal(r.Problems[0].Action, []string{"profile", "import", earlier}) {
+		t.Errorf("a checkout an earlier profile names: %+v; want the action that imports %s", r, earlier)
 	}
 }
 

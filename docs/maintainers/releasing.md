@@ -169,7 +169,7 @@ Acceptance runs the journeys with the exact bytes `build` made, on two projects 
 - `targets` lists at least two repositories. The release's targets are `unit-converter`, taken through J1b and the delivery journeys; a new private repository `j8-accept-<short sha of the release commit>`, which you create with one commit and no profile before the run, and which J8 takes from scratch; and the sandbox `j8-sandbox`, for the other journeys.
 - Each run names the journeys it covers, the workflow, its parameters as `prodcaptain run` takes them, and the state it must end in, `completed` unless `expected_state` says `failed`, `stopped`, `interrupted` or `abandoned`, as for a J5 run you stop or abandon by hand. A `project-inception` run needs `"nothing_built_yet": "confirmed"`, your confirmation that nothing is built yet, and fails without it. `artifacts` lists more files, relative to the run folder, that the run must leave.
 - Every journey, J1 to J11, needs a run on some target: `acceptance run` refuses a spec that leaves one out, and `verify` fails a journey whose runs didn't all check out.
-- `profile` is a profile to import, for a target whose first run doesn't make its own, as J8 and J1b do. It is in ProdCaptain's format, as `~/.prodcaptain/projects/<id>.json` is, or in Old Factory's. Acceptance imports it with its `worktree` set to the fresh clone. A relative path is read from the spec's folder. Every profile is checked before anything is cloned, and one that fails is refused with the kind `acceptance_refused`, the fault and its fix. So is one that can't be imported later, once its target is cloned, such as a file moved meanwhile.
+- `profile` is a profile to import, for a target whose first run doesn't make its own, as J8 and J1b do. It is in ProdCaptain's format, as `~/.prodcaptain/projects/<id>.json` is, or in the earlier profile format. Acceptance imports it with its `worktree` set to the fresh clone. A relative path is read from the spec's folder. Every profile is checked before anything is cloned, and one that fails is refused with the kind `acceptance_refused`, the fault and its fix. So is one that can't be imported later, once its target is cloned, such as a file moved meanwhile.
 - `network`, beside `profile`, lists the profile's checks that may use the network, as `prodcaptain profile import --network` takes them: `"network": ["deps"]` works only when the profile has a check named `deps`. Leave it out when no check needs it, or when a profile in ProdCaptain's format already sets `"network": true` on those that do.
 - `identity_terms` are words that name the target besides its repository and profile ID. No other target's runs may hold them.
 
@@ -202,7 +202,7 @@ When every check passes, it writes `acceptance-report.json` beside the binary, i
 
 ## Handing off the release
 
-v1.0.1 is the release ProdCaptain builds itself from. With it published, you can do this handoff, the switchover ([#84](https://github.com/lbardelli/prodcaptain/issues/84)). Until you have done its steps, 1 to 5 below, Old Factory builds ProdCaptain. Once you have, ProdCaptain builds itself. Archiving Old Factory is the switchover's last step, step 5, so it isn't archived before then. That handoff is Old Factory's requirement [#129](https://github.com/lbardelli/oldfactory/issues/129), and Release 1's release-readiness issue, [#88](https://github.com/lbardelli/prodcaptain/issues/88), records it (see [Release readiness](../user-guide.md#release-readiness)). Only you close that issue, by hand. In order:
+v1.0.1 is the release ProdCaptain builds itself from. With it published, you can do this handoff, the switchover ([#84](https://github.com/lbardelli/prodcaptain/issues/84)). Until you have done its steps, 1 to 5 below, the earlier product's native skills build ProdCaptain. Once you have, ProdCaptain builds itself. Archiving the earlier product is the switchover's last step, step 5, so it isn't archived before then. Release 1's release-readiness issue, [#88](https://github.com/lbardelli/prodcaptain/issues/88), records the handoff (see [Release readiness](../user-guide.md#release-readiness)). Only you close that issue, by hand. In order:
 
 1. Install v1.0.1 as [Installing from a release](../user-guide.md#installing-from-a-release) says, in place of your source build.
 2. Check ProdCaptain's profile. The release steps already need it ([Releasing](#releasing)), so it exists. In the checkout, print it:
@@ -221,7 +221,7 @@ v1.0.1 is the release ProdCaptain builds itself from. With it published, you can
    prodcaptain skills link
    ```
 
-   Old Factory's skills are links into its own checkout, so `skills link` leaves each one untouched and names it, as `left untouched: <path>`. Remove each of those links, such as `rm ~/.claude/skills/develop-gh`, then run `prodcaptain skills link` again, until it leaves none of Old Factory's untouched.
+   The earlier product's skills are links into its own checkout, so `skills link` leaves each one untouched and names it, as `left untouched: <path>`. Remove each of those links, such as `rm ~/.claude/skills/develop-gh`, then run `prodcaptain skills link` again, until it leaves none of them untouched.
 4. In the checkout, at the release commit, run doc triage on ProdCaptain (see [Reconciling documentation](../user-guide.md#reconciling-documentation)):
 
    ```sh
@@ -230,10 +230,6 @@ v1.0.1 is the release ProdCaptain builds itself from. With it published, you can
    ```
 
    It must open no `docs` issue against the user guide. When it opens one, fix the guide through a pull request, then run doc triage again on the fixed `main`.
-5. Archive Old Factory. The agent-runner copy it pins, `lbardelli/agent-runner-upstream`, stays as it is:
-
-   ```sh
-   gh repo archive lbardelli/oldfactory
-   ```
+5. Archive the earlier product's repository, with `gh repo archive <owner>/<repository>`. The agent-runner copy it pins, `lbardelli/agent-runner-upstream`, stays as it is.
 
 6. Once every acceptance criterion of the release-readiness issue holds, among them Stage 7's one closeout closed ([#87](https://github.com/lbardelli/prodcaptain/issues/87): documentation reconciliation, test audit and phase overview), record your approval of the release on the issue, and close it. No run closes it.
