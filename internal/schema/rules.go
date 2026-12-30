@@ -691,7 +691,7 @@ func bfProfile(c *checker, n node) {
 func profile1(c *checker, n node) {
 	c.profile(n, profileFormat{
 		keys:      []string{"version", "budgets", "models", "doc_triage_max_items", "runtime", "tasks", "devices", "ci", "permissions"},
-		checkKeys: []string{"network", "skips", "runtime", "setup", "artifacts", "devices"},
+		checkKeys: []string{"network", "skips", "runtime", "setup", "artifacts", "devices", "runner", "services", "seed"},
 		roles:     allRoles,
 	})
 	c.projectRuntime(n)
@@ -811,6 +811,9 @@ func (c *checker) projectRuntime(n node) {
 	for _, check := range n.at("checks").items() {
 		opt(check, "skips", func(v node) { c.oneOf(v, SkipsFormats...) })
 		opt(check, "runtime", c.isBool)
+		opt(check, "runner", func(v node) { c.nonblank(v) })
+		opt(check, "services", c.nonblankList)
+		opt(check, "seed", c.nonblankList)
 		if check.at("runtime").isTrue() && !hasRuntime {
 			c.fail(check.at("runtime"), "needs the profile's runtime: set one with prodcaptain profile runtime lima")
 		}
