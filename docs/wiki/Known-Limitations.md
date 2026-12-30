@@ -4,7 +4,7 @@
 
 [Home](Home.md) › Quality
 
-What this build can't do, what hasn't been proven, and what to do about it. It describes v1.0.2-beta.1.
+What this build can't do, what hasn't been proven, and what to do about it. It describes v1.0.2-beta.2.
 
 ## Not available yet
 
@@ -24,7 +24,7 @@ These work in automated tests, but have had little or no use on real projects:
 - **A milestone's usage-limit wait** was qualified with a simulated limit, not a real one.
 - **Stopping after three issues set aside in a row** has only been tested automatically.
 - **Home's cards for milestones, doc triage and test audit** haven't been part of a recorded trial. The same workflows were tried from the command line.
-- **v1.0.2-beta.1 as a whole** is published after its checks and its live tests on real tools and devices pass, but release acceptance, which runs every journey, isn't run for a beta.
+- **v1.0.2-beta.2 as a whole** is published after its checks and its live tests on real tools and devices pass, but release acceptance, which runs every journey, isn't run for a beta.
 - **Large repositories.** The recorded trials used small ones.
 - **Independent review with two model families.** The recorded trials all ran with *reduced* independence.
 

@@ -1,0 +1,206 @@
+name: feature-intake
+description: >-
+  Design a capability, from a goal typed in the launch form or an open issue
+  picked there (J2). A read-only drafter drafts a feature brief with the
+  feature-intake skill, which recommends a path. While it recommends
+  research first, a research pass writes one research document and the
+  brief is drafted again, within budgets.research (default 3, ceiling 5);
+  a budget spent with research still recommended fails the run, whatever
+  path the launch form preset. The run then follows the path: the
+  recommendation, or the preset. On the direct path, ProdCaptain drafts one
+  issue from the brief, with the brief's acceptance criteria and the
+  guide-review criterion, linking the source issue, and publishes it through
+  publish.validate and publish.issues. The architecture and standard design
+  paths run architecture-design or standard-design from the brief: research,
+  the contract-doc update (with solution-architecture first on the
+  architecture path), the contracts gate, then the plan and its independent
+  review, and plan-to-issues with no pause once the review passes. A
+  project with no contract roles, its own or those of the project its
+  profile links, blocks first, before the claim and any agent step (#182).
+# Checked by run start from doctor's registry, before the run has a folder.
+prerequisites: [platform, tool.git, tool.gh, profiles]
+params:
+  # Exactly one of goal and issue: the goal's text, or an open issue's
+  # number in the profile's github.repo. The goal is long text: Start a run
+  # gives it a large box, and the run command also reads it from a file, as
+  # goal-file=<path>, keeping the file's text and name (#189).
+  - name: goal
+    required: false
+    default: ""
+    long: true
+  - name: issue
+    required: false
+    default: ""
+  # The path the launch form presets: auto follows the brief's
+  # recommendation; architecture, standard_design, direct or stop is
+  # followed whatever it recommends.
+  - name: path
+    required: false
+    default: auto
+
+# Only built-ins write to GitHub: publish.issues, and on a design path
+# plan-to-issues' publish.structure (only adding labels, milestones and the
+# Status option) and publish.place. The drafter only reads, and answers with one
+# JSON document; the research pass writes only its document.
+steps:
+  # J2.1: the project has contract roles to read and write, its own or the
+  # linked project's, checked before the claim and every agent step. With
+  # none, the run parks on the contract setup, whose action opens Onboard
+  # existing project in the project that holds the contracts; a resume
+  # checks again and keeps the goal (#182).
+  - id: contracts
+    builtin: contract.roles
+
+  # The run writes the brief and the research into the worktree: one run
+  # that edits it at a time.
+  - id: claim
+    builtin: claim.take
+
+  - id: preflight
+    builtin: preflight.run
+    with:
+      class: edit
+      roles: drafter,designer
+      checks: gh.auth
+
+  - id: pins
+    builtin: pin.verify
+
+  # The goal, or the issue with its comments, which gh reads (J2.1).
+  - id: request
+    builtin: intake.request
+    with:
+      goal: "{{goal}}"
+      issue: "{{issue}}"
+      path: "{{path}}"
+
+  # Each turn drafts the brief; a research_first recommendation with budget
+  # left runs one research pass before the next. intake.brief holds the
+  # pinned budgets.research, at most 5: max is one more, for the draft after
+  # the last pass.
+  - id: drafts
+    loop:
+      max: 6
+      as_index: turn
+    steps:
+      - id: input
+        builtin: intake.inputs
+        capture: turnin
+
+      - id: prompt
+        builtin: prompt.compose
+        with:
+          skill: feature-intake
+          role: drafter
+          class: read-only
+          schema: feature-brief
+          answer: "brief-{{turn}}.json"
+          inputs: "{{turnin.input}}"
+          note: >-
+            Draft the feature brief for the request {{turnin.request}}, after
+            reading any research and earlier brief in the inputs. ProdCaptain
+            records the brief's source and keeps its first slug.
+        capture: draftp
+
+      - id: drafter
+        agent: drafter
+        mode: autonomous
+        autonomous_backend: headless
+        session: new
+        prompt: "{{draftp.prompt}}"
+        read_only:
+          schema: "{{draftp.schema}}"
+          answer: "{{draftp.answer}}"
+
+      - id: brief
+        builtin: intake.brief
+        with:
+          answer: "brief-{{turn}}.json"
+        capture: drafted
+        break_if: "{{drafted.research}} == false"
+
+      # One research pass: research-codebase, as the designer, writes the
+      # one research document intake.brief named, between the git-move
+      # guards.
+      - id: research-prompt
+        builtin: prompt.compose
+        with:
+          skill: research-codebase
+          role: designer
+          class: edit
+          args: "{{drafted.args}}"
+          inputs: "{{drafted.brief}},{{turnin.request}}"
+          checks_after: "false"
+        capture: researchp
+
+      - id: guard-before
+        builtin: guard.no_git_moves
+        with:
+          phase: before
+          key: research
+
+      - id: research
+        agent: designer
+        mode: autonomous
+        autonomous_backend: headless
+        session: new
+        prompt: "{{researchp.prompt}}"
+
+      - id: guard-after
+        builtin: guard.no_git_moves
+        with:
+          phase: after
+          key: research
+
+      - id: handoff
+        builtin: handoff.validate
+        with:
+          agent: research
+          path: "{{researchp.handoff}}"
+
+      - id: research-done
+        builtin: intake.research_done
+
+  # J2.3: the preset path, or the brief's recommendation.
+  - id: path
+    builtin: intake.path
+    capture: chosen
+
+  # J2.4: one issue from the brief, published once, by its marker.
+  - id: direct
+    skip_if: "{{chosen.path}} != direct"
+    steps:
+      - id: draft
+        builtin: intake.brief_to_issue
+        capture: issue
+
+      - id: prefetch
+        builtin: publish.prefetch
+        with:
+          kind: feature-brief
+
+      - id: validate
+        builtin: publish.validate
+        with:
+          kind: feature-brief
+          drafts: "{{issue.drafts}}"
+
+      - id: issues
+        builtin: publish.issues
+        with:
+          kind: feature-brief
+
+  # J2.5–J2.8: the design paths, from the brief through the contracts gate
+  # and the plan reviews to plan-to-issues, under this run's claim.
+  - id: architecture
+    skip_if: "{{chosen.path}} != architecture"
+    workflow: architecture-design-v1.0.yaml
+
+  - id: standard
+    skip_if: "{{chosen.path}} != standard_design"
+    workflow: standard-design-v1.0.yaml
+    params:
+      entry: standard
+
+  - id: release
+    builtin: claim.release

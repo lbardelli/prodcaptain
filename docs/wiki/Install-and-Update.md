@@ -25,7 +25,7 @@ Do these steps in one terminal window. Steps 2 to 4 prove that the program is th
 1. Download the release into a new folder:
 
    ```sh
-   TAG=v1.0.2-beta.1
+   TAG=v1.0.2-beta.2
    mkdir -p ~/prodcaptain-$TAG && cd ~/prodcaptain-$TAG
    gh release download $TAG --repo lbardelli/prodcaptain --pattern 'prodcaptain-*.tar.gz' --pattern checksums.txt --pattern checksums.txt.sig
    ```

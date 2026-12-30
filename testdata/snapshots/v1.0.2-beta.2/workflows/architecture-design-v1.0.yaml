@@ -1,0 +1,15 @@
+name: architecture-design
+hidden: true
+description: >-
+  Design a capability on the architecture path (J2.5–J2.8), a sub-workflow
+  of feature-intake: the standard design's steps, with solution-architecture
+  (interactive) between the research and the contract-doc update. The
+  solution architecture proposes the ADRs, and the contract-doc update
+  writes those the operator agrees to, so the contracts gate approves them
+  with the other contract documents.
+
+steps:
+  - id: design
+    workflow: standard-design-v1.0.yaml
+    params:
+      entry: architecture
