@@ -128,6 +128,8 @@ type ran struct {
 	exit     *int
 	duration *int64
 	next     string
+	// class is how a failed check is classified, and why (#354).
+	class Classification
 	// skips are its skipped tests, once a certification ran it.
 	skips *gotest.Skips
 }
@@ -191,10 +193,13 @@ func (r Runner) runTo(ctx context.Context, spec sandbox.Spec, c profile.Check, w
 	case o.Exit != nil && *o.Exit == 0:
 		res.status = StatusPass
 	case o.TimedOut:
+		res.class = Classification{Class: ClassCode, Why: "it ran past its timeout, which is treated as a code failure"}
 		res.next = fmt.Sprintf("the check ran past its timeout_s of %d s: make it faster, or raise timeout_s in the profile", c.TimeoutS)
-	case !c.Network && networkFailure(tail(outPath)):
+	case classifyOutput(tail(outPath), c.Network).Class == ClassSetup:
+		res.class = classifyOutput(tail(outPath), c.Network)
 		res.next = NetworkHint
 	default:
+		res.class = Classification{Class: ClassCode, Why: "nothing in its output shows its environment, so it is treated as a code failure"}
 		res.next = "read the check's output in " + outPath + " and fix what it reports"
 	}
 	return res, nil
@@ -223,6 +228,45 @@ var networkMarks = []string{
 	"dial tcp", "dial udp", "no such host", "could not resolve host", "network is unreachable",
 	"getaddrinfo", "enotfound", "eai_again", "name resolution", "connect eperm",
 	"failed to connect to", "couldn't connect to server",
+	// Java's (a blocked Gradle or Maven download) and other tools' words.
+	"unknownhostexception", "unresolvedaddressexception", "nodename nor servname", "temporary failure in name resolution",
+	"econnrefused", "etimedout", "enetunreach",
+}
+
+// The classes of a failed check (#354).
+const (
+	ClassSetup = "setup"
+	ClassCode  = "code"
+)
+
+// Classification is a failed check's class and the reason for it.
+type Classification struct {
+	Class string `json:"class"`
+	Why   string `json:"why"`
+}
+
+// classifyOutput classifies a failed check by its output. Only a network
+// error of a check with no network is a setup failure here; an unclear case
+// is a code failure.
+func classifyOutput(output string, network bool) Classification {
+	if !network && networkFailure(output) {
+		return Classification{Class: ClassSetup, Why: "its output shows a network error and the check has no network"}
+	}
+	return Classification{Class: ClassCode, Why: "nothing in its output shows its environment, so it is treated as a code failure"}
+}
+
+// Stands reports whether a setup diagnosis stands after its repair: only when
+// the check no longer fails the same way. A check that fails again with the
+// same kind of output is a code failure, as when a failing assertion's
+// message mentions a network error.
+func Stands(before Classification, repaired bool, afterOutput string, network bool) Classification {
+	if before.Class != ClassSetup {
+		return before
+	}
+	if !repaired || classifyOutput(afterOutput, network).Class == ClassSetup {
+		return Classification{Class: ClassCode, Why: "the check failed the same way after the repair, so it is a code failure"}
+	}
+	return before
 }
 
 // networkFailure reports whether output shows a network error: one of
