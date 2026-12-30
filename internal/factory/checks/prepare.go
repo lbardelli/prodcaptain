@@ -184,7 +184,7 @@ func (r Runner) settle(ctx context.Context, in steps.Input, home string, p *prof
 				return cur, err
 			}
 			if res.proposal != "" {
-				if err := recordProposal(home, p.ID, Proposal{Check: c.ID, Text: res.proposal}); err != nil {
+				if err := recordProposal(home, p.ID, Proposal{Check: c.ID, Text: res.proposal, From: c.Command, Command: res.command}); err != nil {
 					return cur, err
 				}
 			}

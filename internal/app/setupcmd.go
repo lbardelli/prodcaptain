@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 )
 
 const setupUsage = "usage: prodcaptain setup [--review] [--json], prodcaptain setup --diagnose [--for=<run>] [--json], " +
+	"prodcaptain setup --fix [--json], " +
 	"prodcaptain setup --confirm=<check> [--optional] [--json], prodcaptain setup --allow=downloads|--deny=downloads [--json], " +
 	"or prodcaptain setup --undo=<repair> [--json]"
 
@@ -42,6 +44,9 @@ type setupReview struct {
 	Diagnosis *checks.Diagnosis    `json:"diagnosis"`
 	// Changed says what this command did, when it changed something.
 	Changed string `json:"changed,omitempty"`
+	// Fix is what `--fix` did, and Continued the deliveries it resumed.
+	Fix       *checks.FixReport `json:"fix,omitempty"`
+	Continued []string          `json:"continued,omitempty"`
 }
 
 // setupCommand runs `prodcaptain setup`. It is the operator's: no agent step
@@ -85,9 +90,6 @@ func (a *app) setupCommand(args []string) (any, error) {
 	if form == "" {
 		form = "review"
 	}
-	if form == "fix" {
-		return nil, errf(KindInvalidInput, "`prodcaptain setup --fix` is not built yet: `--diagnose` shows each check's state and `--review` what ProdCaptain repaired")
-	}
 	if forRun != "" && form != "diagnose" {
 		return nil, errf(KindInvalidInput, "--for=<run> goes with --diagnose: %s", setupUsage)
 	}
@@ -124,6 +126,8 @@ func (a *app) setupCommand(args []string) (any, error) {
 	}
 	changed := ""
 	switch form {
+	case "fix":
+		return a.fixCommand(home, p, worktree)
 	case "diagnose":
 		d, err := (checks.Runner{Getenv: a.env.getenv}).Diagnose(context.Background(), checks.DiagnoseOptions{
 			Home: home, Profile: p, Worktree: worktree, For: forRun, RunDir: runDir})
@@ -150,6 +154,18 @@ func (a *app) setupCommand(args []string) (any, error) {
 		}
 		changed = "repair " + value + " undone: the next run works it out again"
 	case "confirm":
+		// A command change a run proposed for a check the profile has: only
+		// this confirmation changes the check (#356).
+		switch cp, err := checks.ConfirmProposal(home, p, value); {
+		case err == nil:
+			changed = fmt.Sprintf("check %s now runs `%s`", cp.Check, cp.Command)
+			a.text("%s", changed)
+			return a.reviewOf(home, p, worktree, nil, changed)
+		case errors.Is(err, profile.ErrCheckChanged):
+			return nil, errf(KindInvalidInput, "check %s changed since the run proposed a new command for it, so the proposal is dropped: `prodcaptain setup --fix` or a run proposes it again if it still applies", value)
+		case !errors.Is(err, checks.ErrNoCommandProposal):
+			return nil, profileError(err)
+		}
 		prop, err := checks.ProposalByID(home, p.ID, value)
 		if err != nil {
 			return nil, errf(KindInvalidInput, "%v", err)
@@ -322,9 +338,14 @@ func (a *app) reviewText(r setupReview) {
 		}
 	}
 	if len(r.Proposals) > 0 {
-		a.text("\nChanges to a check's command that would repair it (ProdCaptain never makes them):")
+		a.text("\nChanges to a check's command that would repair it (ProdCaptain makes one only when you confirm it):")
 		for _, p := range r.Proposals {
 			a.text("  %s: %s", p.Check, p.Text)
+			if p.Command != "" {
+				a.text("      now: %s", p.From)
+				a.text("      new: %s", p.Command)
+				a.text("      to confirm it: prodcaptain setup --confirm=%s", p.Check)
+			}
 		}
 	}
 	a.text("\nLast known results of the checks (no check ran now):")
