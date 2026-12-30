@@ -84,17 +84,24 @@ func (r Runner) Fix(ctx context.Context, o DiagnoseOptions) (FixReport, error) {
 		if err != nil {
 			return FixReport{}, err
 		}
+		worked := map[string]bool{}
 		for _, c := range again.Checks {
 			i := slices.IndexFunc(d.Checks, func(x CheckDiagnosis) bool { return x.ID == c.ID })
 			if i >= 0 {
 				d.Checks[i] = c
 			}
 			if couldRun(c.State) {
+				worked[repairOf[c.ID]] = true
 				rep.Fixed = append(rep.Fixed, FixedCheck{ID: c.ID, Repair: repairOf[c.ID], State: c.State})
+			}
+		}
+		// A repair is kept when at least one check that uses it could run;
+		// one that made no check run isn't kept.
+		for _, c := range again.Checks {
+			id := repairOf[c.ID]
+			if worked[id] {
 				continue
 			}
-			// A repair that didn't make its check run isn't kept.
-			id := repairOf[c.ID]
 			if err := updateRepairs(o.Home, o.Profile.ID, func(m map[string]savedRepair) { delete(m, id) }); err != nil {
 				return FixReport{}, err
 			}

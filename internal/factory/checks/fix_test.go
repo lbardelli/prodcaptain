@@ -93,6 +93,27 @@ func TestFixRepairsAsksAndMeetsRequirements(t *testing.T) {
 	}
 }
 
+// #356: a repair that made one check run stays saved when another check that
+// uses it still can't run, whatever the order of the checks.
+func TestFixKeepsARepairThatMadeAnyCheckRun(t *testing.T) {
+	t.Parallel()
+	f := setup(t,
+		check("a-temp", tempRefusedCommand, true, ""),
+		check("z-temp", "if [ -n \"$JAVA_TOOL_OPTIONS\" ]; then echo 'sh: frobnicate: command not found'; exit 127; fi; echo 'Could not create temporary directory /var/folders/x: Operation not permitted'; exit 1", true, ""),
+	)
+	f.r.Exe = stub(t, passthrough)
+	rep, err := f.r.Fix(context.Background(), demoOptions(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Fixed) != 1 || rep.Fixed[0].ID != "a-temp" {
+		t.Errorf("fixed = %+v; want only a-temp", rep.Fixed)
+	}
+	if saved := readSaved(f.home, "demo"); saved["temp-folder"].Run == "" {
+		t.Errorf("saved repairs = %+v; want temp-folder kept, it made a-temp run", saved)
+	}
+}
+
 // J1.7, #356: a fix waits while a run is in progress in the project, and
 // goes on once the run's claim is gone.
 func TestWaitIdleWaitsForTheRunInProgress(t *testing.T) {
