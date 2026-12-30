@@ -474,6 +474,10 @@ function StepsCanvas({ view, selected, current, ended, onSelect, onShow, onFollo
       position: { x, y },
       width,
       height,
+      // The size it is drawn at, so a refresh never sends the card back to
+      // unmeasured: refreshes close together would leave it so, without its
+      // links and out of reach of Go to current step (issue 3).
+      measured: { width, height },
       selected: n.id === selected,
       ariaLabel: `${n.number ? `Step ${n.number}: ` : ''}${n.label}, ${n.card.status}`,
       data: { node: n, container: containers.has(n.id) },
