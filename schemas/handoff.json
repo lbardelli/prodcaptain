@@ -171,6 +171,7 @@
       "required": [
         "description",
         "proof",
+        "corrections",
         "missing_evidence",
         "operator_needed"
       ],
@@ -196,6 +197,36 @@
               },
               "evidence": {
                 "type": "string"
+              }
+            }
+          }
+        },
+        "corrections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "finding_id",
+              "section",
+              "line",
+              "replacement"
+            ],
+            "properties": {
+              "finding_id": {
+                "type": "string"
+              },
+              "section": {
+                "type": "string"
+              },
+              "line": {
+                "type": "string"
+              },
+              "replacement": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             }
           }
