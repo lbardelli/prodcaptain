@@ -264,11 +264,17 @@ describe('extension against a real prodcaptain', function () {
     };
     const line = (l: WatchLine) => (a as unknown as { watchLine(l: WatchLine): void }).watchLine(l);
     try {
+      // Checked at once: on a slow machine the page may still say it has
+      // loaded, or a line of the real watch come, and either reads Start.
+      const [home, panel] = [a.homeReadsStarted, a.panel.snapshotsStarted];
       line({ v: 1, type: 'runs_changed' });
+      assert.deepEqual([a.homeReadsStarted, a.panel.snapshotsStarted], [home + 1, panel], 'a change of runs reads Home, and not Start');
       await until(() => read.includes('home'));
       await idle(a);
-      assert.ok(!read.includes('home-readiness'), `a change of runs read ${read.join(', ')}`);
+      read.length = 0;
+      const start = a.panel.snapshotsStarted;
       line({ v: 1, type: 'config_changed' });
+      assert.equal(a.panel.snapshotsStarted, start + 1, 'a change of settings reads Start again');
       await until(() => read.includes('home-readiness'));
     } finally {
       runner.run = run;
