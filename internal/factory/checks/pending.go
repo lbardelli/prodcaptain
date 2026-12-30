@@ -370,6 +370,10 @@ func (r Runner) switchTo(ctx context.Context, in steps.Input, repo gitx.Repo, re
 	if now == rec.BaseHead || strings.TrimSpace(head) != rec.Head {
 		return nil
 	}
+	if rec.Head != rec.BaseHead {
+		// The branch holds commits of its own: a reset would drop them.
+		return fmt.Errorf("the base branch moved and the run's branch holds commits of its own, which a move to the new base would drop; rebase or merge %s into %s by hand", base, rec.Branch)
+	}
 	_, err = repo.Write(ctx, "reset", "--hard", "--quiet", now)
 	return err
 }
