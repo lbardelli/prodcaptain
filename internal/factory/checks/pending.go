@@ -16,6 +16,7 @@ import (
 
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/lima"
 	"prodcaptain/internal/runs"
@@ -48,6 +49,16 @@ type pending struct {
 	BaseHead string    `json:"base_head,omitempty"`
 	Patch    bool      `json:"patch"`
 	SavedAt  time.Time `json:"saved_at"`
+	// Git is where git was, and HEAD's reflog, when the patch was saved: the
+	// guard of the step that edited tells its own save and restore from an
+	// agent's move of git by them.
+	Git *parkedGit `json:"git,omitempty"`
+}
+
+// parkedGit is the git state a pending delivery was saved at.
+type parkedGit struct {
+	guard.Position
+	Log guard.HeadLog `json:"head_log"`
 }
 
 // Requirement is one outstanding requirement of a project: something only
@@ -214,6 +225,19 @@ func (r Runner) parkPending(ctx context.Context, in steps.Input, home, project, 
 	return park("; the delivery is pending: nothing is committed and no pull request opens, and the patch is kept"), nil
 }
 
+// parkedGitOf is where git is in root, for the pending record.
+func parkedGitOf(ctx context.Context, root string) (*parkedGit, error) {
+	position, err := guard.Where(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	log, err := guard.ReadHeadLog(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	return &parkedGit{Position: position, Log: log}, nil
+}
+
 // savePatch saves the worktree's changes in dir, checks the patch applies to
 // HEAD, and only then cleans the worktree. It reports whether it cleaned it.
 func savePatch(ctx context.Context, in steps.Input, dir, check, reason string) (bool, error) {
@@ -248,6 +272,9 @@ func savePatch(ctx context.Context, in steps.Input, dir, check, reason string) (
 		}
 	}
 	if rec.Patch {
+		if rec.Git, err = parkedGitOf(ctx, in.ProjectRoot); err != nil {
+			return false, err
+		}
 		if err := stateio.WriteFileDurable(filepath.Join(dir, pendingPatch), []byte(patch)); err != nil {
 			return false, err
 		}
@@ -329,6 +356,12 @@ func (r Runner) restorePending(ctx context.Context, in steps.Input, home, projec
 			_, _ = repo.Write(ctx, "reset", "--quiet")
 		} else if _, err := repo.Write(ctx, "apply", patch); err != nil {
 			return steps.Result{}, false, err
+		}
+		if rec.Git != nil {
+			// The save and this restore are ProdCaptain's own moves of git.
+			if err := guard.Accept(ctx, in.RunDir, in.ProjectRoot, rec.Git.Position, rec.Git.Log); err != nil {
+				return steps.Result{}, false, err
+			}
 		}
 	}
 	if err := os.Rename(filepath.Join(dir, pendingRecord), filepath.Join(dir, pendingDone)); err != nil {

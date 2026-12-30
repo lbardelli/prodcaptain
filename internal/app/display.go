@@ -436,6 +436,10 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 			n.Also = also
 			return n
 		}
+		if f.checks != nil && f.checks.setup != nil {
+			// The cause is the environment, never the project's code (#357).
+			return fixSetupStep(info, f)
+		}
 		if f.checks != nil {
 			return addCheckStep(info, f, reason)
 		}
@@ -850,6 +854,9 @@ func stateLine(info runs.Info, f runFacts) string {
 		}
 		if f.checks != nil && f.checks.needs {
 			return "Blocked: no check is required"
+		}
+		if f.checks != nil && f.checks.setup != nil {
+			return "Blocked: setup needs fixing"
 		}
 		return "Blocked at " + f.step()
 	case string(model.ParkQuota):

@@ -85,6 +85,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'profile-import', parts: [lit('profile'), lit('import'), word('file')] },
   // Add a check, as the operator confirmed it, then continue the run it names (J1.4, issue 198).
   { id: 'profile-add-check', parts: [lit('profile'), lit('add-check'), word('id'), { kind: 'options', names: ['command', 'timeout', 'optional', 'network', 'for'] }] },
+  // Fix setup: diagnose a blocked run's own files, repair what ProdCaptain may, and continue the run (J1.7, issue 357).
+  { id: 'setup-fix', parts: [lit('setup'), lit('--fix'), { kind: 'options', names: ['for'] }] },
   // Home stops showing the newer-release warning Go names by key, until its words change (SEC-2).
   { id: 'dismiss-newer-release', parts: [lit('dismiss'), lit('newer-release'), word('key')] },
   { id: 'config-set', parts: [lit('config'), lit('set'), word('key'), { kind: 'rest', name: 'value' }] },

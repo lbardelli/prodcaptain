@@ -152,6 +152,12 @@ describe('command table', () => {
     assert.throws(() => match(['profile', 'add-check', '--command=x']), Refusal, 'an ID that reads as a flag');
   });
 
+  // Issue 357 (J1.7): Fix setup is `setup --fix --for=<run>`, and no other option.
+  it('sends Fix setup for a run, and refuses any other option', () => {
+    assert.deepEqual(toArgv(match(['setup', '--fix'], { for: 'r1' })), ['setup', '--fix', '--for=r1', '--json']);
+    assert.throws(() => match(['setup', '--fix'], { allow: 'downloads' }), Refusal, 'no other option');
+  });
+
   // Issue 289 (J3.10): the outcome of a criterion not confirmed, its note one
   // element whatever it holds; only confirmed or not-met.
   it('sends the outcome of a criterion with its note as one option, and refuses any other outcome', () => {

@@ -258,6 +258,50 @@ func ReadHeadLog(ctx context.Context, dir string) (HeadLog, error) {
 	return HeadLog{Entries: strings.Count(out, "\n") + 1, SHA256: sha(out)}, nil
 }
 
+// Accept makes each no_git_moves record of the run, which a pending delivery
+// (#332) left behind, hold the git state that delivery's own save and restore
+// left: they clean the worktree and bring it back to its branch, which adds
+// entries to HEAD's reflog, and move it to the base when the base moved, as
+// no agent did. A record is changed only when the agent had moved nothing
+// before the save: the HEAD, the branch and the reflog it recorded are those
+// the delivery saved at (parked, parkedLog). Otherwise the record stays, and
+// the guard after the step reports the move.
+func Accept(ctx context.Context, runDir, root string, parked Position, parkedLog HeadLog) error {
+	paths, err := filepath.Glob(filepath.Join(runDir, "guards", "no_git_moves-*.json"))
+	if err != nil {
+		return err
+	}
+	position, err := Where(ctx, root)
+	if err != nil {
+		return err
+	}
+	log, err := ReadHeadLog(ctx, root)
+	if err != nil {
+		return err
+	}
+	index, err := readIndex(ctx, root)
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		rec, err := readRecord(path)
+		if err != nil {
+			return err
+		}
+		if rec.Position != parked || rec.Log != parkedLog {
+			continue
+		}
+		if position != rec.Position {
+			rec.Index = index
+		}
+		rec.Position, rec.Log = position, log
+		if err := writeRecord(path, rec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // readIndex is the sha256 of the index's entries in the worktree at dir: each
 // path's mode, object and stage, and not the file times git refreshes.
 func readIndex(ctx context.Context, dir string) (string, error) {
