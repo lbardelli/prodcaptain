@@ -78,7 +78,8 @@ export function contractsMain(
     return true;
   }
   // Save the contracts (issue 191) starts its hidden workflow, as a review does.
-  if ((main.id === 'approve_contracts' || main.id === 'review' || main.id === 'save_contracts') && main.argv) {
+  // Fix setup (issue 357) runs `setup --fix --for=<run>` the same way.
+  if ((main.id === 'approve_contracts' || main.id === 'review' || main.id === 'save_contracts' || main.id === 'fix_setup') && main.argv) {
     send(main.argv, main.params);
     return true;
   }

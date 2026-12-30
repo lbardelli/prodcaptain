@@ -209,6 +209,16 @@ type Report struct {
 	// run's park carries it (runs.Blocker), and the run offers the action
 	// (J5.10, #319).
 	Recover bool `json:"recover,omitempty"`
+	// Setup tells that a problem is the environment's, such as a missing
+	// tool, not the project's: a blocked run's park carries it, and its
+	// action is Fix setup (#357).
+	Setup bool `json:"setup,omitempty"`
+}
+
+// setupProblem tells whether a check's problem is the environment's: a tool
+// or the platform, which only the operator can provide.
+func setupProblem(id string) bool {
+	return id == "platform" || strings.HasPrefix(id, "tool.")
 }
 
 // Prerequisites runs a workflow's prerequisites at run start, before the run
@@ -285,6 +295,7 @@ func newReport(results []Result) Report {
 		switch res.Status {
 		case StatusProblem:
 			rep.Problems += len(res.Problems)
+			rep.Setup = rep.Setup || setupProblem(res.ID)
 			for _, p := range res.Problems {
 				if p.Approve != "" && !slices.Contains(rep.Approve, p.Approve) {
 					rep.Approve = append(rep.Approve, p.Approve)

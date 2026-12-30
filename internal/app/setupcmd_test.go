@@ -84,7 +84,7 @@ func TestSetupRefusals(t *testing.T) {
 	w := newApproveWorld(t, profile.LifecycleActive)
 	for _, args := range [][]string{
 		{"setup", "--fix", "--diagnose"},
-		{"setup", "--fix", "--for=run-1"},
+		{"setup", "--allow=downloads", "--for=run-1"},
 		{"setup", "--allow=accounts"},
 		{"setup", "--review", "--diagnose"},
 		{"setup", "--review", "--for=run-1"},

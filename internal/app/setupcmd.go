@@ -13,7 +13,7 @@ import (
 )
 
 const setupUsage = "usage: prodcaptain setup [--review] [--json], prodcaptain setup --diagnose [--for=<run>] [--json], " +
-	"prodcaptain setup --fix [--json], " +
+	"prodcaptain setup --fix [--for=<run>] [--json], " +
 	"prodcaptain setup --confirm=<check> [--optional] [--json], prodcaptain setup --allow=downloads|--deny=downloads [--json], " +
 	"or prodcaptain setup --undo=<repair> [--json]"
 
@@ -90,8 +90,8 @@ func (a *app) setupCommand(args []string) (any, error) {
 	if form == "" {
 		form = "review"
 	}
-	if forRun != "" && form != "diagnose" {
-		return nil, errf(KindInvalidInput, "--for=<run> goes with --diagnose: %s", setupUsage)
+	if forRun != "" && form != "diagnose" && form != "fix" {
+		return nil, errf(KindInvalidInput, "--for=<run> goes with --diagnose or --fix: %s", setupUsage)
 	}
 	if optional && form != "confirm" {
 		return nil, errf(KindInvalidInput, "--optional goes with --confirm: %s", setupUsage)
@@ -127,7 +127,7 @@ func (a *app) setupCommand(args []string) (any, error) {
 	changed := ""
 	switch form {
 	case "fix":
-		return a.fixCommand(home, p, worktree)
+		return a.fixCommand(home, p, worktree, forRun, runDir)
 	case "diagnose":
 		d, err := (checks.Runner{Getenv: a.env.getenv}).Diagnose(context.Background(), checks.DiagnoseOptions{
 			Home: home, Profile: p, Worktree: worktree, For: forRun, RunDir: runDir})

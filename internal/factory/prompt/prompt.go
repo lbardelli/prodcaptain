@@ -295,6 +295,14 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		if ok && retry.Path == handoffRel {
 			b.retry = retry.Note(readOnly)
 		}
+		fixed, ok, err := handoff.ReadFixed(in.RunDir)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if ok {
+			b.fixed = fixed.Note()
+			defer func() { _ = handoff.ClearFixed(in.RunDir) }()
+		}
 	}
 	var body strings.Builder
 	body.WriteString(strings.TrimRight(string(skillText), "\n"))
@@ -760,6 +768,9 @@ type block struct {
 	handoffSchema string
 	handoffCheck  string
 	retry         string
+	// fixed is what a setup fix changed for an agent step that stopped as
+	// blocked on something it couldn't run (#357).
+	fixed string
 }
 
 func (b block) String() string {
@@ -913,6 +924,11 @@ func (b block) String() string {
 // retryNote ends the block of an agent step that runs again for its invalid
 // handoff with what was wrong with it.
 func (b block) retryNote(p func(string, ...any)) {
+	if b.fixed != "" {
+		p("")
+		p("Setup fixed:")
+		p("%s", b.fixed)
+	}
 	if b.retry == "" {
 		return
 	}

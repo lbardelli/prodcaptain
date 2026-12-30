@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/runs"
 )
 
 // Fix (#356; #332, J1.7): `prodcaptain setup --fix` diagnoses the checks
@@ -160,7 +161,10 @@ func (r Runner) Fix(ctx context.Context, o DiagnoseOptions) (FixReport, error) {
 
 // RunInProgress is the run that holds the project's worktree and may still
 // be editing it, or "" when none does.
-func RunInProgress(worktree string) (string, error) {
+//
+// A blocked run holds the claim without editing: it doesn't count (#357), so
+// its own fix, and every other, never waits for it.
+func RunInProgress(home, worktree string) (string, error) {
 	gitDir, err := claim.GitDir(worktree)
 	if err != nil {
 		return "", err
@@ -175,17 +179,22 @@ func RunInProgress(worktree string) (string, error) {
 	if !owner.Running() {
 		return "", nil
 	}
+	if dir, err := runs.Find(home, owner.RunID); err == nil {
+		if info, err := runs.Status(dir); err == nil && info.Status != runs.Running {
+			return "", nil
+		}
+	}
 	return owner.RunID, nil
 }
 
 // WaitIdle returns once no run is in progress in the project's worktree
 // (#356): a fix never works while a run does. It polls every poll, calls
 // waiting once for the run it waits for, and gives up after timeout.
-func WaitIdle(ctx context.Context, worktree string, poll, timeout time.Duration, waiting func(run string)) error {
+func WaitIdle(ctx context.Context, home, worktree string, poll, timeout time.Duration, waiting func(run string)) error {
 	deadline := time.Now().Add(timeout)
 	told := ""
 	for {
-		run, err := RunInProgress(worktree)
+		run, err := RunInProgress(home, worktree)
 		if err != nil {
 			return err
 		}

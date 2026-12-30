@@ -123,14 +123,14 @@ func TestWaitIdleWaitsForTheRunInProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run, err := RunInProgress(f.in.ProjectRoot); err != nil || run != "" {
+	if run, err := RunInProgress(f.home, f.in.ProjectRoot); err != nil || run != "" {
 		t.Fatalf("run in progress before any claim = %q, %v", run, err)
 	}
 	if err := claim.Take(gitDir, "run-5", claim.Self()); err != nil {
 		t.Fatal(err)
 	}
 	var told []string
-	err = WaitIdle(context.Background(), f.in.ProjectRoot, 10*time.Millisecond, 50*time.Millisecond, func(run string) { told = append(told, run) })
+	err = WaitIdle(context.Background(), f.home, f.in.ProjectRoot, 10*time.Millisecond, 50*time.Millisecond, func(run string) { told = append(told, run) })
 	if err == nil || !strings.Contains(err.Error(), "run-5") || !slices.Equal(told, []string{"run-5"}) {
 		t.Errorf("wait with a run in progress = %v, told %v; want a refusal naming run-5, said once", err, told)
 	}
@@ -138,7 +138,7 @@ func TestWaitIdleWaitsForTheRunInProgress(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 		_, _ = claim.Release(gitDir, "run-5")
 	}()
-	if err := WaitIdle(context.Background(), f.in.ProjectRoot, 10*time.Millisecond, 5*time.Second, nil); err != nil {
+	if err := WaitIdle(context.Background(), f.home, f.in.ProjectRoot, 10*time.Millisecond, 5*time.Second, nil); err != nil {
 		t.Errorf("wait until the run finished = %v; want nil", err)
 	}
 }

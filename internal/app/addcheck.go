@@ -40,12 +40,48 @@ type checkFacts struct {
 	needs   bool
 	added   bool
 	prefill *checkPrefill
+	// setup is why the run waits for the project's setup, when it does
+	// (#357); then needs and added are false.
+	setup *checks.SetupBlock
+}
+
+// mainFixSetup runs `prodcaptain setup --fix --for=<run>`, which diagnoses
+// the run's own files, repairs what ProdCaptain may, asks for what only the
+// operator can provide, and continues the run (#357).
+const mainFixSetup = "fix_setup"
+
+// fixSetupAction is the Fix setup button for the run id.
+func fixSetupAction(runID string) *mainAction {
+	return &mainAction{ID: mainFixSetup, Label: "Fix setup", Short: "Fix setup", Argv: []string{"setup", "--fix"}, Params: map[string]string{"for": runID}}
+}
+
+// fixSetupStep is the next step of a run blocked on setup: the reason in one
+// plain sentence, and Fix setup as its main action.
+func fixSetupStep(info runs.Info, f runFacts) nextStep {
+	b := f.checks.setup
+	headline := map[string]string{
+		checks.BlockPreflight: "This run is blocked: its environment isn't ready",
+		checks.BlockChecks:    "This run is blocked: a check can't run here",
+		checks.BlockAgent:     "This run is blocked: the agent couldn't run something here",
+	}[b.Kind]
+	line := b.Reason + " Fix setup diagnoses the run's own files, repairs what ProdCaptain may, asks you for what only you can provide, and then the run continues by itself, with the same ID, from where it stopped. Its edits are kept: `prodcaptain setup --fix --for=" + info.ID + "`."
+	return nextStep{Headline: headline, Line: line, Tone: toneAttention, Main: fixSetupAction(info.ID)}
 }
 
 // checkFactsOf are the check facts of the run info, nil unless it is blocked
 // because no check is required.
 func (a *app) checkFactsOf(info runs.Info) *checkFacts {
-	if info.Status != string(model.ParkBlocked) || !checks.NeedsCheck(info.Park) {
+	if info.Status != string(model.ParkBlocked) {
+		return nil
+	}
+	if !checks.NeedsCheck(info.Park) {
+		home, err := a.home()
+		if err != nil {
+			return nil
+		}
+		if b := checks.SetupBlockOf(home, info); b != nil {
+			return &checkFacts{setup: b}
+		}
 		return nil
 	}
 	c := &checkFacts{needs: true}
