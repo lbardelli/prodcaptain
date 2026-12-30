@@ -527,7 +527,7 @@ ProdCaptain checks the check before it writes it. An empty command, an ID that i
 
 A project whose checks need local services, such as a database in containers, can have a runtime: its own Linux VM, `prodcaptain-<project>`, with its own Docker Engine. ProdCaptain itself needs none, and a project without one works as before. Only the run that edits the worktree uses the VM; your own Lima instances and Docker Desktop are never touched.
 
-**What you install.** Lima 2.3.2 or later, with `brew install lima`. ProdCaptain never installs it. `doctor` checks it for each project with a runtime, and so does the start of each run of such a project, which is refused, with that fix, before any agent starts.
+**What you install.** Lima 2.3.2 or later, with `brew install lima`. ProdCaptain never installs it. `doctor` checks it for each project with a runtime, but the start of a run no longer does: a run of such a project is not refused for a missing Lima, runtime or device tool.
 
 ```sh
 prodcaptain profile runtime lima|none [<profile>] [--network] [--cpus=<n>] [--memory=<GiB>] [--disk=<GiB>]
