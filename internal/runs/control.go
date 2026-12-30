@@ -445,7 +445,7 @@ func sameAt(a, b model.RunState) bool {
 // command found it: nothing is written.
 var ErrNotRecorded = errors.New("nothing was recorded")
 
-// Record writes human input to the run info observed (SA Human input): an
+// Record writes human input to the run info observed (architecture, Human input): an
 // answer to the question it waits at, or the approval of its contracts gate.
 // Under the run lock, while no driver holds the run and it still has the
 // state info names, it calls write, then writes the state again, so a command

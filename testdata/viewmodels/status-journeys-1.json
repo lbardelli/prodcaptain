@@ -119,7 +119,7 @@
       "workflows/review-pr-v1.0.yaml": "33f9bfd72acba760b5b6badb358535bf4bce2500eb30ac4f7bd82c26956fdf5d",
       "workflows/run-skill-v1.0.yaml": "bdb30294b9b008df621c994acd613aed127f8b057737db186e854c8f355c5702",
       "workflows/save-contracts-v1.0.yaml": "3dc6a2daf00b5e06c3bf3e93c8f6ce0b7803ee456bbeb18d9b7c7bb59fc2a04a",
-      "workflows/standard-design-v1.0.yaml": "045eaf0ed2d1e7f7136e37601e390b795b198cd77ac3a4335a396c8f09045f42"
+      "workflows/standard-design-v1.0.yaml": "0415a4440fcdb45f8f4448e0e8fc3fbc26b15a61d72d6ed645c50a9306332afe"
     },
     "allowed": [
       {

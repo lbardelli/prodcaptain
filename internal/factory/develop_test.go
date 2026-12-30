@@ -33,7 +33,7 @@ import (
 	"prodcaptain/internal/runs"
 )
 
-// The delivery scenarios of OldFactory's develop-issue and review-pr, end to end
+// The delivery scenarios of develop-issue and review-pr, end to end
 // through prodcaptain and its driver: real git with a bare origin, the recording
 // gh stub for GitHub, stub claude and codex, and the shipped workflows.
 

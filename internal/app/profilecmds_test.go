@@ -19,7 +19,7 @@ func TestProfileAndConfigCommands(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	repo := gitRepo(t, map[string]string{"sub/a.txt": "a\n"})
-	writeFiles(t, home, map[string]string{"oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+	writeFiles(t, home, map[string]string{"earlier.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
 		"context": {"docs": []}, "agent_runner_profile": "default", "roles": {"reviewer": {"effort": "high"}},
 		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
 	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain")}
@@ -32,9 +32,9 @@ func TestProfileAndConfigCommands(t *testing.T) {
 		want []string // what the JSON document holds
 	}{
 		{"profile show", sub, KindProfileNotFound, []string{`"next":"prodcaptain profile import`}},
-		{"profile import oldfactory.json --network lint", home, KindInvalidInput, []string{"lint"}},
-		{"profile import oldfactory.json --network=deps", home, "", []string{`"key":"agent_runner_profile","action":"dropped"`, `"network":["deps"]`}},
-		{"profile import oldfactory.json", home, KindProfileExists, []string{"sample.json"}},
+		{"profile import earlier.json --network lint", home, KindInvalidInput, []string{"lint"}},
+		{"profile import earlier.json --network=deps", home, "", []string{`"key":"agent_runner_profile","action":"dropped"`, `"network":["deps"]`}},
+		{"profile import earlier.json", home, KindProfileExists, []string{"sample.json"}},
 		{"config set roles.reviewer.model a-model", home, "", []string{`"key":"roles.reviewer.model","value":"a-model"`}},
 		{"config set budgets.research 6", home, KindInvalidInput, []string{`"path":"$.budgets.research"`}},
 		{"config get budgets.research", home, "", []string{`"value":3`}},
@@ -56,7 +56,7 @@ func TestProfileAndConfigCommands(t *testing.T) {
 		{"profile show", home, KindInvalidInput, []string{"prodcaptain profile show <id>"}},
 		{"profile show sample --network deps", home, KindInvalidInput, []string{"usage:"}},
 		{"profile import", home, KindInvalidInput, []string{"usage:"}},
-		{"profile import oldfactory.json --network", home, KindInvalidInput, []string{"usage:"}},
+		{"profile import earlier.json --network", home, KindInvalidInput, []string{"usage:"}},
 		{"config set budgets.research", home, KindInvalidInput, []string{"usage:"}},
 		{"config", home, KindInvalidInput, []string{"usage:"}},
 	} {

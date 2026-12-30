@@ -15,8 +15,8 @@ import (
 
 // binding is the plan revision a publication is bound to: the plan at its
 // sha256, which the review at Review passed, and the approved contract
-// manifest it cites, if any (OldFactory publication.go:150-277, with the plan review
-// in place of OldFactory's plan approval).
+// manifest it cites, if any. The plan review binds it; there is no plan
+// approval.
 type binding struct {
 	Plan     string  `json:"plan"`
 	SHA256   string  `json:"sha256"`

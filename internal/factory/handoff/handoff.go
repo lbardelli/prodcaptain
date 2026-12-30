@@ -1,7 +1,7 @@
 // Package handoff holds where an agent writes its handoff, and
 // handoff.validate, which checks it. A blocked handoff is the blocked
 // outcome of handoff.validate, which parks the run: no condition reads a
-// blocker, and nothing skips on it (SA, Built-in steps).
+// blocker, and nothing skips on it (architecture, Built-in steps).
 package handoff
 
 import (
@@ -59,7 +59,7 @@ type Handoff struct {
 	// are silent or ambiguous; FollowUps, the work it left out of scope.
 	Assumptions []Assumption `json:"assumptions"`
 	FollowUps   []string     `json:"follow_ups"`
-	// The delivery evidence (OldFactory #126): what happened to the user guide, the
+	// The delivery evidence: what happened to the user guide, the
 	// evidence of each production requirement the change met, and the checks
 	// still due later, at a phase's end or before release. A handoff of a run
 	// whose snapshot predates them (#25) has none: nil.

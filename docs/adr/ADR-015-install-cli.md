@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/2026-12-14-prodcaptain-solution-architecture.md#cli-installer-internalinstall
+evidence: docs/architecture.md#cli-installer-internalinstall
 supersedes: null
 ---
 
@@ -67,6 +67,6 @@ The steps, checks and refusals are in [architecture, CLI installer](../architect
 
 ## Approval record
 
-- Proposed: 2026-12-14, `/solution-architecture` follow-up for `install-cli` (plan D1, step 1).
+- Proposed: 2026-12-14, `/solution-architecture` follow-up for `install-cli` (D1, D10).
 - Design accepted by the operator: 2026-12-14.
 - Accepted as an ADR: pending the operator's approval of the PR.

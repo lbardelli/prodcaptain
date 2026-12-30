@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/2026-12-14-prodcaptain-solution-architecture.md#agents-roles-and-accounts
+evidence: docs/architecture.md#agents-roles-and-accounts
 supersedes: null
 ---
 
@@ -26,7 +26,7 @@ supersedes: null
 - If a CLI can't keep each account's sign-in separate, or can't tell quota errors apart from other failures, that provider is limited to one account until it can.
 - Each provider CLI does its own sign-in, and ProdCaptain never reads, copies or stores tokens.
 
-**The operator's decision (2026-12-14):** up to three accounts per provider.
+**The operator's decision (2026-12-14):** up to three accounts per provider. *Amended 2026-12-30:* only the operator's own accounts, as the providers' terms require.
 
 **What each CLI reports:**
 
@@ -80,7 +80,7 @@ The spike runs in Stage 3, before account rotation is built, on the copies `inst
 ## Alternatives
 
 - **Codex turns through `codex app-server`,** which gives a structured quota signal directly. Rejected for turns: it needs a new adapter, and its support for output schemas and permission profiles is not verified. It is adopted as the quota probe only.
-- **Switching on a message-text match,** as OldFactory's Milestone Runner does (`milestone.go:772-826`). Rejected: that switches on a guess, which the brief forbids.
+- **Switching on a message-text match,** as the earlier product's Milestone Runner does. Rejected: that switches on a guess, which the brief forbids.
 
 ## Approval record
 

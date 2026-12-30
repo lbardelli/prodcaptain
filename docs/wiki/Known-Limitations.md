@@ -4,7 +4,7 @@
 
 [Home](Home.md) › Quality
 
-What this build can't do, what hasn't been proven, and what to do about it. It describes v1.0.1.
+What this build can't do, what hasn't been proven, and what to do about it. It describes v1.0.2-beta.1.
 
 ## Not available yet
 
@@ -17,14 +17,6 @@ What this build can't do, what hasn't been proven, and what to do about it. It d
 | No `--help` for commands | See [Command Reference](Command-Reference.md) |
 | Model lists start empty | Name models yourself. See [Roles and Models](Roles-and-Models.md) |
 
-## Fixed since v1.0.0
-
-If you still run v1.0.0, update: v1.0.1 fixes its three known faults.
-
-- *Review pull request* recovers after a required check failed for a reason outside the code: its next action is now a re-run ([#251](https://github.com/lbardelli/prodcaptain/issues/251)).
-- A plan may list requirements that *don't apply*, each as `Not applicable — <requirement>: <reason>` ([#260](https://github.com/lbardelli/prodcaptain/issues/260)).
-- A design run that changes a journey keeps `journeys.json` in step with `journeys.md` ([#248](https://github.com/lbardelli/prodcaptain/issues/248)).
-
 ## Built, with limited practical evidence
 
 These work in automated tests, but have had little or no use on real projects:
@@ -32,7 +24,7 @@ These work in automated tests, but have had little or no use on real projects:
 - **A milestone's usage-limit wait** was qualified with a simulated limit, not a real one.
 - **Stopping after three issues set aside in a row** has only been tested automatically.
 - **Home's cards for milestones, doc triage and test audit** haven't been part of a recorded trial. The same workflows were tried from the command line.
-- **v1.0.1 as a whole** passed its checks and its live tests on real tools and devices, but release acceptance, which runs every journey, wasn't run for it.
+- **v1.0.2-beta.1 as a whole** is published after its checks and its live tests on real tools and devices pass, but release acceptance, which runs every journey, isn't run for a beta.
 - **Large repositories.** The recorded trials used small ones.
 - **Independent review with two model families.** The recorded trials all ran with *reduced* independence.
 
@@ -42,7 +34,7 @@ Start small with them, and watch the first run.
 
 - macOS on Apple silicon only.
 - The program isn't notarized by Apple. A download with `gh` runs as it is. One from a browser needs [an extra step](Install-and-Update.md#install-a-release).
-- Installing and updating need `gh` signed in to an account that can read `lbardelli/prodcaptain` (any account, once the repository is public).
+- Installing and updating need `gh` signed in to an account that can read `lbardelli/prodcaptain` (any account).
 - `prodcaptain update` doesn't update the VS Code extension or the linked skills. Run their commands after it.
 - One product issue in one repository at a time. No coordinated merge across repositories.
 - One editing run per checkout.

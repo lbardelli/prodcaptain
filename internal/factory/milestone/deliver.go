@@ -26,7 +26,7 @@ import (
 const ChildWorkflow = "develop-issue"
 
 // QuotaBackoff is the first wait on a child's quota park that names no reset
-// time; each later one doubles it, up to 60 minutes (OldFactory milestone.go:852-897).
+// time; each later one doubles it, up to 60 minutes.
 const QuotaBackoff = 15 * time.Minute
 
 // QuotaDelay is the wait before retry n (from 0) of a child parked on quota

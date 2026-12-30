@@ -3,16 +3,16 @@
 // Contract approvals are made at the one gate, gate.contracts, which approves
 // a contract manifest: the sha256 of each contract document a design run
 // left. Each approval is kept across runs at
-// ~/.prodcaptain/approvals/<project>/<manifest-sha256>.contracts.json (SA,
-// Storage and file layout), and this package reads them there. A document
+// ~/.prodcaptain/approvals/<project>/<manifest-sha256>.contracts.json
+// (architecture, Storage and data), and this package reads them there. A document
 // counts as approved at a revision when an approved manifest lists it at that
 // sha256.
 //
 // The built-ins:
 //
 //   - contract.check: every contract an issue cites is approved at its
-//     current revision; a changed contract parks the run as blocked (SA, A
-//     blocker is a park, never a skip);
+//     current revision; a changed contract parks the run as blocked: a
+//     blocker is a park, never a skip;
 //   - contract.manifest: writes the manifest of a design run's changes;
 //   - contract.require_manifest: the approved manifest still matches its
 //     documents;

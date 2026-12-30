@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/2026-12-14-prodcaptain-solution-architecture.md#built-in-steps
+evidence: docs/architecture.md#built-in-steps-internalsteps
 supersedes: null
 ---
 
@@ -19,12 +19,12 @@ supersedes: null
 
 ## Context
 
-OldFactory's workflows run 29 POSIX shell scripts, about 2,800 lines in all. The scripts use `jq` and call the Go CLI (brief, Problem). The brief asks for Go only, with no external runtime. The operator decided that repository code has no shell scripts and no `jq` (D11).
+The earlier product's workflows run 29 POSIX shell scripts, about 2,800 lines in all. The scripts use `jq` and call the Go CLI (brief, Problem). The brief asks for Go only, with no external runtime. The operator decided that repository code has no shell scripts and no `jq` (D11).
 
 ## Decision
 
 - **A new step type.** Add `builtin:`, with a `with:` map of typed inputs (change E1).
-- **The registry.** Every piece of logic a OldFactory script held becomes a Go function, registered under a versioned built-in name ([ADR-003](ADR-003-run-folder-and-snapshot.md)). The families are listed in [architecture, Built-in steps](../architecture.md#built-in-steps-internalsteps). Each built-in is registered by the package that owns its logic, mostly `internal/factory/<concern>`. `internal/steps` holds only the registry types, and imports none of those packages.
+- **The registry.** Every piece of logic a step script held becomes a Go function, registered under a versioned built-in name ([ADR-003](ADR-003-run-folder-and-snapshot.md)). The families are listed in [architecture, Built-in steps](../architecture.md#built-in-steps-internalsteps). Each built-in is registered by the package that owns its logic, mostly `internal/factory/<concern>`. `internal/steps` holds only the registry types, and imports none of those packages.
 - **Outcomes.** A built-in returns `ok`, `failed{reason, next}` or `blocked{reason, next}`. `blocked` parks the run, with no gate.
 - **Results.** A built-in writes its JSON result to `output.json`, and its scalar fields are captured as a flat string map for conditions.
 - **Idempotence.** Every built-in is idempotent, and reconciles with git and GitHub before any external write.
@@ -36,13 +36,13 @@ OldFactory's workflows run 29 POSIX shell scripts, about 2,800 lines in all. The
 
 - Workflows stay declarative: step order, conditions, loops with budgets, roles and sub-workflows.
 - The logic is tested as Go, with real git and a recording `gh` stub.
-- OldFactory's eight `exec.Command("jq", …)` sites disappear ([ADR-005](ADR-005-schema-validation-in-go.md)).
+- The ported code's eight `exec.Command("jq", …)` sites disappear ([ADR-005](ADR-005-schema-validation-in-go.md)).
 - A test can assert that no embedded workflow contains a shell step.
 - A condition can only compare a captured value, so any other logic must be a built-in.
 
 ## Alternatives
 
-- **Keep OldFactory's step scripts.** Rejected for the reasons in [ADR-001](ADR-001-absorbed-engine.md), Alternatives.
+- **Keep the step scripts.** Rejected for the reasons in [ADR-001](ADR-001-absorbed-engine.md), Alternatives.
 
 ## Approval record
 

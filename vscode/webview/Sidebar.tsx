@@ -1,7 +1,7 @@
 // The sidebar (ADR-017): Refresh, Start a run, the navigation, the runs
 // grouped as `prodcaptain home --json` groups them, and the live updates'
 // state. A setup problem whose fix Go gives as a command, such as importing
-// OldFactory's profile, has that command's button under it. Each row shows Go's sentence and at most one worded action, the one
+// the earlier profile, has that command's button under it. Each row shows Go's sentence and at most one worded action, the one
 // Go chose. Several runs can be selected, with the keyboard or the mouse,
 // and stopped, abandoned or deleted together (J5.9): the shim checks each
 // against the latest Home, asks first, and runs one command per run.

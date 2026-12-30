@@ -374,7 +374,7 @@ func (a *app) checkoutProfile(home string) (*profile.Profile, *doctor.Problem, e
 	}
 	p, err := profile.ForWorktree(home, top)
 	if errors.Is(err, fs.ErrNotExist) {
-		p := doctor.ImportProblem("no profile names the checkout "+top, "prodcaptain profile import <oldfactory-profile.json>", top, a.env.getenv)
+		p := doctor.ImportProblem("no profile names the checkout "+top, "prodcaptain profile import <earlier-profile.json>", top, a.env.getenv)
 		return nil, &p, nil
 	}
 	if err != nil {
@@ -639,8 +639,8 @@ var readiness = map[string]struct{ label, start, mark string }{
 // describeWorkflow adds a workflow card's plain words, its Ready to start
 // list and its start button's label. The project comes first: without one,
 // setup says why, and nothing can start. A setup workflow, which makes the
-// profile, has no project item, except to offer OldFactory's profile for import as a
-// warning. The sign-in checks, when read, come
+// profile, has no project item, except to offer an earlier profile for import
+// as a warning. The sign-in checks, when read, come
 // last, with their fixes; they don't change whether the workflow can start,
 // or the start button's label: a run's preflight checks them.
 func describeWorkflow(w *homeWorkflow, setup *doctor.Problem, signIns []doctor.Result) {
@@ -655,7 +655,7 @@ func describeWorkflow(w *homeWorkflow, setup *doctor.Problem, signIns []doctor.R
 		w.Readiness = append(w.Readiness, project)
 	case setup != nil && len(setup.Action) > 0:
 		// A setup workflow makes the profile, so it doesn't wait for one; but
-		// when OldFactory's profile names the checkout, importing it is offered too
+		// when an earlier profile names the checkout, importing it is offered too
 		// (J1.1), as a warning that keeps nothing from starting.
 		project.Status = doctor.StatusWarning
 		w.Readiness = append(w.Readiness, project)

@@ -513,7 +513,7 @@ func (r *Runner) checkProfiles(ledger *Ledger, started bool) error {
 }
 
 // importProfile imports the target's profile, in ProdCaptain's format or
-// Old Factory's, into home, with its worktree set to the clone, and
+// the earlier one, into home, with its worktree set to the clone, and
 // returns its ID.
 func importProfile(home string, t Target, clone string) (string, error) {
 	data, err := os.ReadFile(t.Profile) // #nosec G304 -- a profile the operator's spec names

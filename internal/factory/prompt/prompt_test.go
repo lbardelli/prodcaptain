@@ -135,7 +135,7 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 		"The registered check IDs: go-test go-vet.",
 		"No `git add`, commit, push, branch change or any `gh` write. They are not this\n  step's work: a workflow that delivers the change does them itself.\n",
 		// The implementer is a delivery role: the documents decide, and an
-		// ambiguity is never a reason to block (OldFactory #251).
+		// ambiguity is never a reason to block.
 		"\nDecision rules (never ask the operator a question or leave a decision to them):\n",
 		"record it as an assumption, and continue.\n",
 		"Record it as a follow-up.\n",
@@ -455,7 +455,7 @@ func TestPromptComposeOffersTheCheckCommand(t *testing.T) {
 // schemas/handoff.json.
 var handoffPathRe = regexp.MustCompile("[^\\s`]*runs/[^\\s`]*handoff\\.json")
 
-// bfCheck matches OldFactory's check command, factory check, but not prodcaptain check.
+// bfCheck matches the earlier check command, factory check, but not prodcaptain check.
 var bfCheck = regexp.MustCompile(`(^|[^b])factory check`)
 
 // With the shipped skills that edit code, a prompt names one handoff path, the
@@ -484,10 +484,10 @@ func TestPromptComposeAgreesWithTheShippedSkills(t *testing.T) {
 			if got := slices.Compact(handoffPathRe.FindAllString(text, -1)); len(got) != 1 || got[0] != want {
 				t.Errorf("the prompt names the handoff paths %q, want only %s", got, want)
 			}
-			// OldFactory's `factory check`, not prodcaptain's own `prodcaptain check`, which
-			// the skill names (#25).
+			// The earlier `factory check`, not prodcaptain's own `prodcaptain check`,
+			// which the skill names (#25).
 			if bfCheck.MatchString(text) {
-				t.Errorf("the prompt names OldFactory's command: %q", bfCheck.FindString(text))
+				t.Errorf("the prompt names the earlier command: %q", bfCheck.FindString(text))
 			}
 			for _, stale := range []string{"runs every check again", "`secret-scan` check covers"} {
 				if strings.Contains(text, stale) {

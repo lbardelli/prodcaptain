@@ -61,7 +61,7 @@ steps:
 `
 
 // prodcaptain approve and answer continue a run parked at the contracts gate
-// and at a question (SA, Human input): approve only at the sha256 the gate
+// and at a question (architecture, Human input): approve only at the sha256 the gate
 // shows, answer only with a valid answer, each refused with its kind and
 // next action otherwise; a second approve is a no-op.
 //
@@ -83,7 +83,7 @@ func TestApproveAndAnswer(t *testing.T) {
 	sum := contract.SHA256(manifest)
 
 	out := filepath.Join(t.TempDir(), "out")
-	writeFiles(t, home, map[string]string{"oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "active",
+	writeFiles(t, home, map[string]string{"earlier.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "active",
 		"context": {"docs": [{"role": "architecture", "path": "docs/architecture.md"}], "plans_dir": "docs/plans/"}, "agent_runner_profile": "default", "github": {"repo": "o/r", "base_branch": "main"}}`})
 	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain")}
 	t.Setenv("PRODCAPTAIN_HOME", vars["PRODCAPTAIN_HOME"])
@@ -137,7 +137,7 @@ func TestApproveAndAnswer(t *testing.T) {
 		}
 	}
 
-	if d := call("profile", "import", filepath.Join(home, "oldfactory.json")); d.Error != nil {
+	if d := call("profile", "import", filepath.Join(home, "earlier.json")); d.Error != nil {
 		t.Fatalf("profile import: %+v", d.Error)
 	}
 	d := call("run", "human", "out="+out, "--foreground")

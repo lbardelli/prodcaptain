@@ -9,7 +9,7 @@ ProdCaptain reduces the harm an AI agent, or code it writes, can do by accident.
 ```mermaid
 flowchart LR
   subgraph you["Your account on your Mac"]
-    oldfactory["prodcaptain<br/>runs as you"]
+    pc["prodcaptain<br/>runs as you"]
     ro["Read-only agents<br/>reading tools only,<br/>known credential paths denied"]
     ed["Editing agents<br/>run as you, writes limited<br/>by the agent tool"]
     subgraph box["macOS sandbox"]
@@ -21,23 +21,23 @@ flowchart LR
   gh["GitHub"]
   rel["Signed release"]
 
-  oldfactory --> ro
-  oldfactory --> ed
-  oldfactory --> ch
+  pc --> ro
+  pc --> ed
+  pc --> ch
   ro -->|"read"| repo
   ed -->|"read and write"| repo
   ch -->|"read and write,<br/>not .git"| repo
   ro -. "denied" .-x cred
   ch -. "denied" .-x cred
   ed -. "not blocked<br/>by ProdCaptain" .-> cred
-  oldfactory -->|"commit, push, issues"| gh
-  rel -->|"verified before update"| oldfactory
+  pc -->|"commit, push, issues"| gh
+  rel -->|"verified before update"| pc
 
   classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
   classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
   style you fill:none,stroke:#7FA6EA
   style box fill:none,stroke:#7FA6EA
-  class oldfactory,ro,ed,ch work
+  class pc,ro,ed,ch work
   class cred,repo,gh,rel calm
 ```
 

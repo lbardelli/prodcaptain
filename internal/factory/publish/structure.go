@@ -112,7 +112,7 @@ type wantLabel struct{ name, description string }
 
 // needs are the labels and milestones the publication of kind needs in each
 // profile repository: the profile's labels, of every family, its docs label
-// and its milestones, and for a plan the release label (OldFactory #128). Nothing a
+// and its milestones, and for a plan the release label. Nothing a
 // drafter names is in it. The test audit's needs only its label.
 func (p *publication) needs(kind string) ([]wantLabel, []string) {
 	var labels []wantLabel

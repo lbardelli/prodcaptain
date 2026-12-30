@@ -1,7 +1,6 @@
 // Package intake is feature intake (J2): the built-ins of the
 // feature-intake workflow, and intake.check_review, which the design paths'
-// plan review runs. It ports OldFactory's intake.go at a903784, with these
-// differences:
+// plan review runs. Its rules:
 //
 //   - There is no path gate: ProdCaptain has one gate, the contracts gate (D5,
 //     P24). The path is the brief's recommendation, unless the launch form
@@ -15,9 +14,8 @@
 //   - ProdCaptain, not the drafter, records the brief's source: the goal, or
 //     the issue's number (J2.1).
 //   - The direct path drafts one issue from the brief, with the guide-review
-//     criterion after the brief's acceptance (OldFactory #125), and publishes it
-//     through publish.validate and publish.issues (J2.4). OldFactory's preview gate
-//     is not ported (P24).
+//     criterion after the brief's acceptance, and publishes it through
+//     publish.validate and publish.issues (J2.4), with no preview gate (P24).
 package intake
 
 import (

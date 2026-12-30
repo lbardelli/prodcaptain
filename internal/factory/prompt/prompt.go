@@ -1,6 +1,6 @@
 // Package prompt holds prompt.compose, which writes an agent's prompt: the
-// pinned skill, then the FACTORY CONTRACT block that binds it to the run
-// (OldFactory compose-prompt.sh:89-170), naming prodcaptain's commands.
+// pinned skill, then the FACTORY CONTRACT block that binds it to the run,
+// naming prodcaptain's commands.
 package prompt
 
 import (
@@ -594,7 +594,7 @@ func profileParts(p *profile.Profile, worktree string) (indented string, docs []
 }
 
 // PrepareWorkDir makes the agents' run folder rel in the worktree, and has git
-// ignore .prodcaptain/ through info/exclude, as OldFactory did for .factory/.
+// ignore .prodcaptain/ through info/exclude, as native skills do for .factory/.
 func PrepareWorkDir(ctx context.Context, worktree, rel string) error {
 	if err := os.MkdirAll(filepath.Join(worktree, rel), 0o700); err != nil {
 		return err
@@ -977,12 +977,11 @@ func (b block) blocked(p func(string, ...any)) {
 
 // DecisionRoles are the delivery roles, whose contract block carries the
 // decision rules: they never ask the operator a question or leave a decision
-// to them (OldFactory #251). A run whose snapshot predates the rules (#103) keeps the
+// to them. A run whose snapshot predates the rules (#103) keeps the
 // earlier block.
 var DecisionRoles = []string{"implementer", "reviewer", "challenger", "verifier"}
 
-// decisionRules is the one statement of the decision rules, as OldFactory's
-// compose-prompt.sh gives it at 85a79bb.
+// decisionRules is the one statement of the decision rules.
 const decisionRules = `
 Decision rules (never ask the operator a question or leave a decision to them):
 1. The documents decide. Read the documents that bear on the question before

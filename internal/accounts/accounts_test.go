@@ -413,8 +413,8 @@ func TestPathGuard(t *testing.T) {
 	if _, err := accounts.Remove(".codex", relative.getenv, accounts.Codex, 2); err == nil {
 		t.Error("Remove changed a registry at the relative home .codex")
 	}
-	if _, err := accounts.Add(filepath.Join(".codex", "oldfactory"), relative.getenv, accounts.Codex, "", "", qualified); err == nil {
-		t.Error("Add wrote a registry at the relative home .codex/oldfactory")
+	if _, err := accounts.Add(filepath.Join(".codex", "other"), relative.getenv, accounts.Codex, "", "", qualified); err == nil {
+		t.Error("Add wrote a registry at the relative home .codex/other")
 	}
 	if got := tree(t, filepath.Join(relative.home, ".codex")); got != relBefore {
 		t.Errorf("refused registry changes at a relative home wrote in ~/.codex:\nbefore:\n%s\nafter:\n%s", relBefore, got)
@@ -459,11 +459,11 @@ func TestPathGuard(t *testing.T) {
 			t.Error("ContainsSignIn didn't find ~/.codex in ~/.CODEX")
 		}
 		before := tree(t, filepath.Join(c.home, ".codex"))
-		if _, err := accounts.Add(filepath.Join(upper, "oldfactory"), c.getenv, accounts.Codex, "", "", qualified); err == nil {
-			t.Error("Add wrote a registry in ~/.CODEX/oldfactory")
+		if _, err := accounts.Add(filepath.Join(upper, "other"), c.getenv, accounts.Codex, "", "", qualified); err == nil {
+			t.Error("Add wrote a registry in ~/.CODEX/other")
 		}
-		if _, err := accounts.Remove(filepath.Join(upper, "oldfactory"), c.getenv, accounts.Codex, 2); err == nil {
-			t.Error("Remove changed a registry in ~/.CODEX/oldfactory")
+		if _, err := accounts.Remove(filepath.Join(upper, "other"), c.getenv, accounts.Codex, 2); err == nil {
+			t.Error("Remove changed a registry in ~/.CODEX/other")
 		}
 		if got := tree(t, filepath.Join(c.home, ".codex")); got != before {
 			t.Errorf("refused registry changes in ~/.CODEX wrote in ~/.codex:\nbefore:\n%s\nafter:\n%s", before, got)

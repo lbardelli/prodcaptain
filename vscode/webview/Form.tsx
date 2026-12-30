@@ -1,4 +1,4 @@
-// The question a form.ask park asks (SA, Human input): its suggestions, a box
+// The question a form.ask park asks (architecture, Human input): its suggestions, a box
 // for the operator's own words, and the questions still open. Its buttons
 // send only the answer action Go allows, with the reply as its one value.
 import { useState } from 'react';

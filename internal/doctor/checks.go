@@ -62,13 +62,13 @@ func BFHome(userHome string) string {
 }
 
 // ImportProblem is the problem of a checkout no profile names, with fix as
-// its fix. When one OldFactory profile names the checkout, the fix imports that file
-// instead, as a button the extension runs (J1.1, D7).
+// its fix. When one earlier profile names the checkout, the fix imports that
+// file instead, as a button the extension runs (J1.1, D7).
 func ImportProblem(message, fix, worktree string, getenv func(string) string) Problem {
 	if getenv != nil && getenv("HOME") != "" {
 		if file := profile.BFProfile(BFHome(getenv("HOME")), worktree); file != "" {
 			p := commandProblem(message, "profile", "import", file)
-			p.Label = "Import OldFactory's profile"
+			p.Label = "Import the earlier profile"
 			return p
 		}
 	}
@@ -97,7 +97,7 @@ func checkPlatform(_ context.Context, e Env) Result {
 
 // tool is a program doctor looks for on PATH. A missing tool gets status
 // missing, with its fix. Codex is looked for on PATH only, never inside the
-// VS Code OpenAI extension (SA, Pinned CLI versions).
+// VS Code OpenAI extension (architecture, Agents, roles and accounts).
 type tool struct {
 	name    string
 	missing string // the status of a missing tool
@@ -259,7 +259,7 @@ func LookPath(name, pathList string) (string, bool) {
 // e.Worktree set, only the profile naming that checkout is read.
 func checkProfiles(_ context.Context, e Env) Result {
 	dir := filepath.Join(e.Home, "projects")
-	importFix := "import a profile with prodcaptain profile import <oldfactory-profile.json>"
+	importFix := "import a profile with prodcaptain profile import <earlier-profile.json>"
 	var ids []string
 	if e.Worktree != "" {
 		p, err := profile.ForWorktree(e.Home, e.Worktree)

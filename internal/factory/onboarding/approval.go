@@ -79,8 +79,8 @@ var fullSHA = regexp.MustCompile(`\A([0-9a-f]{40}|[0-9a-f]{64})\z`)
 
 // VerifyApproval verifies a native onboarding approval, from the consumer
 // repository that holds dir, after the base (and the PR head) were fetched
-// and the PR metadata checked. It checks the record against the OldFactory-format
-// profile, the approved documents at the reviewed, merge and base commits,
+// and the PR metadata checked. It checks the record against the profile in
+// the earlier format, the approved documents at the reviewed, merge and base commits,
 // each mapped section, and the profile's local checkout. content holds the
 // schemas.
 //

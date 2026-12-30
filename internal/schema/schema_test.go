@@ -14,7 +14,7 @@ import (
 	"prodcaptain"
 )
 
-// The fixtures: Old Factory's at a903784 (docs/imports.md), and ProdCaptain's
+// The fixtures: those imported with the skills and schemas, and ProdCaptain's
 // own for profile-1 and settings. The part of a name before the first dot is
 // the document kind.
 var (
@@ -261,7 +261,7 @@ func TestNothingIsLeftOut(t *testing.T) {
 	}
 }
 
-// The rules OldFactory's fixtures don't reach. Each case edits one valid fixture.
+// The rules the imported fixtures don't reach. Each case edits one valid fixture.
 func TestRulesWithoutFixture(t *testing.T) {
 	t.Parallel()
 	const repo = `"repo": "owner/repo"`
@@ -441,7 +441,7 @@ func TestParseRefuses(t *testing.T) {
 	}
 }
 
-// P28 (OldFactory #126): the handoff carries the delivery evidence, the user guide's
+// P28: the handoff carries the delivery evidence, the user guide's
 // disposition, the production evidence and the release checks due, in a
 // Codex-strict schema: every object closed, with each of its properties
 // required, and a missing value written as null, never left out. Each field is

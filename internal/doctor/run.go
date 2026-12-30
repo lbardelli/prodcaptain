@@ -125,7 +125,7 @@ func runProfile(e Env) (*profile.Profile, error) {
 func checkRequiredChecks(ctx context.Context, e Env) Result {
 	p, err := runProfile(e)
 	if err != nil {
-		return problem(StatusProblem, err.Error(), "import a profile for this checkout with prodcaptain profile import <oldfactory-profile.json>")
+		return problem(StatusProblem, err.Error(), "import a profile for this checkout with prodcaptain profile import <earlier-profile.json>")
 	}
 	list, err := p.Checks()
 	if err != nil {
@@ -237,7 +237,7 @@ func checkContracts(ctx context.Context, e Env) Result {
 	}
 	p, err := runProfile(e)
 	if err != nil {
-		return problem(StatusProblem, err.Error(), "import a profile for this checkout with prodcaptain profile import <oldfactory-profile.json>")
+		return problem(StatusProblem, err.Error(), "import a profile for this checkout with prodcaptain profile import <earlier-profile.json>")
 	}
 	repo, _, err := p.GitHub()
 	if err == nil && repo == "" {

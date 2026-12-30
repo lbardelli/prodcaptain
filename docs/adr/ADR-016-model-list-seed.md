@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/plans/model-list-seed.brief.json
+evidence: docs/architecture.md#settings-and-profiles-internalprofile
 supersedes: null
 ---
 
@@ -15,7 +15,7 @@ supersedes: null
 
 ## Status
 
-**Proposed** on 2026-12-20, from the feature brief [model-list-seed](../plans/model-list-seed.brief.md). The operator chose the source of the seed and settled its four design questions on 2026-12-20. As an ADR, it is accepted when the operator approves the PR that adds it.
+**Proposed** on 2026-12-20, from the feature brief `model-list-seed`. The operator chose the source of the seed and settled its four design questions on 2026-12-20. As an ADR, it is accepted when the operator approves the PR that adds it.
 
 ## Context
 

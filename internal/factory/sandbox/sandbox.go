@@ -114,7 +114,7 @@ func CheckHome(home, project string) string {
 }
 
 // credentialPaths are the paths in a home folder that hold a credential or a
-// sign-in (plan, Phase 2 §3; OldFactory #243).
+// sign-in, as the credential-read fixtures list them.
 var credentialPaths = []string{
 	".ssh", ".gnupg", ".config/gh", ".config/git", ".gitconfig", ".git-credentials", ".netrc",
 	".aws", ".azure", ".config/gcloud", ".docker", ".kube", ".npmrc", ".pypirc", ".cargo/credentials.toml",

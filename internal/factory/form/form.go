@@ -1,5 +1,5 @@
 // Package form asks the operator a question: form.ask parks the run until
-// `prodcaptain answer` records the answer (SA, Human input). A form question is
+// `prodcaptain answer` records the answer (architecture, Human input). A form question is
 // input, not approval: it is never a gate.
 package form
 

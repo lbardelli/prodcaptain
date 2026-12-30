@@ -1,6 +1,6 @@
 // Package profile holds what feeds a run's pins: the project profiles, the user
 // settings, and how a run override, a profile, the settings and the built-in
-// defaults merge (SA, Settings and profiles).
+// defaults merge (architecture, Settings and profiles).
 //
 // Both kinds of file live under ProdCaptain's home. Every read is validated, and a
 // file that fails is refused with the path of each fault.

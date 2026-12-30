@@ -1,6 +1,5 @@
 // Package inception is project inception (J8): the built-ins of the
-// project-inception workflow around its agent steps. It ports OldFactory's inception
-// (inception.go at a903784), with these differences:
+// project-inception workflow around its agent steps. Its rules:
 //
 //   - The run starts in a checkout no profile names: inception.check checks
 //     New project's prerequisites and the operator's confirmation and, once
@@ -9,8 +8,8 @@
 //     stops after profile.init leaves a profile New project still takes.
 //     inception.start writes the record again only when the guard doesn't
 //     pass.
-//   - There is one gate, the contracts gate (P24). OldFactory's preview gate of the
-//     repository setup is gone: inception.check_shape validates the project
+//   - There is one gate, the contracts gate (P24). The repository setup has
+//     no preview gate: inception.check_shape validates the project
 //     shape's setup block once its step ends and records its sha256, and
 //     inception.apply applies only that block, unchanged.
 //   - inception.apply creates only the labels and milestones the repository

@@ -38,7 +38,7 @@ func TestCheckServiceArguments(t *testing.T) {
 	}
 }
 
-// OldFactory #243: Codex's own sandbox lets an edit step's commands read every file,
+// Codex's own sandbox lets an edit step's commands read every file,
 // so its permission profile denies the credential paths, with the check
 // service and without it. Git can't start with a denied ~/.gitconfig, so its
 // commands are told to have no global settings.

@@ -32,8 +32,8 @@ import (
 )
 
 // The built-ins of the onboard-project workflow (J1b), around its agent
-// steps. They port OldFactory's onboard-project skill (skills/onboard-project/SKILL.md
-// at a903784) as a run, with these differences:
+// steps. They run the onboard-project skill (skills/onboard-project/SKILL.md)
+// as a run, with these differences from its native mode:
 //
 //   - The assessment is pinned to origin's base branch, fetched when the
 //     run starts, and the checkout must be at that commit: the agents read
@@ -43,7 +43,7 @@ import (
 //     read only, into a file the agents read: an agent uses no network.
 //   - The setup's one contracts gate approves the brief, the journeys and the
 //     other contract documents at once (D4): there are no approval lines, no
-//     docs pull request and no approval record of OldFactory's onboarding.
+//     docs pull request and no approval record of a native onboarding.
 //   - On an active profile the run reassesses the project: profile.init is
 //     skipped, and no contract document that existed when the run started may
 //     change. A missing role is drafted (the brief by project-intake, the
@@ -896,7 +896,7 @@ func trimTo(s string, n int) string {
 	return s
 }
 
-// evidenceReads are the GitHub reads of OldFactory's assessment (onboard-project
+// evidenceReads are the GitHub reads of the native assessment (onboard-project
 // step 2), each with the list limit that marks it truncated, 0 for none.
 func evidenceReads(repo, base string) []struct {
 	args  []string
@@ -1062,7 +1062,7 @@ func (r *run) checkAssessment() (steps.Result, error) {
 
 // stub is onboarding.stub, before the contract drafts of a reassessment: it
 // writes each missing role's document, but the brief's and the journeys',
-// holding only its title, for contract-doc-update to fill (OldFactory onboard-project,
+// holding only its title, for contract-doc-update to fill (onboard-project,
 // "Active profile"). A document there already is kept. At lifecycle
 // inception it writes nothing: the drafts create a missing role. Captures:
 // stubs, the documents written, separated by commas.

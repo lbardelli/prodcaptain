@@ -1,7 +1,7 @@
 // Package ghx runs gh for every GitHub read and write ProdCaptain makes. Writes
 // go one at a time, at least 1 s apart; a rate limit waits and retries; any
-// other 403 fails at once as a permission error with a next action (plan,
-// Phase 2 §1; architecture, External constraints: GitHub).
+// other 403 fails at once as a permission error with a next action
+// (architecture, External constraints: GitHub).
 package ghx
 
 import (

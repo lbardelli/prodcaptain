@@ -35,7 +35,7 @@ There is no `--help`. `prodcaptain` alone prints the list of commands and exits 
 
 | Command | Does |
 | --- | --- |
-| `prodcaptain profile import <file> [--network <id,...>]` | Converts a Old Factory profile |
+| `prodcaptain profile import <file> [--network <id,...>]` | Converts a profile in the earlier profile format |
 | `prodcaptain profile show [<id>]` | Shows the profile, with the roles and budgets that apply |
 | `prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--skips=go-test-json] [--runtime] [--setup=<task,...>] [--artifacts=<path,...>] [--devices=<ios,android>] [--for=<run>]` | Adds a check. See [Project Checks](Project-Checks.md) |
 | `prodcaptain profile add-task <id> [<profile>] --command=<command> [--timeout=<seconds>] [--runtime] [--service] [--ports=<port,...>]` | Adds a task, such as a database reset, that checks can run first |

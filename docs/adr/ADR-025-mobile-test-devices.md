@@ -38,7 +38,7 @@ supersedes: null
 ## Proof
 
 <!-- prodcaptain:later proof -->
-Run by hand on 2026-12-28, on an Apple M5 Max with 36 GB of memory, macOS 27.2.1 and Xcode 27.3, before the feature was built: an agent step can't start a device. The app was an exported copy of an Expo project, built in the check sandbox as it is today, plus the rules below. Its backend was a local Supabase in the project's VM ([ADR-024](ADR-024-project-runtime-for-checks.md#proof)), forwarded to one port on the Mac. The commands are in the [research note](../research/2026-12-28-mobile-devices-proof.md).
+Run by hand on 2026-12-28, on an Apple M5 Max with 36 GB of memory, macOS 27.2.1 and Xcode 27.3, before the feature was built: an agent step can't start a device. The app was an exported copy of an Expo project, built in the check sandbox as it is today, plus the rules below. Its backend was a local Supabase in the project's VM ([ADR-024](ADR-024-project-runtime-for-checks.md#proof)), forwarded to one port on the Mac. The commands the proof used are built into `internal/devices`.
 
 **Both platforms reach the signed-in map**, with the VM's seeded data, by the seeded test account, with no manual device interaction and one screenshot each.
 

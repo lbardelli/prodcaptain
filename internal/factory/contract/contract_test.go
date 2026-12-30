@@ -193,8 +193,7 @@ func (x fixture) checkFile(t *testing.T) CheckOutput {
 // An issue's Contract refs: cited documents approved at their current
 // revision pass; a changed one, or one that is gone, parks the run as blocked
 // with one action each, until the change is approved at the contracts gate
-// and the file restored (OldFactory t3-contract-refs-changed). Unlike OldFactory, an
-// unchanged ref needs its approval too, without require_contract_approval
+// and the file restored. An unchanged ref needs its approval too, without require_contract_approval
 // (J3.1): the issue may cite a new one since preflight read it.
 func TestCheckRefs(t *testing.T) {
 	t.Parallel()
@@ -235,8 +234,8 @@ func TestCheckRefs(t *testing.T) {
 }
 
 // With require_contract_approval, a cited contract counts only when an
-// approved manifest lists its current revision, and an issue must cite one
-// (OldFactory t3-contract-missing). A record that is not a valid approval of the
+// approved manifest lists its current revision, and an issue must cite one.
+// A record that is not a valid approval of the
 // contracts gate, at the sha256 its name gives, with its manifest's text
 // found, approves nothing.
 func TestCheckRequiresApproval(t *testing.T) {
@@ -378,7 +377,7 @@ func TestCheckOwnEditInReview(t *testing.T) {
 
 // The check before the commit: every contract must still be at the revision
 // the implementer was given, even when a later one is approved; and it needs
-// the first check's record (OldFactory t3-resume-mismatched-contract).
+// the first check's record.
 func TestCheckImplementedDrift(t *testing.T) {
 	t.Parallel()
 	x := setup(t, false)

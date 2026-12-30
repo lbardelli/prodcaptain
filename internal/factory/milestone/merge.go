@@ -70,7 +70,7 @@ func ApproveMergeCommand(pr int) string {
 // merge is milestone.merge (J3b.4), which the workflow runs only with
 // auto-merge on: it merges the item's pull request through the REST API at
 // the head its child's readiness approved, with sha=<head>, so GitHub merges
-// that head or nothing (OldFactory milestone.go:903-1054). It never uses GitHub's
+// that head or nothing. It never uses GitHub's
 // auto-merge, and never stops the run (ADR-021):
 //
 //   - A pull request that changes a contract document, the profile's

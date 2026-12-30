@@ -28,7 +28,7 @@ import (
 	"prodcaptain/internal/steps"
 )
 
-// The review cycle's built-ins (OldFactory review.go). The read-only review,
+// The review cycle's built-ins. The read-only review,
 // challenge and verify agents and the remediation are steps of their own;
 // these decide what the remediation acts on and when the cycle ends:
 //
@@ -55,12 +55,12 @@ import (
 //     required checks, after a cycle within the budget resolved every
 //     accepted finding there.
 //
-// The review never asks the operator a question (OldFactory #251):
+// The review never asks the operator a question:
 // a decision is accepted or rejected, and an unresolved finding goes to the
 // next cycle while budget remains. There are no deferred findings.
 //
 // A finding that cites the architecture's technology set or a Security
-// requirement stays blocking (OldFactory #127): review.select accepts it whatever the
+// requirement stays blocking: review.select accepts it whatever the
 // challenge decided, and review.readiness refuses while one is unresolved.
 
 // The built-ins this file registers.
@@ -280,7 +280,7 @@ func open(c *Cycle) []string {
 // ## Security section numbers them.
 var secRequirement = regexp.MustCompile(`\bSEC-[0-9]+\b`)
 
-// Blocking is what a finding cites that keeps it blocking (OldFactory #127), or ""
+// Blocking is what a finding cites that keeps it blocking, or ""
 // when it cites nothing that does: a contract_ref to the architecture's
 // #technology-set, or to its #security section, where every finding breaks a
 // SEC-<n>; or a SEC-<n> in its contract_ref, problem or remedy. Such a finding
@@ -1185,7 +1185,7 @@ func (r *reviewRun) unresolvedAt(c *Cycle, n int) []string {
 // and named the acceptance criterion it leaves unproven; and the run delivers
 // an issue, whose record keeps the criterion. Neither alone decides it. A
 // finding that cites the technology set or a SEC-<n> is never left so: it
-// stays blocking (OldFactory #127).
+// stays blocking.
 func (r *reviewRun) leaveUnconfirmed(f *Findings, c *Cycle, v *Verification, review *handoff.Review, unresolved []string) []string {
 	if review == nil || len(review.MissingEvidence) == 0 || r.issue() == 0 {
 		return unresolved

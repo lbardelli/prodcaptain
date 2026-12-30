@@ -144,7 +144,7 @@ func blobSHA(t *testing.T, dir, rev, path string) string {
 }
 
 // approvalWorld is a consumer repository with mapped contract documents, its
-// OldFactory-format profile and an approval record, as verify-approval.sh's tests
+// profile in the earlier format and an approval record, as verify-approval.sh's tests
 // have them.
 type approvalWorld struct {
 	w, profile, record string

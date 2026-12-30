@@ -99,7 +99,7 @@ const DraftsFile = "drafts.json"
 const DefaultDocTriageMaxItems = 20
 
 // GuideCriterion is the guide-review acceptance criterion every item of a
-// plan carries but its release-readiness one (OldFactory #124), for the guide at
+// plan carries but its release-readiness one, for the guide at
 // path: the plan's ## User guide section names it.
 func GuideCriterion(path string) string {
 	return "`" + path + "` is updated for this change, or the PR body says why it needs no change"
@@ -168,7 +168,7 @@ func CriteriaFix(path string) string {
 		", unique across the plan, and write each production requirement that doesn't apply as " + NotApplicableRequirement
 }
 
-// validate is publish.validate (J7.1; ports OldFactory publish.go:633-841): it reads
+// validate is publish.validate (J7.1): it reads
 // the drafter's drafts, and writes the publication record, with each item's
 // marker, title, labels, milestone and fully rendered body, only when
 // nothing is wrong. It refuses, before any write to GitHub:
@@ -202,7 +202,7 @@ func CriteriaFix(path string) string {
 //     threshold, verification, owner or timing; when the profile has a
 //     journey document, an item that cites no journey or step ID; and
 //     anything but one release-readiness item, labelled release, that every
-//     other item blocks (OldFactory #124 and #128).
+//     other item blocks.
 //
 // An item with check plan lines is published with a Required checks line
 // naming their checks, so its delivery runs them.
@@ -544,7 +544,7 @@ func cycles(items []draftItem) [][]string {
 	return found
 }
 
-// planProblems are the rules a plan's publication adds (OldFactory #124 and #128).
+// planProblems are the rules a plan's publication adds.
 // journeys says whether the profile has a journey document, which every item
 // but the release-readiness one cites.
 func planProblems(d drafts, b binding, journeys bool) []string {

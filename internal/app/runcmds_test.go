@@ -48,7 +48,7 @@ func TestRunCommands(t *testing.T) {
 	home := t.TempDir()
 	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
 	out := filepath.Join(t.TempDir(), "out")
-	writeFiles(t, home, map[string]string{"oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+	writeFiles(t, home, map[string]string{"earlier.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
 		"context": {"docs": []}, "agent_runner_profile": "default", "roles": {"reviewer": {"effort": "high"}},
 		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
 	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain")}
@@ -76,7 +76,7 @@ func TestRunCommands(t *testing.T) {
 		}
 	}
 
-	if code, d := call(home, "profile", "import", "oldfactory.json"); code != 0 {
+	if code, d := call(home, "profile", "import", "earlier.json"); code != 0 {
 		t.Fatalf("profile import: %+v", d.Error)
 	}
 	_, d := call(repo, "run", "nosuch")
@@ -161,7 +161,7 @@ func TestResumeUnsupportedSnapshot(t *testing.T) {
 	home := t.TempDir()
 	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
 	out := filepath.Join(t.TempDir(), "out")
-	writeFiles(t, home, map[string]string{"oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+	writeFiles(t, home, map[string]string{"earlier.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
 		"context": {"docs": []}, "agent_runner_profile": "default",
 		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
 	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain")}
@@ -182,7 +182,7 @@ func TestResumeUnsupportedSnapshot(t *testing.T) {
 		}
 		return code, d
 	}
-	if code, d := call(home, "profile", "import", "oldfactory.json"); code != 0 {
+	if code, d := call(home, "profile", "import", "earlier.json"); code != 0 {
 		t.Fatalf("profile import: %+v", d.Error)
 	}
 	// The release this binary would replace ran the run up to the built-in.
@@ -219,7 +219,7 @@ func TestRunPrerequisites(t *testing.T) {
 		"context": {"docs": []}, "agent_runner_profile": "default",
 		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`
 	}
-	writeFiles(t, home, map[string]string{"prodcaptain/leak-terms.txt": "leakyterm\n", "oldfactory.json": profileAt(repo)})
+	writeFiles(t, home, map[string]string{"prodcaptain/leak-terms.txt": "leakyterm\n", "earlier.json": profileAt(repo)})
 	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain"), "PATH": bin}
 	doctortest.CurrentReleases(t, vars["PRODCAPTAIN_HOME"]) // run start asks no vendor
 	flow := func(name, prerequisites string) *fstest.MapFile {
@@ -306,7 +306,7 @@ func TestRunPrerequisites(t *testing.T) {
 		return string(data)
 	}
 
-	if code, stdout, _ := call(home, "profile", "import", "oldfactory.json", "--json"); code != 0 {
+	if code, stdout, _ := call(home, "profile", "import", "earlier.json", "--json"); code != 0 {
 		t.Fatalf("profile import: %s", stdout)
 	}
 
@@ -413,7 +413,7 @@ func TestRunPrerequisites(t *testing.T) {
 	if got := warnings(stdout); !slices.Equal(got, []string{"tool.node"}) {
 		t.Errorf("rerun --json prerequisite warnings %q; want [tool.node]", got)
 	}
-	reimport("oldfactory.json")
+	reimport("earlier.json")
 	if want := "warns\nneeds\nleaks\nleaks\n"; output() != want || runCount() != 4 {
 		t.Fatalf("after the leaks runs: wrote %q, %d runs; want %q and 4 runs", output(), runCount(), want)
 	}
@@ -448,7 +448,7 @@ func TestRunStartNewerRelease(t *testing.T) {
 	home := t.TempDir()
 	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
 	out := filepath.Join(t.TempDir(), "out")
-	writeFiles(t, home, map[string]string{"oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+	writeFiles(t, home, map[string]string{"earlier.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
 		"context": {"docs": []}, "agent_runner_profile": "default",
 		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
 	// The gh stub needs mkdir and cat.
@@ -496,7 +496,7 @@ func TestRunStartNewerRelease(t *testing.T) {
 		}
 		return warnings
 	}
-	if code, stdout, _ := call("profile", "import", filepath.Join(home, "oldfactory.json"), "--json"); code != 0 {
+	if code, stdout, _ := call("profile", "import", filepath.Join(home, "earlier.json"), "--json"); code != 0 {
 		t.Fatalf("profile import: %s", stdout)
 	}
 

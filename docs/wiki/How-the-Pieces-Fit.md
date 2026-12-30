@@ -11,7 +11,7 @@ flowchart LR
   you(["You"])
   subgraph mac["Your Mac"]
     ui["VS Code extension<br/>or terminal"]
-    oldfactory["prodcaptain"]
+    pc["prodcaptain"]
     profile["Profile<br/>one per project"]
     run["Run<br/>one execution of a workflow"]
     agents["Claude Code and Codex<br/>playing roles, using skills"]
@@ -22,9 +22,9 @@ flowchart LR
   end
   github["GitHub<br/>issues, pull requests, Project"]
 
-  you --> ui --> oldfactory
-  profile --> oldfactory
-  oldfactory -->|"starts"| run
+  you --> ui --> pc
+  profile --> pc
+  pc -->|"starts"| run
   run -->|"starts"| agents
   contracts -->|"guide"| agents
   agents -->|"edit"| code
@@ -36,7 +36,7 @@ flowchart LR
   style mac fill:none,stroke:#7FA6EA
   style checkout fill:none,stroke:#7FA6EA
   class you you
-  class oldfactory,run,agents work
+  class pc,run,agents work
   class ui,profile,contracts,code,github calm
 ```
 

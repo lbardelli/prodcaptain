@@ -298,8 +298,8 @@ func (d *delivery) delivered(p PR, result, body string, issue int, h handoff.Han
 
 // body is the marked block of a pull request's body, from the agent's handoff: its summary, what
 // happened to the user guide, the evidence of each production requirement, the
-// database changes, the operator's actions and the assumptions the agent made
-// (OldFactory #126). The reviewer reads the evidence here.
+// database changes, the operator's actions and the assumptions the agent made.
+// The reviewer reads the evidence here.
 func body(issue int, h handoff.Handoff) string {
 	var b strings.Builder
 	// A criterion the run couldn't confirm keeps the issue open: the merge

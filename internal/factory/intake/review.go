@@ -11,7 +11,7 @@ import (
 	"prodcaptain/internal/steps"
 )
 
-// checkReview is intake.check_review (ports OldFactory intake.go:1216-1239): the
+// checkReview is intake.check_review: the
 // plan review at with.review must name the plan at with.plan by its current
 // sha256, in its frontmatter's plan_sha256, with verdict: pass. A review of
 // another revision, or with any other verdict, fails the step, with the next

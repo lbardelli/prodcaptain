@@ -306,7 +306,7 @@ func handoff(c *checker, n node) {
 	c.evidence(n, done)
 }
 
-// evidence checks a handoff's delivery evidence (OldFactory #126): the user guide's
+// evidence checks a handoff's delivery evidence: the user guide's
 // disposition, which only a blocked handoff may leave null, and the
 // production evidence and the release checks due, every field written. A
 // run's snapshot schema from before #25 has no such fields, and its handoff
@@ -730,7 +730,7 @@ func opt(parent node, key string, check func(node)) {
 	}
 }
 
-// bfProfile checks a Old Factory project profile, as its jq predicate does.
+// bfProfile checks a project profile in the earlier profile format.
 func bfProfile(c *checker, n node) {
 	c.profile(n, profileFormat{
 		keys:          []string{"agent_runner_profile", "remediation_budget"},
@@ -739,7 +739,7 @@ func bfProfile(c *checker, n node) {
 	})
 }
 
-// profile1 checks a ProdCaptain profile, format 1: Old Factory's format with
+// profile1 checks a ProdCaptain profile, format 1: the earlier format with
 // every loop budget in budgets and every role in roles. The objects that
 // format left open are closed here.
 func profile1(c *checker, n node) {
@@ -1218,7 +1218,7 @@ func (c *checker) relPath(n node) {
 // for a blank cli to fall through to.
 func globalRoles(c *checker, n node) { c.roleLayer(n, bfRoles, "claude", "codex") }
 
-// The roles Old Factory's profiles may set, and those ProdCaptain's may: it
+// The roles earlier profiles may set, and those ProdCaptain's may: it
 // has no Agent Runner profile set to pick the implementer and the designer.
 var (
 	bfRoles  = []string{"reviewer", "challenger", "verifier", "drafter"}

@@ -120,7 +120,7 @@ func (d *delivery) isCurrent(ctx context.Context, branch string) (bool, error) {
 var notSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
 // IssueBranch is the delivery branch of an issue, feat/issue-<n>-<slug>, as
-// Old Factory names it.
+// the develop-gh skill names it natively.
 func IssueBranch(issue int, title string) string {
 	lower := strings.Map(func(r rune) rune { // ASCII only, as there
 		if 'A' <= r && r <= 'Z' {

@@ -1,5 +1,5 @@
 // Package ghtest is the recording gh stub and a fake clock for tests of code
-// that runs gh through ghx (plan, Phase 2 §1). The stub is a shell script in
+// that runs gh through ghx. The stub is a shell script in
 // the test's own temporary folder; Env names it in PRODCAPTAIN_GH.
 package ghtest
 

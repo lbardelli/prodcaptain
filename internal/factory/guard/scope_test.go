@@ -13,7 +13,7 @@ import (
 	"prodcaptain/internal/steps"
 )
 
-// The globs keep OldFactory's _lib.sh meaning: ** crosses folders, * and ? stay in
+// The globs keep the meaning earlier profiles gave them: ** crosses folders, * and ? stay in
 // one, a glob without a slash matches a name at any depth, and a trailing
 // slash matches everything under the folder.
 func TestGlobs(t *testing.T) {

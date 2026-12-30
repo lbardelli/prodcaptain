@@ -58,7 +58,7 @@ func IsPermissionViolation(err error) bool {
 }
 
 // credentialFiles are the credential files and folders under the home folder
-// that a read-only role may never read (OldFactory #243).
+// that a read-only role may never read.
 var credentialFiles = []string{
 	".ssh",
 	".config/gh",

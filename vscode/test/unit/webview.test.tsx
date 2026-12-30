@@ -386,16 +386,16 @@ describe('webview', function () {
       assert.equal(m.container.querySelector('.newer-release button.dismiss') === null, true, 'no Dismiss without Go\'s action');
     });
 
-    it("offers Go's import of OldFactory's profile as a worded button, and runs exactly its argv", () => {
+    it("offers Go's import of the earlier profile as a worded button, and runs exactly its argv", () => {
       const env = fixture('home-problem');
       const view = env.result as HomeView;
       const argv = ['profile', 'import', '/Users/me/.factory/projects/demo.json'];
       view.project = null;
-      view.setup = { message: 'no profile names the checkout /w', fix: `prodcaptain ${argv.join(' ')}`, action: argv, label: "Import OldFactory's profile" };
+      view.setup = { message: 'no profile names the checkout /w', fix: `prodcaptain ${argv.join(' ')}`, action: argv, label: 'Import the earlier profile' };
       const m = mount();
       deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
       const button = m.container.querySelector('.setup-problem button.fix-action')!;
-      assert.equal(button.textContent, "Import OldFactory's profile");
+      assert.equal(button.textContent, 'Import the earlier profile');
       click(button);
       const sent = actions(m);
       assert.deepEqual(sent, [{ type: 'action', argv }]);
@@ -3367,14 +3367,14 @@ describe('webview', function () {
       const m = mount('sidebar');
       const view = fixture('home-problem').result as HomeView;
       view.project = null;
-      view.setup = { message: 'no profile names the checkout /w', fix: 'prodcaptain profile import <oldfactory-profile.json>' };
+      view.setup = { message: 'no profile names the checkout /w', fix: 'prodcaptain profile import <earlier-profile.json>' };
       deliver({ type: 'home', home: view, message: `${view.setup.message}. Fix: ${view.setup.fix}`, live: 'on' });
       assert.equal(m.container.querySelector('.sidebar-fix') === null, true, 'a fix that is text has no button');
       const argv = ['profile', 'import', '/Users/me/.factory/projects/demo.json'];
-      view.setup = { message: 'no profile names the checkout /w', fix: `prodcaptain ${argv.join(' ')}`, action: argv, label: "Import OldFactory's profile" };
+      view.setup = { message: 'no profile names the checkout /w', fix: `prodcaptain ${argv.join(' ')}`, action: argv, label: 'Import the earlier profile' };
       deliver({ type: 'home', home: view, message: `${view.setup.message}. Fix: ${view.setup.fix}`, live: 'on' });
       const button = m.container.querySelector('.sidebar-fix button.fix-action')!;
-      assert.equal(button.textContent, "Import OldFactory's profile");
+      assert.equal(button.textContent, 'Import the earlier profile');
       click(button);
       const sent = actions(m);
       assert.deepEqual(sent, [{ type: 'action', argv }]);

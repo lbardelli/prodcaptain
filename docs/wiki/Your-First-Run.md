@@ -9,7 +9,7 @@ Your first run should be one that can't change anything. This one asks an agent 
 ## Before you start
 
 - [Check Your Setup](Check-Your-Setup.md) shows `0 problems`.
-- The project has a profile. If it has a Old Factory profile, [Import a Profile](Import-a-Profile.md) takes one command. If it has none, do [New or Existing Project](New-or-Existing-Project.md) first: that setup will then be your first run.
+- The project has a profile. If it has a profile in the earlier profile format, [Import a Profile](Import-a-Profile.md) takes one command. If it has none, do [New or Existing Project](New-or-Existing-Project.md) first: that setup will then be your first run.
 
 ## Start it
 

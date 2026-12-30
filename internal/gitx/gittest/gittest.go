@@ -1,6 +1,6 @@
 // Package gittest makes git repositories for tests: bare remotes, and
 // checkouts that push to them, each in the test's own temporary folder and
-// with no global or system git configuration (plan, Phase 2 §1).
+// with no global or system git configuration.
 package gittest
 
 import (

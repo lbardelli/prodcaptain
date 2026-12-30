@@ -21,7 +21,7 @@ type projectItem struct {
 	} `json:"content"`
 }
 
-// place is publish.place (J7.3; ports OldFactory publish.go:1442-1551): it adds each
+// place is publish.place (J7.3): it adds each
 // published issue that isn't in the profile's github.project yet, and sets
 // an empty Status to github.project.status (Backlog by default). It needs a
 // complete ledger, of the record still current. Without a github.project

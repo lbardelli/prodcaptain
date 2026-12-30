@@ -467,7 +467,7 @@ func TestDuplicateRefused(t *testing.T) {
 	f.ok(t, ValidateName)
 }
 
-// P28 (OldFactory #124): every item but the release-readiness one carries the
+// P28: every item but the release-readiness one carries the
 // guide-review criterion for the plan's guide, every production criterion
 // names its threshold, verification, owner and timing, and a plan with
 // production criteria has them carried.
@@ -614,7 +614,7 @@ func TestBriefCheckPlanProblems(t *testing.T) {
 	}
 }
 
-// P28 (OldFactory #128): a plan publishes exactly one release-readiness item,
+// P28: a plan publishes exactly one release-readiness item,
 // labelled release and blocked by every other item; it is published with
 // the label, and its issue lists every other issue as a blocker. The shipped
 // skill drafts it.

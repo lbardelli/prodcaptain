@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/2026-12-14-prodcaptain-solution-architecture.md#run-folder-and-snapshot
+evidence: docs/architecture.md#run-folder-and-snapshot
 supersedes: null
 ---
 
@@ -19,7 +19,7 @@ supersedes: null
 
 ## Context
 
-In OldFactory, interrupted runs must be finished or abandoned before an upgrade is pulled, because the run's workflow file and scripts can disappear (brief, Problem). The brief requires that resume uses the run's own workflow snapshot, so that an upgrade never forces finishing or abandoning a run.
+In the earlier product, interrupted runs must be finished or abandoned before an upgrade is pulled, because the run's workflow file and scripts can disappear (brief, Problem). The brief requires that resume uses the run's own workflow snapshot, so that an upgrade never forces finishing or abandoning a run.
 
 AR's resume reloads the workflow file by its path, and only warns when the file's hash changes (`resume.go:208-213`).
 

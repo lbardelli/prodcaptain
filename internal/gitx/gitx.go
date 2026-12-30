@@ -1,6 +1,6 @@
 // Package gitx runs git for ProdCaptain. Writes (a commit, a push, a tag) go
 // through the same pacer as gh writes: one at a time, at least 1 s apart
-// (plan, Phase 2 §1).
+// (architecture, External constraints: GitHub).
 package gitx
 
 import (

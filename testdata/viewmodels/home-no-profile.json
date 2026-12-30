@@ -4,7 +4,7 @@
     "project": null,
     "setup": {
       "message": "no profile names the checkout /fixture/new",
-      "fix": "prodcaptain profile import <oldfactory-profile.json>"
+      "fix": "prodcaptain profile import <earlier-profile.json>"
     },
     "progress": {
       "runs": 0,

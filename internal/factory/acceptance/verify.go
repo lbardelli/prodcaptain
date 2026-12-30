@@ -54,7 +54,7 @@ type Report struct {
 	// Baseline is the commit the binary was built from, the tag's.
 	Baseline string `json:"baseline"`
 	// CLIs are the agent CLI versions the runs pinned, by provider: with
-	// the binary's version, they replace OldFactory's agent_runner_version.
+	// the binary's version, they replace the earlier agent_runner_version.
 	CLIs     map[string]string   `json:"clis"`
 	Targets  []TargetResult      `json:"targets"`
 	Journeys map[string][]string `json:"journeys"`

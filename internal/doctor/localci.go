@@ -52,7 +52,7 @@ func checkLocalCI(ctx context.Context, e Env) Result {
 		}
 		p, err := runProfile(e)
 		if err != nil {
-			return problem(StatusProblem, err.Error(), "import a profile for this checkout with prodcaptain profile import <oldfactory-profile.json>")
+			return problem(StatusProblem, err.Error(), "import a profile for this checkout with prodcaptain profile import <earlier-profile.json>")
 		}
 		local = append(local, p)
 	} else {

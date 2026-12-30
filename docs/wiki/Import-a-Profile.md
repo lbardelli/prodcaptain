@@ -4,11 +4,11 @@
 
 [Home](Home.md) › Get started
 
-A profile tells ProdCaptain about one project. New projects and onboarded projects get theirs from the setup workflow. Import one only if the project was used with Old Factory, ProdCaptain's predecessor.
+A profile tells ProdCaptain about one project. New projects and onboarded projects get theirs from the setup workflow. Import one only if the project already has a profile in the earlier profile format, under `~/.factory/projects/`.
 
 ## Do it
 
-In VS Code, open the project. When a Old Factory profile names that folder, Home offers **Import OldFactory's profile**.
+In VS Code, open the project. When an earlier profile names that folder, Home offers **Import the earlier profile**.
 
 At the command line:
 

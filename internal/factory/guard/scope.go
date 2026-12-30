@@ -22,7 +22,7 @@ const ScopeName = "guard.scope"
 // the agents' run folders, and files that commonly hold secrets.
 var DefaultDeny = []string{".prodcaptain/", ".factory/", ".env*", "*.pem", "*.key"}
 
-// globRe is a path glob as a regular expression, as OldFactory's _lib.sh has it: `**`
+// globRe is a path glob as a regular expression, as profiles have always meant it: `**`
 // matches across folders, `*` and `?` within one; a glob without a slash
 // matches a file name at any depth; and a trailing slash matches everything
 // under that folder.

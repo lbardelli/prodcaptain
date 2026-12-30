@@ -1,17 +1,17 @@
 ---
 id: ADR-005
-title: Port OldFactory's JSON Schema subset to Go
+title: Port the imported JSON Schema subset to Go
 status: proposed
 proposed_on: 2026-12-14
 accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/2026-12-14-prodcaptain-solution-architecture.md#schema-validation-internalschema
+evidence: docs/architecture.md#schema-validation-internalschema
 supersedes: null
 ---
 
-# ADR-005: Port OldFactory's JSON Schema subset to Go
+# ADR-005: Port the imported JSON Schema subset to Go
 
 ## Status
 
@@ -19,14 +19,14 @@ supersedes: null
 
 ## Context
 
-OldFactory validates its handoffs and documents with a `jq` implementation of a JSON Schema subset (`schemas/validate/lib/schema.jq:8-25`), plus 17 predicates of extra rules. The brief asks for Go only, with no external runtime. Codex sends `--output-schema` as a strict schema, and OldFactory's schemas already follow that rule.
+The earlier product validates the handoffs and documents the imported schemas describe with a `jq` implementation of a JSON Schema subset, plus 17 predicates of extra rules. The brief asks for Go only, with no external runtime. Codex sends `--output-schema` as a strict schema, and the imported schemas already follow that rule.
 
 ## Decision
 
 - **A Go port of the subset.** `internal/schema` implements eight keywords: `$schema`, `type`, `enum`, `required`, `properties`, `additionalProperties`, `items` and `minimum`. Any other keyword is an error.
 - **The predicates** become Go functions.
 - **The schema files stay the single source of truth.** They live in `schemas/` and are loaded from the run snapshot.
-- **The fixtures.** OldFactory's 27 valid and 69 invalid fixtures become table tests.
+- **The fixtures.** The 27 valid and 69 invalid fixtures imported with the schemas become table tests.
 - **Validation fails closed,** with errors that give JSON paths.
 
 ## Consequences
