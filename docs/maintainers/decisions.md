@@ -24,5 +24,5 @@ The same day, the operator also kept these decisions of the design:
 
 - GitHub Free;
 - no Apple Developer Program;
-- up to three accounts per provider;
+- up to three accounts per provider, only the operator's own (amended 2026-12-30);
 - certification checks run in the sandbox.

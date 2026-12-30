@@ -26,7 +26,7 @@ supersedes: null
 - If a CLI can't keep each account's sign-in separate, or can't tell quota errors apart from other failures, that provider is limited to one account until it can.
 - Each provider CLI does its own sign-in, and ProdCaptain never reads, copies or stores tokens.
 
-**The operator's decision (2026-12-14):** up to three accounts per provider.
+**The operator's decision (2026-12-14):** up to three accounts per provider. *Amended 2026-12-30:* only the operator's own accounts, as the providers' terms require.
 
 **What each CLI reports:**
 
