@@ -22,8 +22,8 @@ import (
 // check-repair budget. A repair changes the environment: the check home, the
 // project's ignored build files or the variables a check gets. It never
 // changes a check's command, its required flag or its permissions: when only
-// a new command would work, the run records a proposal for the operator to
-// confirm in `prodcaptain setup`. A repair that worked is saved for the
+// a new command would work, the run only records a proposal in the project's
+// setup file; no command shows or applies it yet. A repair that worked is saved for the
 // project and applied at the start of its next run, while the versions it
 // depended on are the same; when they change, it is tried again, on failure,
 // before it is trusted.
@@ -48,8 +48,8 @@ type savedRepair struct {
 	At       time.Time `json:"at"`
 }
 
-// Proposal is a command change that would repair a check, for the operator
-// to confirm in `prodcaptain setup`: ProdCaptain never makes it.
+// Proposal is a command change that would repair a check. It is only
+// recorded: ProdCaptain never makes it, and no command shows it yet.
 type Proposal struct {
 	Check string `json:"check"`
 	Text  string `json:"text"`
