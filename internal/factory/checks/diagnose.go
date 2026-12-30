@@ -15,6 +15,7 @@ import (
 
 	"prodcaptain/internal/factory/prepare"
 	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
 )
 
@@ -67,7 +68,7 @@ type Diagnosis struct {
 func copyWorktree(ctx context.Context, home, project, worktree, patch string) (string, error) {
 	// Outside ProdCaptain's home: a check may not write a worktree that holds
 	// the run state.
-	dst, err := os.MkdirTemp("", "prodcaptain-"+project+"-diagnose-")
+	dst, err := os.MkdirTemp("", lima.DiagnosisPrefix(project))
 	if err != nil {
 		return "", err
 	}
@@ -190,7 +191,7 @@ func saveDiagnosis(home, project string, d Diagnosis) error {
 
 // diagnoseSome diagnoses the checks named in only, or every check when it is
 // nil, without saving the result.
-func (r Runner) diagnoseSome(ctx context.Context, o DiagnoseOptions, only []string) (Diagnosis, error) {
+func (r Runner) diagnoseSome(ctx context.Context, o DiagnoseOptions, only []string) (d Diagnosis, err error) {
 	list, err := o.Profile.Checks()
 	if err != nil {
 		return Diagnosis{}, err
@@ -222,8 +223,12 @@ func (r Runner) diagnoseSome(ctx context.Context, o DiagnoseOptions, only []stri
 	if err != nil {
 		return Diagnosis{}, err
 	}
-	defer closeEnv()
-	d := Diagnosis{At: time.Now().UTC(), For: o.For, Checks: []CheckDiagnosis{}}
+	defer func() {
+		if closeErr := closeEnv(); closeErr != nil {
+			d, err = Diagnosis{}, errors.Join(err, closeErr)
+		}
+	}()
+	d = Diagnosis{At: time.Now().UTC(), For: o.For, Checks: []CheckDiagnosis{}}
 	of := 0
 	for _, c := range list {
 		if selected(c) {
@@ -245,6 +250,10 @@ func (r Runner) diagnoseSome(ctx context.Context, o DiagnoseOptions, only []stri
 		if err != nil {
 			return Diagnosis{}, err
 		}
+		if cd.State != StateCode {
+			// The kept output is only ever what a code failure reported.
+			_ = os.Remove(outputPath(o.Home, o.Profile.ID, c.ID))
+		}
 		d.Checks = append(d.Checks, cd)
 	}
 	if err := ctx.Err(); err != nil {
@@ -261,6 +270,35 @@ func tasksOf(p *profile.Profile) []profile.Task {
 		return nil
 	}
 	return tasks
+}
+
+// outputPath is where a diagnosis keeps the output of a check that fails
+// because of the project's code, so the operator can read what it reports.
+// The last diagnosis of a check that found anything else removes it.
+func outputPath(home, project, check string) string {
+	return filepath.Join(home, "setup", "output", project, check+".out")
+}
+
+// keepOutput copies a check's output from the diagnosis's scratch folder to
+// its outputPath, in place of the last one, and returns that path, or ""
+// when it can't be kept.
+func keepOutput(o DiagnoseOptions, check, from string) string {
+	to := outputPath(o.Home, o.Profile.ID, check)
+	data, err := os.ReadFile(from) // #nosec G304 -- the diagnosis's own file
+	if err != nil || os.MkdirAll(filepath.Dir(to), 0o700) != nil || os.WriteFile(to, data, 0o600) != nil {
+		_ = os.Remove(to) // never an earlier diagnosis's output in its place
+		return ""
+	}
+	return to
+}
+
+// fixReported is the next action of a check that fails because of the
+// project's code, whose output is kept at path.
+func fixReported(path string) string {
+	if path == "" {
+		return "fix what the check reports; a run's repair turn does it"
+	}
+	return "fix what the check reports in " + path + "; a run's repair turn does it"
 }
 
 // diagnoseOne diagnoses check c on the copy in dir.
@@ -309,12 +347,18 @@ func (r Runner) diagnoseOne(ctx context.Context, o DiagnoseOptions, dir string, 
 	}
 	output := tail(outPath)
 	if got.class.Class != ClassSetup {
-		cd.State = StateCode
-		cd.Reason = "it fails because of the project's code: " + got.class.Why
-		cd.Next = "fix what the check reports; a run's repair turn does it"
-		return cd, nil
+		return codeFailure(o, c, outPath, cd, got.class.Why), nil
 	}
 	return r.setupFailure(ctx, o, dir, plan, perm, c, spec, outPath, output, got, cd)
+}
+
+// codeFailure is check c failing because of the project's code, for why,
+// with its output in outPath kept for the operator.
+func codeFailure(o DiagnoseOptions, c profile.Check, outPath string, cd CheckDiagnosis, why string) CheckDiagnosis {
+	cd.State = StateCode
+	cd.Reason = "it fails because of the project's code: " + why
+	cd.Next = fixReported(keepOutput(o, c.ID, outPath))
+	return cd
 }
 
 // setupFailure says what a check that failed with a setup class needs: a
@@ -342,12 +386,18 @@ func (r Runner) setupFailure(ctx context.Context, o DiagnoseOptions, dir string,
 			return cd, nil
 		}
 	}
+	network := networkFailure(output) && !c.Network
+	if network && !slices.ContainsFunc(strings.Split(strings.ToLower(output), "\n"), networkRefused) {
+		// As a run settles it: only a network the sandbox refused the check
+		// itself is the operator's; a quoted network error is the code's.
+		return codeFailure(o, c, outPath, cd, "its output shows a network error, but nothing the sandbox refused it, and no repair made it pass"), nil
+	}
 	cd.State = StateOperator
 	cd.Reason = "it couldn't run properly because of its environment: " + got.class.Why
 	switch {
 	case len(plan.Requirements) > 0:
 		cd.Reason = plan.Requirements[0]
-	case networkFailure(output) && !c.Network:
+	case network:
 		cd.Next = NetworkHint
 	case !perm.Downloads && hasDownloadStep(plan):
 		cd.Reason = "it needs a download, which this project doesn't allow yet"

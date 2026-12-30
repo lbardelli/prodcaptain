@@ -3,9 +3,12 @@ package prepare
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"prodcaptain/internal/gitx/gittest"
 )
 
 func write(t *testing.T, root, rel, text string) {
@@ -115,7 +118,10 @@ func TestDetectSkipsGeneratingStepsGitDoesNotIgnore(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "package.json", `{"dependencies": {"expo": "^52"}}`)
 	write(t, root, "package-lock.json", "{}")
-	notNative := func(rel string) bool { return rel != "ios" && rel != "android" }
+	notNative := func(rel string) bool {
+		rel = strings.TrimSuffix(rel, "/")
+		return rel != "ios" && rel != "android"
+	}
 	p, err := Detect(root, Options{LookPath: allTools, Ignored: notNative})
 	if err != nil {
 		t.Fatal(err)
@@ -128,6 +134,43 @@ func TestDetectSkipsGeneratingStepsGitDoesNotIgnore(t *testing.T) {
 	}
 	if len(p.Requirements) != 1 || !strings.Contains(p.Requirements[0], "git doesn't ignore ios") {
 		t.Errorf("requirements %q; want one sentence naming ios", p.Requirements)
+	}
+}
+
+// A fresh checkout has no node_modules yet, and most projects ignore it with
+// a pattern that matches only folders: git, asked for real, ignores it.
+func TestDetectPlansFoldersIgnoredByAFolderPattern(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	gittest.Git(t, "", "init", "-q", root)
+	write(t, root, ".gitignore", "node_modules/\n")
+	write(t, root, "app/package.json", `{}`)
+	write(t, root, "app/package-lock.json", "{}")
+	p, err := Detect(root, Options{LookPath: allTools, Ignored: func(rel string) bool {
+		cmd := exec.Command("git", "check-ignore", "-q", "--", rel)
+		cmd.Dir = root
+		return cmd.Run() == nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := stepByID(p, "node-app"); !ok || len(p.Requirements) != 0 {
+		t.Errorf("steps %+v, requirements %q; want npm ci planned in app", p.Steps, p.Requirements)
+	}
+}
+
+// An Expo app in a folder of its own generates its Android project there:
+// its Gradle is prepared too.
+func TestDetectFindsTheNativeProjectOfAnAppInAFolder(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	write(t, root, "app/android/gradle/wrapper/gradle-wrapper.properties", "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.3-bin.zip\n")
+	p, err := Detect(root, Options{LookPath: allTools, Ignored: allIgnored})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := stepByID(p, "gradle-app-android"); !ok || s.Command != "cd app/android && ./gradlew --version" {
+		t.Errorf("steps %+v; want Gradle prepared in app/android", p.Steps)
 	}
 }
 

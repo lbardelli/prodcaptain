@@ -434,9 +434,19 @@ var keptVars = []string{
 // stderr (#249).
 const xcrunDB = "xcrun_db"
 
+// gradleHome names Gradle's folder. Java takes the user's home from the
+// account, not from HOME, so Gradle would use the operator's own ~/.gradle,
+// which a check can't write.
+const gradleHome = "GRADLE_USER_HOME"
+
+// GradleOpts keeps Gradle from leaving its daemon, which leaves the check's
+// process group, running after the check.
+const GradleOpts = "GRADLE_OPTS=-Dorg.gradle.daemon=false"
+
 // Environment is the environment of a sandboxed command: only the variables
 // keptVars names, as getenv gives them, with HOME set to home, xcrun's cache
-// in home and PRODCAPTAIN_IN_SANDBOX=1.
+// and Gradle's folder in home, Gradle's daemon off and
+// PRODCAPTAIN_IN_SANDBOX=1.
 func Environment(getenv func(string) string, home string) []string {
 	var env []string
 	for _, name := range keptVars {
@@ -444,7 +454,8 @@ func Environment(getenv func(string) string, home string) []string {
 			env = append(env, name+"="+v)
 		}
 	}
-	return append(env, "HOME="+home, xcrunDB+"="+filepath.Join(home, xcrunDB), EnvInSandbox+"=1")
+	return append(env, "HOME="+home, xcrunDB+"="+filepath.Join(home, xcrunDB),
+		gradleHome+"="+filepath.Join(home, ".gradle"), GradleOpts, EnvInSandbox+"=1")
 }
 
 // Command is `/bin/sh -c script sh args...` in the sandbox of the spec, run by

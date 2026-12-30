@@ -58,6 +58,9 @@ type Service struct {
 	worktree string
 	home     string
 	r        Runner
+	// profile, when set, is the project's: a diagnosis's scratch run folder
+	// has no run record to name it. Set before any grant.
+	profile  *profile.Profile
 	log      io.Writer
 	cliPath  func(string) string
 	socket   string
@@ -431,9 +434,18 @@ func (s *Service) refuse(out *frames, req serviceRequest, reason string) {
 	_ = f.Close()
 }
 
+// project is the project the service serves, and its checks: the run's, or a
+// diagnosis's.
+func (s *Service) project() (*profile.Profile, []profile.Check, error) {
+	if s.profile != nil {
+		return profileChecks(s.profile)
+	}
+	return project(s.home, s.runDir)
+}
+
 // run runs req, with its output to out, and returns its last frame.
 func (s *Service) run(ctx context.Context, g *grant, req serviceRequest, out *frames) (Frame, error) {
-	p, list, err := project(s.home, s.runDir)
+	p, list, err := s.project()
 	if err != nil {
 		return Frame{}, err
 	}

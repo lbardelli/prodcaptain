@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"prodcaptain/internal/profile"
@@ -38,10 +40,19 @@ func TestDiagnoseStates(t *testing.T) {
 		check("broken", "echo 'assertion failed: want 1, got 2'; exit 1", true, ""),
 		check("tool", "echo 'sh: frobnicate: command not found'; exit 127", false, ""),
 		check("temp", "if [ -n \"$JAVA_TOOL_OPTIONS\" ]; then exit 0; fi; echo 'Could not create temporary directory /var/folders/x: Operation not permitted'; exit 1", true, ""),
+		// As a run settles them: a network the sandbox refused the check
+		// itself is the operator's, a quoted network error the code's.
+		check("refused", "echo 'dial tcp: lookup proxy.golang.org: no such host'; exit 1", true, ""),
+		check("quoted", "echo 'want error: no such host, got nil'; exit 1", true, ""),
 	)
 	f.r.Exe = stub(t, passthrough)
 	wt := f.in.ProjectRoot
 	writeFile(t, filepath.Join(wt, "wip.txt"), "uncommitted work\n")
+	// An earlier diagnosis's output of checks that no longer fail because of
+	// the code.
+	for _, id := range []string{"fine", "tool"} {
+		writeFile(t, outputPath(f.home, "demo", id), "an old failure\n")
+	}
 	p, err := profile.Load(f.home, "demo")
 	if err != nil {
 		t.Fatal(err)
@@ -57,13 +68,29 @@ func TestDiagnoseStates(t *testing.T) {
 			t.Errorf("check %s has no reason", c.ID)
 		}
 	}
-	want := map[string]string{"fine": StateReady, "broken": StateCode, "tool": StateOperator, "temp": StateRepairable}
+	want := map[string]string{"fine": StateReady, "broken": StateCode, "tool": StateOperator, "temp": StateRepairable,
+		"refused": StateOperator, "quoted": StateCode}
 	for id, state := range want {
 		if got[id] != state {
 			t.Errorf("check %s = %q; want %q (all: %v)", id, got[id], state, got)
 		}
 	}
+	kept := map[string]string{"broken": "want 1, got 2", "quoted": "want error: no such host"}
 	for _, c := range d.Checks {
+		out := outputPath(f.home, "demo", c.ID)
+		data, err := os.ReadFile(out)
+		if text, ok := kept[c.ID]; ok {
+			// What a failing check reported can be read after the diagnosis.
+			if err != nil || !strings.Contains(string(data), text) || !strings.Contains(c.Next, out) {
+				t.Errorf("%s's output = %q, %v, next %q; want it kept and named", c.ID, data, err, c.Next)
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			// Only a code failure's output is kept, never an older one.
+			t.Errorf("%s (%s) left output %q, %v; want none", c.ID, c.State, data, err)
+		}
+		if (c.Next == NetworkHint) != (c.ID == "refused") {
+			t.Errorf("%s's next = %q; want the network advice only for the check the sandbox refused", c.ID, c.Next)
+		}
 		if c.ID == "temp" && c.Repair != "temp-folder" {
 			t.Errorf("temp's repair = %q; want temp-folder", c.Repair)
 		}
@@ -80,8 +107,8 @@ func TestDiagnoseStates(t *testing.T) {
 		t.Errorf("saved repairs = %+v; diagnose repairs nothing", readSaved(f.home, "demo"))
 	}
 	last, err := ReadDiagnosis(f.home, "demo")
-	if err != nil || last == nil || len(last.Checks) != 4 {
-		t.Errorf("last diagnosis = %+v, %v; want the 4 checks", last, err)
+	if err != nil || last == nil || len(last.Checks) != 6 {
+		t.Errorf("last diagnosis = %+v, %v; want the 6 checks", last, err)
 	}
 }
 
@@ -154,11 +181,19 @@ func TestDiagnoseForARunUsesItsPatch(t *testing.T) {
 		}
 		return d.Checks[0].State
 	}
+	out := outputPath(f.home, "demo", "needs-new-file")
 	if s := state(DiagnoseOptions{Home: f.home, Profile: p, Worktree: wt}); s != StateCode {
 		t.Errorf("without the run's files: %q; want code (new.txt is missing)", s)
 	}
+	if _, err := os.Stat(out); err != nil {
+		t.Errorf("the code failure's output: %v; want it kept", err)
+	}
 	if s := state(DiagnoseOptions{Home: f.home, Profile: p, Worktree: wt, For: "run-9", RunDir: runDir}); s != StateReady {
 		t.Errorf("with the run's patch: %q; want ready", s)
+	}
+	// The check passes now: what it reported before is no longer current.
+	if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the output of a check that now passes: %v; want it removed", err)
 	}
 	if _, err := os.Stat(filepath.Join(wt, "new.txt")); err == nil {
 		t.Error("the patch was applied in the worktree; it must go on the copy only")

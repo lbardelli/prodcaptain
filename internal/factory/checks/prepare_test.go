@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -107,20 +108,100 @@ func TestPreparationNeverDownloadsWithoutPermission(t *testing.T) {
 	}
 }
 
-// A setup diagnosis stands only when its repair changed the result (#354):
-// a check whose failing assertion mentions a network error, with nothing left
-// to repair, goes to the coding agent as a code failure.
+// Once setup repair is exhausted, a failure is still a code failure. Its
+// next action must address the command that actually failed.
 func TestSetupDiagnosisIsCodeWhenNothingWasRepaired(t *testing.T) {
 	t.Parallel()
-	f, _ := prepareFixture(t, true)
-	writeProfile(t, f.home, f.in.ProjectRoot, check("assert", "echo 'want error: no such host, got nil'; exit 1", true, ""))
-	res, err := f.r.Run(context.Background(), f.in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := res.Output.(RunOutput).Checks[1]
-	if got.Status != StatusFail || got.Class != ClassCode {
-		t.Errorf("the check = %+v; want FAIL classified as code, as the repair had nothing to do", got)
+	for _, tc := range []struct {
+		name, command, task, wantNext string
+	}{
+		{
+			name:     "quoted network error",
+			command:  "echo 'want error: no such host, got nil'; exit 1",
+			wantNext: "read the check's output in ",
+		},
+		{
+			name:     "check denied network access",
+			command:  "echo 'connect: Operation not permitted'; exit 1",
+			wantNext: NetworkHint,
+		},
+		{
+			name:     "npm's name lookup refused",
+			command:  "echo 'npm error network reason: getaddrinfo ENOTFOUND registry.npmjs.org'; exit 1",
+			wantNext: NetworkHint,
+		},
+		{
+			name:     "Gradle's local socket refused",
+			command:  "echo '   > java.net.SocketException: Operation not permitted'; exit 1",
+			wantNext: NetworkHint,
+		},
+		{
+			name:     "go's name lookup refused",
+			command:  "echo 'dial tcp: lookup proxy.golang.org: no such host'; exit 1",
+			wantNext: NetworkHint,
+		},
+		{
+			name:     "pip's name lookup refused on macOS",
+			command:  "echo \"WARNING: Retrying after connection broken by 'NewConnectionError(': Failed to establish a new connection: [Errno 8] nodename nor servname provided, or not known')': /simple/requests/\"; exit 1",
+			wantNext: NetworkHint,
+		},
+		{
+			name:     "Ruby's name lookup refused on macOS",
+			command:  "echo 'getaddrinfo: nodename nor servname provided, or not known (SocketError)'; exit 1",
+			wantNext: NetworkHint,
+		},
+		{
+			name:     "Java's unresolved address",
+			command:  "echo 'Caused by: java.nio.channels.UnresolvedAddressException'; exit 1",
+			wantNext: NetworkHint,
+		},
+		{
+			name:     "quoted macOS lookup error",
+			command:  "echo \"want error containing 'nodename nor servname', got nil\"; exit 1",
+			wantNext: "read the check's output in ",
+		},
+		{
+			name:     "quoted Java unresolved address",
+			command:  "echo 'expected UnresolvedAddressException to be thrown'; exit 1",
+			wantNext: "read the check's output in ",
+		},
+		{
+			name:     "setup task denied network access",
+			command:  "true",
+			task:     "echo 'connect: Operation not permitted'; exit 1",
+			wantNext: "the setup task seed of check verify failed, so the check did not run",
+		},
+		{
+			name:     "network error from a successful setup task",
+			command:  "echo 'assertion failed'; exit 1",
+			task:     "echo 'connect: Operation not permitted'",
+			wantNext: "read the check's output in ",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, check("verify", tc.command, true, ""))
+			// Run real shell commands with controlled output. The live
+			// sandbox denial is covered by TestNetworkDeniedByDefault.
+			f.r.Exe = stub(t, passthrough)
+			if tc.task != "" {
+				writeProfile(t, f.home, f.in.ProjectRoot, check("verify", tc.command, true, `,"setup":["seed"]`))
+				path := filepath.Join(f.home, "projects", "demo.json")
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				task := `"tasks": [{"id":"seed","command":` + strconv.Quote(tc.task) + `,"timeout_s":60}], "checks":`
+				writeFile(t, path, strings.Replace(string(data), `"checks":`, task, 1))
+			}
+			res, err := f.r.Run(context.Background(), f.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := res.Output.(RunOutput).Checks[1]
+			if got.Status != StatusFail || got.Class != ClassCode || !strings.HasPrefix(got.Next, tc.wantNext) {
+				t.Errorf("check = %+v; want FAIL classified as code with next action starting %q", got, tc.wantNext)
+			}
+		})
 	}
 }
 

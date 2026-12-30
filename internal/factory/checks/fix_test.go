@@ -2,8 +2,10 @@ package checks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
 )
 
@@ -271,9 +274,19 @@ func TestDiagnoseRunsVMAndDeviceChecksInTheRunEnvironment(t *testing.T) {
 		t.Parallel()
 		f := setup(t)
 		f.runtimeProfile(t, "true")
-		f.withLimactl(t)
+		vm := f.withLimactl(t)
 		if c := check(t, f); c.State != StateReady || !strings.Contains(c.Reason, "environment a run uses") {
 			t.Errorf("vm check = %+v; want it run in the VM, and ready", c)
+		}
+		// Left running, the VM would block the project's next run.
+		if got := vm.State(t); got != lima.StatusStopped {
+			t.Errorf("the VM is %q after the diagnosis; want it stopped", got)
+		}
+		// Nor may a copy left in the VM make its probe refuse the next one.
+		if !slices.ContainsFunc(vm.Calls(t), func(c string) bool {
+			return strings.Contains(c, "sudo find ") && strings.Contains(c, "-name prodcaptain-demo-diagnose-* ! -name prodcaptain-demo-diagnose-")
+		}) {
+			t.Errorf("calls = %q; want the copies of earlier diagnoses removed from the VM", vm.Calls(t))
 		}
 	})
 	t.Run("device", func(t *testing.T) {
@@ -287,6 +300,95 @@ func TestDiagnoseRunsVMAndDeviceChecksInTheRunEnvironment(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(f.in.ProjectRoot, ".artifacts", "env.txt")); err == nil {
 			t.Error("the device check wrote in the worktree: it must run on the copy")
+		}
+	})
+	// As a run settles it: a device check's network error is the operator's
+	// only when the sandbox refused the check itself; quoted, it is the code's.
+	for _, tc := range []struct{ name, command, state string }{
+		{"device check refused the network", "echo 'dial tcp: lookup example.com: no such host'; exit 1", StateOperator},
+		{"device check quoting a network error", "echo 'want error: no such host, got nil'; exit 1", StateCode},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			f.mobileProfile(t)
+			path := filepath.Join(f.home, "projects", "demo.json")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q, _ := json.Marshal(tc.command)
+			writeFile(t, path, strings.Replace(string(data), `"mkdir -p .artifacts && env > .artifacts/env.txt"`, string(q), 1))
+			f.withLimactl(t)
+			f.withSSH(t)
+			c := check(t, f)
+			out := outputPath(f.home, "demo", c.ID)
+			_, statErr := os.Stat(out)
+			hint := strings.Contains(c.Next, NetworkHint)
+			if c.State != tc.state || hint != (tc.state == StateOperator) || (statErr == nil) != (tc.state == StateCode) ||
+				tc.state == StateCode && !strings.Contains(c.Next, out) {
+				t.Errorf("check = %+v, output %v; want %s, with the network advice only when refused and the output kept only for code", c, statErr, tc.state)
+			}
+		})
+	}
+	// A setup task that fails with a setup-class error leaves the check to the
+	// operator, with a next action naming the task and the check, never the
+	// diagnosis's scratch output, which is gone once the diagnosis ends.
+	t.Run("setup task refused a connection", func(t *testing.T) {
+		t.Parallel()
+		f := setup(t)
+		f.mobileProfile(t)
+		path := filepath.Join(f.home, "projects", "demo.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task := `{"id": "backend", "command": "echo backend", "timeout_s": 60, "runtime": true, "service": true, "ports": [54321]}`
+		failing := `{"id": "backend", "command": "echo 'Error: connect ECONNREFUSED 127.0.0.1:5432'; exit 1", "timeout_s": 60}`
+		if !strings.Contains(string(data), task) {
+			t.Fatalf("profile %s has no task %s to replace", data, task)
+		}
+		writeFile(t, path, strings.Replace(string(data), task, failing, 1))
+		f.withLimactl(t)
+		f.withSSH(t)
+		c := check(t, f)
+		if c.State != StateOperator || !strings.Contains(c.Next, "the setup task backend of check ios-smoke failed, so the check did not run") {
+			t.Errorf("check = %+v; want the operator's, its next action naming the failed task and the check", c)
+		}
+		if strings.Contains(c.Next, "diagnose-") {
+			t.Errorf("next action %q names the diagnosis's scratch output", c.Next)
+		}
+		for _, w := range strings.Fields(c.Next) {
+			if p := strings.Trim(w, "`'\".,:;"); strings.HasPrefix(p, "/") {
+				if _, err := os.Stat(p); err != nil {
+					t.Errorf("next action %q names %s, missing after the diagnosis: %v", c.Next, p, err)
+				}
+			}
+		}
+	})
+	// A diagnosis has no run record: its service serves the profile diagnosed,
+	// so a device check's operations reach the device code.
+	t.Run("device operation", func(t *testing.T) {
+		t.Parallel()
+		f := setup(t)
+		f.mobileProfile(t)
+		o := demoOptions(t, f)
+		list, err := o.Profile.Checks()
+		if err != nil {
+			t.Fatal(err)
+		}
+		env, end, err := f.r.openDiagEnv(o, f.in.ProjectRoot, list, func(profile.Check) bool { return true })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = end() }()
+		vars, stop, err := env.svc.checkGrant(list[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stop()
+		if _, err := Ask(context.Background(), envOf(vars), KindDevice, "android", []string{"info"}, io.Discard); err == nil || !strings.Contains(err.Error(), "may use the ios device, not android") {
+			t.Errorf("a device operation in a diagnosis: %v; want it judged by the check's own devices", err)
 		}
 	})
 }

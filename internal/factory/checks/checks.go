@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -135,6 +136,10 @@ type ran struct {
 	next     string
 	// class is how a failed check is classified, and why (#354).
 	class Classification
+	// These describe the command that actually failed during certification.
+	// setupTask is the setup task that failed, so the check did not run.
+	setupTask     string
+	networkDenied bool
 	// skips are its skipped tests, once a certification ran it.
 	skips *gotest.Skips
 }
@@ -218,13 +223,21 @@ const tailSize = 64 << 10
 
 // tail is the end of the file at path.
 func tail(path string) string {
+	return tailFrom(path, 0)
+}
+
+// tailFrom reads at most tailSize bytes of output starting at offset.
+func tailFrom(path string, offset int64) string {
 	f, err := os.Open(path) // #nosec G304 -- the run's own folder
 	if err != nil {
 		return ""
 	}
 	defer func() { _ = f.Close() }()
-	if info, err := f.Stat(); err == nil && info.Size() > tailSize {
-		_, _ = f.Seek(-tailSize, io.SeekEnd)
+	if info, err := f.Stat(); err == nil {
+		offset = max(offset, info.Size()-tailSize)
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return ""
 	}
 	data, _ := io.ReadAll(f)
 	return string(data)
@@ -311,13 +324,36 @@ func networkFailure(output string) bool {
 				return true
 			}
 		}
-		// A server of the check's own is refused too, as loopback is network.
-		if strings.Contains(line, "operation not permitted") && !strings.Contains(line, "unix") &&
-			(strings.Contains(line, "connect") || strings.Contains(line, "listen") || strings.Contains(line, "bind")) {
+		if socketPermissionDenied(line) {
 			return true
 		}
 	}
 	return false
+}
+
+// socketPermissionDenied recognizes sandbox socket denials in lower-case
+// output. Loopback sockets are network access too.
+func socketPermissionDenied(line string) bool {
+	return !strings.Contains(line, "unix") &&
+		(strings.Contains(line, "connect eperm") ||
+			strings.Contains(line, "operation not permitted") &&
+				(strings.Contains(line, "connect") || strings.Contains(line, "socketexception") || strings.Contains(line, "listen") || strings.Contains(line, "bind")))
+}
+
+// lookupFailed is a failed name lookup in the full form a tool prints it,
+// in lower case: the host it looked up is named, so an assertion that only
+// quotes the error isn't one. macOS's getaddrinfo text is in the forms
+// Python's and Ruby's tools print it, and Java's exception with no message
+// only as the exception line itself.
+var lookupFailed = regexp.MustCompile(`getaddrinfo (enotfound|eai_again) \S|could not resolve host: \S|lookup \S+( on \S+)?: no such host|unknownhostexception: \S|` +
+	`\[errno 8\] nodename nor servname provided|getaddrinfo: nodename nor servname provided|` +
+	`(^|caused by: )java\.nio\.channels\.unresolvedaddressexception`)
+
+// networkRefused recognizes, in lower-case output, what a check with no
+// network prints when the sandbox refuses it: a denied socket, or a name
+// lookup, which fails first in most tools (npm, go, curl, Gradle, pip).
+func networkRefused(line string) bool {
+	return socketPermissionDenied(line) || lookupFailed.MatchString(line)
 }
 
 // checkByID is the profile's check named id.
@@ -351,6 +387,12 @@ func project(home, runDir string) (*profile.Profile, []profile.Check, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	return profileChecks(p)
+}
+
+// profileChecks is profile p and its checks, each with an ID that can name
+// its record.
+func profileChecks(p *profile.Profile) (*profile.Profile, []profile.Check, error) {
 	list, err := p.Checks()
 	if err != nil {
 		return nil, nil, err

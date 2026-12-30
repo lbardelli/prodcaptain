@@ -263,7 +263,8 @@ func TestEnvironment(t *testing.T) {
 		"PATH": "/usr/bin", "HOME": "/Users/op", "GH_TOKEN": "secret", "SSH_AUTH_SOCK": "/tmp/agent", "LC_ALL": "C", "TMPDIR": "/tmp/x", "ANTHROPIC_API_KEY": "k",
 	}
 	got := sandbox.Environment(func(k string) string { return vars[k] }, "/check/home")
-	want := []string{"PATH=/usr/bin", "TMPDIR=/tmp/x", "LC_ALL=C", "HOME=/check/home", "xcrun_db=/check/home/xcrun_db", "PRODCAPTAIN_IN_SANDBOX=1"}
+	want := []string{"PATH=/usr/bin", "TMPDIR=/tmp/x", "LC_ALL=C", "HOME=/check/home", "xcrun_db=/check/home/xcrun_db", "GRADLE_USER_HOME=/check/home/.gradle",
+		"GRADLE_OPTS=-Dorg.gradle.daemon=false", "PRODCAPTAIN_IN_SANDBOX=1"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("environment %q; want %q", got, want)
 	}
