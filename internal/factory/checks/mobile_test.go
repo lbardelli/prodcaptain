@@ -24,12 +24,13 @@ func init() {
 
 // mobileProfile is the demo profile with a Lima runtime, a backend service
 // task in it that listens on 54321, and the mobile check ios-smoke, whose
-// setup is that service: its command saves its environment.
+// setup is that service: its command saves its environment. It allows the
+// runtime and the iOS Simulator.
 func (f fixture) mobileProfile(t *testing.T) {
 	t.Helper()
 	w, _ := json.Marshal(f.in.ProjectRoot)
 	writeFile(t, filepath.Join(f.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "inception",
-  "context": {"docs": []}, "runtime": {"kind": "lima"},
+  "context": {"docs": []}, "runtime": {"kind": "lima"}, "permissions": {"uses": ["runtime"], "evidence": {"ios": ["simulator"]}},
   "devices": {"ios": {"device_type": "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation", "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-3"}},
   "tasks": [{"id": "backend", "command": "echo backend", "timeout_s": 60, "runtime": true, "service": true, "ports": [54321]}],
   "checks": [{"id": "ios-smoke", "command": "mkdir -p .artifacts && env > .artifacts/env.txt", "required": true, "timeout_s": 60, "devices": ["ios"], "setup": ["backend"]}]}`)
@@ -93,6 +94,15 @@ func TestMobileCheckGrantAndServicePorts(t *testing.T) {
 		t.Fatalf("certification with no check service: %+v, %v; want it blocked, with the next action", res.Outcome, err)
 	}
 
+	// This test is about the grant, not the park: the pending delivery the
+	// block left (its own test follows it) is put back as it was.
+	restoreIgnore := func() {
+		writeFile(t, filepath.Join(f.in.ProjectRoot, ".gitignore"), ".artifacts/\n.prodcaptain/\n")
+		if err := os.RemoveAll(filepath.Join(f.in.RunDir, pendingDir)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restoreIgnore()
 	s := f.startService(t)
 	// The agent starts the service, then runs the mobile check.
 	access, err := s.Access(ctx, "implement", "claude")
@@ -158,4 +168,54 @@ func TestMobileCheckGrantAndServicePorts(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// An optional mobile check whose run has no check service is recorded as not
+// run, with its reason, and holds nothing: the step succeeds, no required check
+// failed, and the record is never a pass (#332).
+func TestOptionalCheckThatCannotRunIsNotRun(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.mobileProfile(t)
+	path := filepath.Join(f.home, "projects", "demo.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, strings.Replace(string(data), `"required": true`, `"required": false`, 1))
+	f.withLimactl(t)
+	f.withSSH(t)
+	f.r.Exe = stub(t, passthrough)
+
+	res, err := f.r.Run(context.Background(), f.in)
+	if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["failed"] != "0" || res.Captures["failed_ids"] != "" {
+		t.Fatalf("certification of an optional check that can't run: %+v, %v; want ok, with no failure", res, err)
+	}
+	found, _, err := f.r.Certify(f.in.RunDir, res.Captures["tree_sha"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range found {
+		if x.ID != "ios-smoke" {
+			continue
+		}
+		if !x.NotRun() || x.Passed() || !x.Optional || !strings.Contains(x.Detail, "check service") {
+			t.Errorf("the optional check: %+v; want it not run, with its reason, and never passed", x)
+		}
+		if line := x.Line(); !strings.Contains(line, "not run (") || !strings.Contains(line, "holds nothing") {
+			t.Errorf("its line %q; want it shown as not run", line)
+		}
+		_, recorded := LastCertified(f.in.RunDir)
+		for _, r := range recorded {
+			if r.ID == "ios-smoke" {
+				if line := r.Line(); !strings.Contains(line, "ios-smoke: not run (") || !strings.Contains(line, "check service") {
+					t.Errorf("recorded line %q; want not run with its reason", line)
+				}
+				return
+			}
+		}
+		t.Errorf("ios-smoke not recorded: %+v", recorded)
+		return
+	}
+	t.Errorf("no finding for ios-smoke in %+v", found)
 }

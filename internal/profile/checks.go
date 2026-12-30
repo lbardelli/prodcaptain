@@ -46,6 +46,12 @@ type Check struct {
 	// under the seatbelt; it reaches a device only through `prodcaptain
 	// device`.
 	Devices []string `json:"devices,omitempty"`
+	// Runner, Services and Seed are what the operator confirmed in
+	// `prodcaptain setup` (#349): the tool that runs the tests, the services
+	// they need, such as a database, and the commands that seed their data.
+	Runner   string   `json:"runner,omitempty"`
+	Services []string `json:"services,omitempty"`
+	Seed     []string `json:"seed,omitempty"`
 }
 
 // Checks are the profile's checks, in its order.
@@ -59,9 +65,24 @@ func (p *Profile) Checks() ([]Check, error) {
 	return shape.Checks, nil
 }
 
-// SHA256 is the sha256 of the profile file as it was read, in lower-case hex.
-func (p *Profile) SHA256() string {
-	sum := sha256.Sum256(p.Doc)
+// CheckSHA256 is the sha256, in lower-case hex, of the profile a check record
+// was certified under: the profile as it was read, without its `permissions`
+// key, in canonical JSON (keys sorted, no spacing). Answering an outstanding
+// requirement by allowing or denying a permission so never makes the run's
+// certified checks stale (J1.7, J5.7); any other change to the profile does.
+// A run's pins keep the sha256 of the whole file.
+func (p *Profile) CheckSHA256() string {
+	dec := json.NewDecoder(strings.NewReader(string(p.Doc)))
+	dec.UseNumber()
+	var doc map[string]any
+	data := p.Doc
+	if err := dec.Decode(&doc); err == nil {
+		delete(doc, "permissions")
+		if canonical, err := json.Marshal(doc); err == nil {
+			data = canonical
+		}
+	}
+	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
 
@@ -143,7 +164,8 @@ func sameCheck(have, c Check) bool {
 	return have.ID == c.ID && have.Command == c.Command && have.TimeoutS == c.TimeoutS &&
 		have.Required == c.Required && have.Network == c.Network && have.Skips == c.Skips && have.NotApplicableReason == nil &&
 		have.Runtime == c.Runtime && slices.Equal(have.Setup, c.Setup) && slices.Equal(have.Artifacts, c.Artifacts) &&
-		slices.Equal(have.Devices, c.Devices)
+		slices.Equal(have.Devices, c.Devices) && have.Runner == c.Runner && slices.Equal(have.Services, c.Services) &&
+		slices.Equal(have.Seed, c.Seed)
 }
 
 // AddChecks adds the checks add to the profile p, in order, after its own
@@ -220,6 +242,15 @@ func AddChecks(home string, p *Profile, add []Check) ([]Check, error) {
 			}
 			if len(c.Devices) > 0 {
 				entry["devices"] = c.Devices
+			}
+			if c.Runner != "" {
+				entry["runner"] = c.Runner
+			}
+			if len(c.Services) > 0 {
+				entry["services"] = c.Services
+			}
+			if len(c.Seed) > 0 {
+				entry["seed"] = c.Seed
 			}
 			list = append(list, entry)
 		}

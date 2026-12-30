@@ -15,9 +15,9 @@ import (
 
 // ADR-025, J1.2, J3.1: a project with a mobile check needs the device tools,
 // which ProdCaptain never installs. doctor reports each one missing as a
-// problem with its fix, and an edit run's preflight is refused with it
-// before any agent starts; with the tools there, both pass.
-func TestDevicesCheckRefusesAnEditRunBeforeItsAgent(t *testing.T) {
+// problem with its fix, but an edit run's preflight is not refused by it: the
+// run implements the change and only the check that needs a device can't run.
+func TestDevicesCheckDoesNotRefuseAnEditRun(t *testing.T) {
 	t.Parallel()
 	root := gitTree(t, map[string]string{"a.txt": "a\n"}, nil)
 	git(t, root, "add", "-A")
@@ -43,10 +43,8 @@ func TestDevicesCheckRefusesAnEditRunBeforeItsAgent(t *testing.T) {
 	if got.Status != StatusProblem || !strings.Contains(fixes, devices.XcodeFix) || !strings.Contains(fixes, devices.IDBFix) {
 		t.Errorf("doctor with no device tools: %+v; want problems fixed by %q and %q", got, devices.XcodeFix, devices.IDBFix)
 	}
-	res, err := pre(ctx, in)
-	if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, DevicesCheck+": ") ||
-		!strings.Contains(res.Outcome.Next, devices.XcodeFix) || !strings.Contains(res.Outcome.Next, devices.IDBFix) {
-		t.Fatalf("an edit run's preflight with no device tools: %+v, %v; want it blocked by %s, with the fixes", res.Outcome, err, DevicesCheck)
+	if res, err := pre(ctx, in); err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("an edit run's preflight with no device tools: %+v, %v; want ok, as a missing device tool affects only its check", res.Outcome, err)
 	}
 
 	// The fix: the tools installed.

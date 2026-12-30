@@ -17,6 +17,7 @@ import (
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
+	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/schema"
 	"prodcaptain/internal/steps"
@@ -45,10 +46,13 @@ type Brief struct {
 		Description string  `json:"description"`
 		NewBoundary bool    `json:"new_boundary"`
 	} `json:"architecture_areas"`
-	Acceptance     []string `json:"acceptance"`
-	NonGoals       []string `json:"non_goals"`
-	OpenQuestions  []string `json:"open_questions"`
-	MissingRoles   []string `json:"missing_roles"`
+	Acceptance []string `json:"acceptance"`
+	// CheckPlan maps each testing criterion to the check that verifies it,
+	// and the test the delivery writes for it (#329).
+	CheckPlan      []publish.CheckPlan `json:"check_plan"`
+	NonGoals       []string            `json:"non_goals"`
+	OpenQuestions  []string            `json:"open_questions"`
+	MissingRoles   []string            `json:"missing_roles"`
 	Recommendation struct {
 		Path      string `json:"path"`
 		Rationale string `json:"rationale"`
@@ -121,7 +125,11 @@ func (n *intake) brief() (steps.Result, error) {
 	if s.Slug == "" {
 		s.Slug = b.Slug
 	}
-	text, err := n.recorded(data, s)
+	list, err := n.profile.Checks()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	text, err := n.recorded(data, s, list)
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -142,7 +150,17 @@ func (n *intake) brief() (steps.Result, error) {
 	}
 	captures := map[string]string{"research": "false", "brief": jsonRel, "recommended": b.Recommendation.Path, "research_path": "", "args": ""}
 	if b.Recommendation.Path != PathResearchFirst {
-		return ok(captures, nil), nil
+		// The check plan's outstanding requirements show before anything is
+		// published (#329).
+		var output any
+		if outstanding := Outstanding(b); len(outstanding) > 0 {
+			out := map[string]any{"outstanding": outstanding}
+			for k, v := range captures {
+				out[k] = v
+			}
+			output = out
+		}
+		return ok(captures, output), nil
 	}
 	budget, err := n.budget()
 	if err != nil {
@@ -171,8 +189,10 @@ func (n *intake) brief() (steps.Result, error) {
 }
 
 // recorded is the drafter's brief as the run records it: with the run's
-// source and slug, indented, ending in a line break.
-func (n *intake) recorded(data []byte, s State) ([]byte, error) {
+// source and slug, and, in its check plan, an outstanding requirement for
+// each planned check that list, the profile's checks, can't run (#329);
+// indented, ending in a line break.
+func (n *intake) recorded(data []byte, s State, list []profile.Check) ([]byte, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, err
@@ -183,6 +203,19 @@ func (n *intake) recorded(data []byte, s State) ([]byte, error) {
 	}
 	doc["slug"] = s.Slug
 	doc["source"] = map[string]any{"kind": s.Source.Kind, "ref": ref}
+	plan, _ := doc["check_plan"].([]any)
+	for _, e := range plan {
+		entry, _ := e.(map[string]any)
+		check, _ := entry["check"].(string)
+		need := CheckNeed(check, list)
+		if need == "" {
+			continue
+		}
+		have, _ := entry["outstanding"].([]any)
+		if !slices.Contains(have, any(need)) {
+			entry["outstanding"] = append(have, need)
+		}
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -191,6 +224,37 @@ func (n *intake) recorded(data []byte, s State) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// CheckNeed is the outstanding requirement of a planned check that list, the
+// profile's checks, can't run: one it doesn't have, or marks not
+// applicable; "" when it can run it. The issue's delivery runs the check
+// (#329; J3.1), which must be in the profile by then.
+func CheckNeed(id string, list []profile.Check) string {
+	i := slices.IndexFunc(list, func(c profile.Check) bool { return c.ID == id })
+	switch {
+	case id == "":
+		return ""
+	case i < 0:
+		return "the check `" + id + "` is not in the profile: add it with `prodcaptain profile add-check " + id +
+			" --command=<command>` before this issue's delivery, which runs it"
+	case list[i].NotApplicableReason != nil:
+		return "the profile marks the check `" + id + "` not applicable (" + oneLine(*list[i].NotApplicableReason) +
+			"): make it applicable before this issue's delivery, which runs it"
+	}
+	return ""
+}
+
+// Outstanding are the check plan's outstanding requirements, each with the
+// T-number that needs it.
+func Outstanding(b Brief) []string {
+	var out []string
+	for _, c := range b.CheckPlan {
+		for _, o := range c.Outstanding {
+			out = append(out, c.ID+": "+oneLine(o))
+		}
+	}
+	return out
 }
 
 // citations are the brief's citations of documents the profile doesn't give
@@ -426,6 +490,16 @@ func Markdown(b Brief, rel string) string {
 		fmt.Fprintf(&md, "- %s: %s%s\n", where, oneLine(a.Description), boundary)
 	}
 	list("Acceptance", b.Acceptance)
+	// #329: each line as the plan and the issues copy it, word for word.
+	md.WriteString("\n## Check plan\n\n")
+	if len(b.CheckPlan) == 0 {
+		md.WriteString("None.\n")
+	} else {
+		md.WriteString("Each testing criterion's check, planned and not run: a design path's plan copies each line word for word into its `## Check plan` section, and the issue that delivers the criterion into its acceptance criteria.\n\n")
+	}
+	for _, c := range b.CheckPlan {
+		fmt.Fprintf(&md, "- %s\n", c.Line())
+	}
 	list("Non-goals", b.NonGoals)
 	list("Open questions", b.OpenQuestions)
 	list("Missing roles", b.MissingRoles)

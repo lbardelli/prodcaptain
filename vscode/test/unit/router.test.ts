@@ -3,6 +3,7 @@
 import * as assert from 'node:assert/strict';
 import { Refusal, toArgv } from '../../src/commandTable';
 import { parseMessage, snapshotRequest, terminalSpec } from '../../src/router';
+import type { Route } from '../../src/router';
 
 describe('router', () => {
   it('refuses a webview action outside the command table', () => {
@@ -102,6 +103,33 @@ describe('router', () => {
     ];
     for (const m of refused) {
       assert.throws(() => parseMessage(m), Refusal, JSON.stringify(m).slice(0, 80));
+    }
+  });
+
+  // Issue 350 (J1.7, J5.7): Settings shows the project's setup view, from
+  // `setup --review`, which runs no check, at a check's question or at its
+  // top; no other screen has a view, and a question is a check's ID.
+  it("reads the setup view inside Settings from setup --review, at a check's question", () => {
+    for (const route of [
+      { screen: 'settings', view: 'setup' },
+      { screen: 'settings', view: 'setup', question: 'ios-ui' },
+      { screen: 'settings', view: 'setup', question: 'go.test_2' },
+    ]) {
+      assert.deepEqual(parseMessage({ type: 'navigate', route }), { type: 'navigate', route });
+      assert.deepEqual(toArgv(snapshotRequest(route as Route)), ['setup', '--review', '--json']);
+    }
+    // Settings without the view stays the settings, whatever else the route holds.
+    assert.deepEqual(parseMessage({ type: 'navigate', route: { screen: 'settings', runId: 'r1' } }), { type: 'navigate', route: { screen: 'settings' } });
+    for (const bad of [
+      { screen: 'home', view: 'setup' },
+      { screen: 'run', runId: 'r1', view: 'setup' },
+      { screen: 'settings', view: 'doctor' },
+      { screen: 'settings', question: 'ios-ui' },
+      { screen: 'settings', view: 'setup', question: '--json' },
+      { screen: 'settings', view: 'setup', question: 'a b' },
+      { screen: 'settings', view: 'setup', question: 7 },
+    ]) {
+      assert.throws(() => parseMessage({ type: 'navigate', route: bad }), Refusal, JSON.stringify(bad));
     }
   });
 

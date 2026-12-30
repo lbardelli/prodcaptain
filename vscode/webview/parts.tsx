@@ -61,7 +61,7 @@ export function startThere(workflow: string | undefined, values: Record<string, 
  * are another project's, that project (issue 182). False for any other.
  */
 export function contractsMain(
-  main: { id: string; argv?: string[]; params?: Record<string, string>; run_id?: string; screen?: GateScreen; workflow?: string; worktree?: string } | undefined,
+  main: { id: string; argv?: string[]; params?: Record<string, string>; run_id?: string; screen?: GateScreen; workflow?: string; worktree?: string; question?: string } | undefined,
   send: (argv: string[], params?: Record<string, string>) => unknown,
   navigate: (route: Route) => void,
   openProject?: (worktree: string, start?: StartRoute) => void,
@@ -78,12 +78,19 @@ export function contractsMain(
     return true;
   }
   // Save the contracts (issue 191) starts its hidden workflow, as a review does.
-  if ((main.id === 'approve_contracts' || main.id === 'review' || main.id === 'save_contracts') && main.argv) {
+  // Fix setup (issue 357) runs `setup --fix --for=<run>` the same way.
+  if ((main.id === 'approve_contracts' || main.id === 'review' || main.id === 'save_contracts' || main.id === 'fix_setup') && main.argv) {
     send(main.argv, main.params);
     return true;
   }
   if (main.id === 'open_gate' && main.run_id) {
     navigate({ screen: main.screen ?? 'run', runId: main.run_id });
+    return true;
+  }
+  // A delivery pending on an outstanding requirement opens the setup view at
+  // its question (J5.7, issue 350); answering it there continues the delivery.
+  if (main.id === 'answer_setup') {
+    navigate(main.question ? { screen: 'settings', view: 'setup', question: main.question } : { screen: 'settings', view: 'setup' });
     return true;
   }
   return false;

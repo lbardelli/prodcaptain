@@ -179,14 +179,15 @@ func TestServiceRefusesCodexWithoutAProbe(t *testing.T) {
 	}
 }
 
-// runtimeProfile is the demo profile with a Lima runtime, a database reset
-// task that runs in it, and a sql check in it whose setup is that reset.
+// runtimeProfile is the demo profile with a Lima runtime, which it allows,
+// a database reset task that runs in it, and a sql check in it whose setup
+// is that reset.
 func (f fixture) runtimeProfile(t *testing.T, sql string) {
 	t.Helper()
 	w, _ := json.Marshal(f.in.ProjectRoot)
 	q, _ := json.Marshal(sql)
 	writeFile(t, filepath.Join(f.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "inception",
-  "context": {"docs": []}, "runtime": {"kind": "lima"},
+  "context": {"docs": []}, "runtime": {"kind": "lima"}, "permissions": {"uses": ["runtime"]},
   "tasks": [{"id": "db-reset", "command": "echo reset >> resets.log", "timeout_s": 60, "runtime": true}],
   "checks": [{"id": "sql", "command": `+string(q)+`, "required": true, "timeout_s": 60, "runtime": true, "setup": ["db-reset"]}]}`)
 }

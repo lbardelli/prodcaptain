@@ -212,6 +212,60 @@ func featureBrief(c *checker, n node) {
 			}
 		}
 	}
+	// A brief an earlier snapshot's drafter wrote has no check plan.
+	opt(n, "check_plan", func(plan node) { c.checkPlan(n, plan) })
+}
+
+var (
+	checkPlanID = full("T followed by a number from 1, such as T1", `T[1-9][0-9]*`)
+	checkID     = full("a check ID: letters, digits, '.', '_' and '-', starting with a letter or digit", `[A-Za-z0-9][A-Za-z0-9._-]*`)
+)
+
+// checkPlan checks a feature brief's check plan (#329): each entry verifies
+// one of the brief's acceptance criteria, word for word, with a check, and
+// any test plan names its runner, setup and data. Real external data names
+// the access it needs, and a testing technology outside the technology set
+// goes to the technology approval path: an architecture area with a new
+// boundary names it, which no direct or standard design brief has.
+func (c *checker) checkPlan(brief, plan node) {
+	entries := plan.items()
+	c.distinct(entries, "id")
+	var acceptance []string
+	for _, a := range brief.at("acceptance").items() {
+		acceptance = append(acceptance, strings.TrimSpace(a.text()))
+	}
+	for _, e := range entries {
+		c.match(checkPlanID, e.at("id"))
+		c.match(checkID, e.at("check"))
+		if criterion := e.at("criterion"); !slices.Contains(acceptance, strings.TrimSpace(criterion.text())) || criterion.isBlank() {
+			c.fail(criterion, "must be one of the brief's acceptance criteria, word for word")
+		}
+		c.nonblank(e.at("outstanding").items()...)
+		t := e.at("test_plan")
+		if t.value == nil {
+			continue
+		}
+		c.nonblank(t.at("runner"), t.at("setup"), t.at("data"))
+		if access := t.at("access"); t.at("data_source").text() == "external" && access.isBlank() {
+			c.fail(access, "must name the approved source and the connectivity or provisioning real external data needs")
+		} else if access.value != nil {
+			c.nonblank(access)
+		}
+		tech := t.at("technology")
+		if tech.value == nil {
+			continue
+		}
+		if tech.isBlank() {
+			c.fail(tech, "must name the technology, or be null")
+			continue
+		}
+		named := strings.ToLower(strings.TrimSpace(tech.text()))
+		if !slices.ContainsFunc(brief.at("architecture_areas").items(), func(a node) bool {
+			return a.at("new_boundary").isTrue() && strings.Contains(strings.ToLower(a.at("description").text()), named)
+		}) {
+			c.fail(tech, "must be named by an architecture area with new_boundary true: a technology outside the technology set goes to the architecture path")
+		}
+	}
 }
 
 // findings accepts an unbound document, as a reviewer writes it, or a fully
@@ -299,6 +353,13 @@ func (c *checker) evidence(n node, done bool) {
 				}
 			}
 			c.distinct(items, "finding_id")
+		}
+		// An exact line of ProdCaptain's block to replace or remove (#344).
+		for _, e := range review.at("corrections").items() {
+			c.nonblank(e.at("finding_id"), e.at("section"), e.at("line"))
+			if r := e.at("replacement"); r.value != nil {
+				c.nonblank(r)
+			}
 		}
 	}
 }
@@ -683,8 +744,8 @@ func bfProfile(c *checker, n node) {
 // format left open are closed here.
 func profile1(c *checker, n node) {
 	c.profile(n, profileFormat{
-		keys:      []string{"version", "budgets", "models", "doc_triage_max_items", "runtime", "tasks", "devices", "ci"},
-		checkKeys: []string{"network", "skips", "runtime", "setup", "artifacts", "devices"},
+		keys:      []string{"version", "budgets", "models", "doc_triage_max_items", "runtime", "tasks", "devices", "ci", "permissions"},
+		checkKeys: []string{"network", "skips", "runtime", "setup", "artifacts", "devices", "runner", "services", "seed"},
 		roles:     allRoles,
 	})
 	c.projectRuntime(n)
@@ -696,6 +757,10 @@ func profile1(c *checker, n node) {
 	opt(n, "budgets", c.budgets)
 	opt(n, "models", c.models)
 	opt(n, "ci", c.ci)
+	// What the operator allowed (#332; J1.8): downloads into ProdCaptain's
+	// folders, the services and infrastructure the checks may use, and
+	// where each mobile platform's evidence can come from.
+	opt(n, "permissions", c.permissions)
 	opt(n, "doc_triage_max_items", count)
 	opt(n, "require_contract_approval", c.isBool)
 	opt(n, "identity_terms", c.nonblankList)
@@ -799,6 +864,9 @@ func (c *checker) projectRuntime(n node) {
 	for _, check := range n.at("checks").items() {
 		opt(check, "skips", func(v node) { c.oneOf(v, SkipsFormats...) })
 		opt(check, "runtime", c.isBool)
+		opt(check, "runner", func(v node) { c.nonblank(v) })
+		opt(check, "services", c.nonblankList)
+		opt(check, "seed", c.nonblankList)
 		if check.at("runtime").isTrue() && !hasRuntime {
 			c.fail(check.at("runtime"), "needs the profile's runtime: set one with prodcaptain profile runtime lima")
 		}
@@ -859,6 +927,38 @@ func (c *checker) testDevices(n node) {
 				c.match(deviceWord, android.at("avd"))
 			}
 		})
+	})
+}
+
+// PermissionUses are the services and infrastructure a profile may allow
+// its checks (#332; J1.8): the project's VM, and GitHub-hosted CI.
+var PermissionUses = []string{"runtime", "hosted_ci"}
+
+// EvidenceSources are where a platform's evidence can come from (#332; J1.8).
+var EvidenceSources = []string{"simulator", "device", "hosted_ci", "person"}
+
+// permissions checks a profile's permissions: each list holds known IDs,
+// each once.
+func (c *checker) permissions(v node) {
+	if !c.only(v, "downloads", "uses", "evidence") {
+		return
+	}
+	opt(v, "downloads", c.isBool)
+	known := func(list node, allowed []string) {
+		c.array(list)
+		for _, item := range list.items() {
+			c.oneOf(item, allowed...)
+		}
+		c.distinct(list.items())
+	}
+	opt(v, "uses", func(list node) { known(list, PermissionUses) })
+	opt(v, "evidence", func(ev node) {
+		if !c.only(ev, Platforms...) {
+			return
+		}
+		for _, platform := range Platforms {
+			opt(ev, platform, func(list node) { known(list, EvidenceSources) })
+		}
 	})
 }
 

@@ -1448,13 +1448,6 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 			return steps.Result{}, err
 		}
 	}
-	var pendingIDs []string
-	for _, p := range reports.pending() {
-		pendingIDs = append(pendingIDs, p.ID+" ("+p.From+")")
-	}
-	if len(pendingIDs) > 0 {
-		problems = append(problems, "reported problems with no outcome from a review: "+strings.Join(pendingIDs, ", "))
-	}
 	tree, err := r.git.Run(r.ctx, "rev-parse", "--verify", head+"^{tree}")
 	if err != nil {
 		return steps.Result{}, err
@@ -1463,6 +1456,17 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 	found, failed, err := checks.Runner{}.Certify(r.in.RunDir, tree)
 	if err != nil {
 		return steps.Result{}, err
+	}
+	// An optional check that couldn't run is shown as not run and holds
+	// nothing, a fix step's report of it after the last review included
+	// (#332): it needs no review's outcome.
+	reports.markNotRun(found)
+	var pendingIDs []string
+	for _, p := range reports.pending() {
+		pendingIDs = append(pendingIDs, p.ID+" ("+p.From+")")
+	}
+	if len(pendingIDs) > 0 {
+		problems = append(problems, "reported problems with no outcome from a review: "+strings.Join(pendingIDs, ", "))
 	}
 	next := r.resumeAfter("resolve them")
 	if len(failed) > 0 {

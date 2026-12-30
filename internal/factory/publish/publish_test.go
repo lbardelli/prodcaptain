@@ -18,6 +18,7 @@ import (
 
 	"prodcaptain"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/ghx"
@@ -521,6 +522,96 @@ func TestGuideCriterionRequired(t *testing.T) {
 	f.writePlan(t, "# A plan\n\n## User guide\n\nNone yet.\n", "pass")
 	f.drafts(t, draft("a"), release("a"))
 	f.stops(t, ValidateName, steps.StatusFailed, "the plan names no user guide path")
+}
+
+// #329: a plan's Check plan section reaches its issues word for word. Drafts
+// that drop a line, change one, or carry one the plan doesn't list are
+// refused before anything is published; a line listed twice in the plan is
+// refused too. The issue that carries a line shows it unticked, as planned,
+// and requires its check, so its delivery runs it.
+func TestCheckPlanCarried(t *testing.T) {
+	t.Parallel()
+	seeded := CheckPlan{ID: "T1", Criterion: "The import keeps every row.", Check: "db-test",
+		TestPlan:    &TestPlan{Runner: "scripts/dev.sh test, in the project VM", Setup: "the local database stack", Data: "the rows of the test seed", DataSource: DataFixture},
+		Outstanding: []string{"the project VM needs the runtime permission"}}
+	line := seeded.Line()
+	f := setup(t)
+	f.writePlan(t, plan+"\n## Check plan\n\n- "+line+"\n", "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	carrier := func(id string, l string) draftItem {
+		it := draft(id)
+		it.Acceptance = append(it.Acceptance, l)
+		return it
+	}
+	f.drafts(t, draft("a"), draft("b"), release("a", "b"))
+	f.stops(t, ValidateName, steps.StatusFailed, "no item carries the plan's check plan T1")
+	f.drafts(t, carrier("a", strings.Replace(line, "the test seed", "production", 1)), draft("b"), release("a", "b"))
+	f.stops(t, ValidateName, steps.StatusFailed, "a: its T1 check plan line differs from the plan's")
+	other := seeded
+	other.ID = "T2"
+	f.drafts(t, carrier("a", line), carrier("b", other.Line()), release("a", "b"))
+	f.stops(t, ValidateName, steps.StatusFailed, "b: its check plan line names T2, which the plan doesn't list")
+
+	// As the refusals say: the item that delivers the criterion carries it.
+	f.drafts(t, carrier("a", line), draft("b"), release("a", "b"))
+	f.ok(t, ValidateName)
+	var body string
+	for _, it := range f.record(t).Items {
+		if it.ItemID == "a" {
+			body = it.Body
+		} else if strings.Contains(it.Body, "Required checks") {
+			t.Errorf("%s requires checks it plans none of:\n%s", it.ItemID, it.Body)
+		}
+	}
+	for _, want := range []string{"\nRequired checks: `db-test`\n", "- [ ] " + strings.TrimSuffix(line, "."),
+		"Outstanding requirements: the project VM needs the runtime permission.", "Status: planned, not run"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("a's body lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "- [x]") {
+		t.Errorf("a's body shows a criterion as met:\n%s", body)
+	}
+	if got := checks.RequiredByIssue(body); !slices.Equal(got, []string{"db-test"}) {
+		t.Errorf("the delivery of a would require %v; want db-test", got)
+	}
+
+	// A plan that lists a T-number twice is refused.
+	f.writePlan(t, plan+"\n## Check plan\n\n- "+line+"\n- "+line+"\n", "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, carrier("a", line), draft("b"), release("a", "b"))
+	f.stops(t, ValidateName, steps.StatusFailed, "T1 is listed twice in the Check plan")
+}
+
+// #329: a plan carries its feature brief's check plan word for word in its
+// Check plan section, as design.plan and `prodcaptain plan check --brief`
+// check: a missing or changed line is named, with the line to copy.
+func TestBriefCheckPlanProblems(t *testing.T) {
+	t.Parallel()
+	c := CheckPlan{ID: "T1", Criterion: "It works.", Check: "go-test", Outstanding: []string{}}
+	brief, _ := json.Marshal(map[string]any{"check_plan": []CheckPlan{c}})
+	for name, tc := range map[string]struct{ plan, says string }{
+		"carried":   {"# Plan\n\n## Check plan\n\n- " + c.Line() + "\n", ""},
+		"missing":   {"# Plan\n\n## Phase 1\n\n- " + c.Line() + "\n", "the Check plan section lacks T1 of the brief"},
+		"changed":   {"# Plan\n\n## Check plan\n\n- " + strings.Replace(c.Line(), "go-test", "e2e", 1) + "\n", "the Check plan section's T1 differs from the brief's"},
+		"in fences": {"# Plan\n\n## Check plan\n\n```\n- " + c.Line() + "\n```\n", "lacks T1"},
+	} {
+		problems, err := BriefCheckPlanProblems(tc.plan, brief)
+		switch {
+		case err != nil:
+			t.Errorf("%s: %v", name, err)
+		case tc.says == "" && len(problems) > 0:
+			t.Errorf("%s: problems %q; want none", name, problems)
+		case tc.says != "" && (len(problems) != 1 || !strings.Contains(problems[0], tc.says) || !strings.Contains(problems[0], listText(c.Line()))):
+			t.Errorf("%s: problems %q; want one naming %q and the line to copy", name, problems, tc.says)
+		}
+	}
+	// A brief without a check plan, as an earlier one, needs none.
+	if problems, err := BriefCheckPlanProblems("# Plan\n", []byte(`{"slug": "s"}`)); err != nil || len(problems) > 0 {
+		t.Errorf("a brief without a check plan: %q, %v; want no problem", problems, err)
+	}
 }
 
 // P28 (OldFactory #128): a plan publishes exactly one release-readiness item,

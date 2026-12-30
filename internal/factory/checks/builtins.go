@@ -51,6 +51,9 @@ type Outcome struct {
 	Status   string `json:"status"`
 	Output   string `json:"output,omitempty"`
 	Next     string `json:"next,omitempty"`
+	// Class is a failed check's class, setup or code, and Why the reason.
+	Class string `json:"class,omitempty"`
+	Why   string `json:"why,omitempty"`
 	// Skipped are its skipped tests, known or unknown, when it ran (#289);
 	// absent for the secret scan and a check that doesn't apply.
 	Skipped *gotest.Skips `json:"skipped,omitempty"`
@@ -108,6 +111,10 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	perm, err := p.Permissions()
+	if err != nil {
+		return steps.Result{}, err
+	}
 	tasks, err := p.Tasks()
 	if err != nil {
 		return steps.Result{}, err
@@ -119,6 +126,15 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	}
 	blocked := func(ref *lima.Refusal) steps.Result {
 		return steps.Result{Outcome: steps.Blocked(ref.Reason, ref.Next+"; then `prodcaptain resume "+in.RunID()+"`")}
+	}
+	if res, done, err := r.restorePending(ctx, in, home, p.ID); err != nil || done {
+		return res, err
+	}
+	if len(list) > 0 {
+		// Before the checks, the run prepares what they need (#348).
+		if err := r.prepare(ctx, in, home, p, nil); err != nil {
+			return steps.Result{}, err
+		}
 	}
 	var vm *lima.Session
 	tr := taskRunner{r: r, home: home, project: p, runDir: in.RunDir, worktree: in.ProjectRoot, vm: func() (*lima.Session, error) {
@@ -156,7 +172,7 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	out := RunOutput{HeadSHA: head, TreeSHA: tree, Checks: []Outcome{}}
 	var failedRequired int
 	var failedIDs, nexts []string
-	scan, hits, err := scanSecrets(ctx, in, dir, head, tree, p.SHA256())
+	scan, hits, err := scanSecrets(ctx, in, dir, head, tree, p.CheckSHA256())
 	var fetchErr *baseFetchError
 	if errors.As(err, &fetchErr) {
 		return steps.Result{Outcome: steps.Blocked(fetchErr.Error(), fetchErr.next+"; then `prodcaptain resume "+in.RunID()+"`")}, nil
@@ -179,39 +195,66 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 		}
 	}
 	for _, c := range list {
-		res := Result{ID: c.ID, Command: c.Command, Status: StatusNotApplicable, HeadSHA: head, TreeSHA: tree, ProfileSHA256: p.SHA256()}
+		res := Result{ID: c.ID, Command: c.Command, Status: StatusNotApplicable, HeadSHA: head, TreeSHA: tree, ProfileSHA256: p.CheckSHA256()}
 		line := Outcome{ID: c.ID, Required: required[c.ID]}
 		changed := false
 		if c.NotApplicableReason == nil {
 			outPath := filepath.Join(dir, c.ID+".out")
-			spec := specs[c.ID]
+			spec := applySaved(ctx, home, p.ID, c, specs[c.ID])
 			end := func() {}
-			if len(c.Devices) > 0 {
+			// A check that needs what the project doesn't allow, such as its
+			// VM or a simulator, can't run (J1.8): nothing of it is used.
+			refused := permissionRefusal(perm, c)
+			if refused == nil && len(c.Devices) > 0 {
 				// A mobile check reaches the run's devices through its
 				// check service, with a grant of its own (ADR-025).
 				svc := serviceFor(in.RunDir)
 				if svc == nil {
-					return blocked(&lima.Refusal{Reason: "the mobile check " + c.ID + " can't run: the run's check service, which runs its device operations, is not running",
-						Next: "read the driver's log for why the check service could not start"}), nil
+					refused = &lima.Refusal{Reason: "the mobile check " + c.ID + " can't run: the run's check service, which runs its device operations, is not running",
+						Next: "read the driver's log for why the check service could not start"}
+				} else {
+					env, stop, err := svc.checkGrant(c)
+					if err != nil {
+						return steps.Result{}, err
+					}
+					end = stop
+					spec.Sockets, spec.Env = slices.Clone(spec.Sockets), slices.Clone(spec.Env)
+					mobileSpec(&spec, svc.socket, env)
 				}
-				env, stop, err := svc.checkGrant(c)
-				if err != nil {
-					return steps.Result{}, err
-				}
-				end = stop
-				spec.Sockets, spec.Env = slices.Clone(spec.Sockets), slices.Clone(spec.Env)
-				mobileSpec(&spec, svc.socket, env)
 			}
-			got, err := r.certifyOne(ctx, tr, c, tasks, spec, outPath)
-			end()
-			if ref, ok := isRefusal(err); ok {
-				// A check that can't run is never a pass, nor its failure.
-				return blocked(ref), nil
+			var got ran
+			var err error
+			if refused == nil {
+				got, err = r.certifyOne(ctx, tr, c, tasks, spec, outPath)
+				end()
+				if ref, ok := isRefusal(err); ok {
+					refused, err = ref, nil
+				}
 			}
 			if err != nil {
 				return steps.Result{}, err
 			}
-			if len(c.Artifacts) > 0 {
+			if refused == nil && got.status == StatusFail && got.class.Class == ClassSetup && len(c.Devices) == 0 {
+				// A setup diagnosis stands only when its repair changes the
+				// result (#354): repair, run the check again, and a check that
+				// fails the same way goes to the coding agent as a code failure.
+				if got, err = r.settle(ctx, in, home, p, tr, c, tasks, spec, outPath, got); err != nil {
+					return steps.Result{}, err
+				}
+			}
+			if refused != nil {
+				if required[c.ID] {
+					// A required check that can't run is never a pass, nor its
+					// failure: the run parks.
+					return r.parkPending(ctx, in, home, p.ID, c.ID, refused)
+				}
+				// An optional one is recorded not run, with its reason, and
+				// holds nothing (#332).
+				if got, err = notRun(outPath, refused.Reason); err != nil {
+					return steps.Result{}, err
+				}
+			}
+			if len(c.Artifacts) > 0 && refused == nil {
 				var s *lima.Session
 				if c.Runtime {
 					if s, err = tr.vm(); err != nil {
@@ -220,6 +263,9 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 				}
 				if _, err := collectArtifacts(ctx, in.RunDir, dir, in.ProjectRoot, c, s, io.Discard); err != nil {
 					if ref, ok := isRefusal(err); ok {
+						if required[c.ID] {
+							return r.parkPending(ctx, in, home, p.ID, c.ID, ref)
+						}
 						return blocked(ref), nil
 					}
 					return steps.Result{}, err
@@ -227,9 +273,15 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 			}
 			res.Status, res.Exit, res.DurationMS, res.OutputTailPath = got.status, got.exit, got.duration, &outPath
 			line.Output, line.Next = outPath, got.next
+			if got.status == StatusFail {
+				line.Class, line.Why = got.class.Class, got.class.Why
+			}
 			// Its skipped tests (#289): unknown when its setup failed, as
 			// the check didn't run.
 			skips := gotest.Unknown("the check didn't run, as its setup failed")
+			if refused != nil {
+				skips = gotest.Unknown("the check didn't run")
+			}
 			if got.skips != nil {
 				skips = *got.skips
 			}
@@ -467,6 +519,7 @@ const (
 	stateMissing = "missing"
 	stateStale   = "stale"
 	stateFailed  = "failed"
+	stateNotRun  = "not run"
 )
 
 // Finding is one required check as checks.require found it.
@@ -491,6 +544,9 @@ type Finding struct {
 	Skipped *gotest.Skips `json:"-"`
 }
 
+// NotRun reports whether the check couldn't run on the tree (#332).
+func (f Finding) NotRun() bool { return f.State == stateNotRun }
+
 // Passed reports whether the check passed, or is NOT_APPLICABLE, on the tree.
 func (f Finding) Passed() bool { return f.State == statePass }
 
@@ -505,6 +561,12 @@ func (f Finding) Line() string {
 	switch {
 	case f.State == statePass:
 		text += ": " + f.Status
+	case f.State == stateNotRun:
+		// Never a pass: shown as not run, with why (#332).
+		text += ": not run (" + f.Detail + ")"
+		if f.Optional {
+			text += "; it is optional and holds nothing"
+		}
 	case f.Detail == "":
 		text += ": " + f.State
 	default:
@@ -596,7 +658,7 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 	if err != nil {
 		return steps.Result{}, err
 	}
-	found, problems := certify(in.RunDir, tree, ids, p.SHA256())
+	found, problems := certify(in.RunDir, tree, ids, p.CheckSHA256())
 	var fixes []string
 	if len(problems) > 0 {
 		fixes = append(fixes, "read each failed check's output in the run folder's "+CertDir+"/"+tree+"/ and fix its cause")
@@ -643,7 +705,7 @@ func (r Runner) Certify(runDir, tree string) ([]Finding, []string, error) {
 	var problems []string
 	required := 0
 	for _, c := range list {
-		f := find(runDir, tree, c.ID, p.SHA256())
+		f := find(runDir, tree, c.ID, p.CheckSHA256())
 		f.Optional = !set[c.ID]
 		found = append(found, f)
 		if set[c.ID] {
@@ -656,7 +718,7 @@ func (r Runner) Certify(runDir, tree string) ([]Finding, []string, error) {
 	for _, bad := range UnknownRequired(extra, list) {
 		problems = append(problems, "the issue requires the check "+bad)
 	}
-	scan := find(runDir, tree, secretscan.CheckID, p.SHA256())
+	scan := find(runDir, tree, secretscan.CheckID, p.CheckSHA256())
 	found = append(found, scan)
 	if scan.State != statePass {
 		problems = append(problems, fmt.Sprintf("%s %s (%s)", scan.ID, scan.State, scan.Detail))
@@ -690,11 +752,17 @@ type Recorded struct {
 	Status  string        `json:"status"`
 	Skipped *gotest.Skips `json:"skipped,omitempty"`
 	Log     string        `json:"log,omitempty"`
+	// Reason is why a NOT_RUN check did not run.
+	Reason string `json:"reason,omitempty"`
 }
 
-// Line is the check on one line: its ID and status, then its skipped tests.
+// Line is the check on one line: its ID and status (a check that could not
+// run as "not run (<reason>)"), then its skipped tests.
 func (r Recorded) Line() string {
 	text := r.ID + ": " + r.Status
+	if r.Status == StatusNotRun {
+		text = r.ID + ": not run (" + r.Reason + ")"
+	}
 	if r.Skipped != nil {
 		text += "; " + r.Skipped.String()
 	}
@@ -734,7 +802,11 @@ func LastCertified(runDir string) (string, []Recorded) {
 			continue
 		}
 		f := find(runDir, tree, res.ID, res.ProfileSHA256)
-		out = append(out, Recorded{ID: res.ID, Status: res.Status, Skipped: f.Skipped, Log: f.Log})
+		rec := Recorded{ID: res.ID, Status: res.Status, Skipped: f.Skipped, Log: f.Log}
+		if res.Status == StatusNotRun {
+			rec.Reason = notRunReason(runDir, res)
+		}
+		out = append(out, rec)
 	}
 	slices.SortStableFunc(out, func(a, b Recorded) int {
 		switch {
@@ -748,9 +820,11 @@ func LastCertified(runDir string) (string, []Recorded) {
 	return tree, out
 }
 
-// find is the state of check id on tree, under the profile whose sha256 is
-// profileSHA. A record made under another profile is stale: the check's
-// definition, its command or whether it applies, may have changed since.
+// find is the state of check id on tree, under the profile whose
+// profile.CheckSHA256 is profileSHA. A record made under another profile is
+// stale: the check's definition, its command or whether it applies, may have
+// changed since. A change to the profile's permissions alone, an answer to an
+// outstanding requirement, leaves it current.
 func find(runDir, tree, id, profileSHA string) Finding {
 	f := Finding{ID: id}
 	res, err := readResult(runDir, filepath.Join(runDir, CertDir, tree, id+".json"))
@@ -773,6 +847,8 @@ func find(runDir, tree, id, profileSHA string) Finding {
 		f.State, f.Detail = stateStale, fmt.Sprintf("it ran under the profile with sha256 %s, and the profile is now %s, so the check may not be the one that ran", res.ProfileSHA256, profileSHA)
 	case res.Status == StatusPass || res.Status == StatusNotApplicable:
 		f.State, f.Status = statePass, res.Status
+	case res.Status == StatusNotRun:
+		f.State, f.Detail = stateNotRun, notRunReason(runDir, res)
 	default:
 		f.State, f.Detail = stateFailed, "its status is "+res.Status
 	}

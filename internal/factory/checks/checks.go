@@ -36,6 +36,9 @@ const (
 	StatusPass          = "PASS"
 	StatusFail          = "FAIL"
 	StatusNotApplicable = "NOT_APPLICABLE"
+	// StatusNotRun is a check that could not run, such as an optional one
+	// whose tool is missing: never a pass, and never a failure of the code.
+	StatusNotRun = "NOT_RUN"
 )
 
 // The folders of a run that hold check records.
@@ -81,6 +84,11 @@ type Runner struct {
 	Exe string
 	// Getenv is the caller's environment; nil is the process's.
 	Getenv func(string) string
+	// Dial reaches a host's HTTPS port, and Output runs a tool and gives
+	// its output, for the trial of the project's permissions (J1.8); nil
+	// is the real connection and the tool itself.
+	Dial   func(ctx context.Context, host string) error
+	Output func(ctx context.Context, name string, args ...string) ([]byte, error)
 }
 
 // testExe, when set, replaces sandbox.Exec for a Runner with no Exe.
@@ -125,6 +133,8 @@ type ran struct {
 	exit     *int
 	duration *int64
 	next     string
+	// class is how a failed check is classified, and why (#354).
+	class Classification
 	// skips are its skipped tests, once a certification ran it.
 	skips *gotest.Skips
 }
@@ -188,11 +198,17 @@ func (r Runner) runTo(ctx context.Context, spec sandbox.Spec, c profile.Check, w
 	case o.Exit != nil && *o.Exit == 0:
 		res.status = StatusPass
 	case o.TimedOut:
+		res.class = Classification{Class: ClassCode, Why: "it ran past its timeout, which is treated as a code failure"}
 		res.next = fmt.Sprintf("the check ran past its timeout_s of %d s: make it faster, or raise timeout_s in the profile", c.TimeoutS)
-	case !c.Network && networkFailure(tail(outPath)):
-		res.next = NetworkHint
 	default:
-		res.next = "read the check's output in " + outPath + " and fix what it reports"
+		res.class = classifyOutput(tail(outPath), c.Network)
+		if res.class.Class == ClassSetup && networkFailure(tail(outPath)) && !c.Network {
+			res.next = NetworkHint
+		} else if res.class.Class == ClassSetup {
+			res.next = "its environment is not ready: " + res.class.Why + "; repair it, then run the check again"
+		} else {
+			res.next = "read the check's output in " + outPath + " and fix what it reports"
+		}
 	}
 	return res, nil
 }
@@ -220,6 +236,69 @@ var networkMarks = []string{
 	"dial tcp", "dial udp", "no such host", "could not resolve host", "network is unreachable",
 	"getaddrinfo", "enotfound", "eai_again", "name resolution", "connect eperm",
 	"failed to connect to", "couldn't connect to server",
+	// Java's (a blocked Gradle or Maven download) and other tools' words.
+	"unknownhostexception", "unresolvedaddressexception", "nodename nor servname", "temporary failure in name resolution",
+	"econnrefused", "etimedout", "enetunreach",
+}
+
+// setupMarks are what the other setup causes print, in the tools checks
+// commonly run: a missing tool, a stale build file, a refused download (also
+// on a check with network: true) and an unavailable device.
+var setupMarks = []struct {
+	what  string
+	marks []string
+}{
+	{"a missing tool", []string{"command not found", "executable file not found", "xcrun: error: unable to find utility", "is not recognized as an internal or external command"}},
+	{"a stale build file", []string{"missing go.sum entry", "updates to go.mod needed", "lockfile out of date", "package-lock.json are in sync", "pnpm-lock.yaml is not up to date", "the sandbox is not in sync with the podfile.lock", "cargo.lock needs to be updated"}},
+	{"a refused download", []string{"failed to download", "could not download", "download failed", "403 forbidden", "407 proxy authentication"}},
+	{"an unavailable device", []string{"no devices/emulators found", "no connected devices", "unable to find a device", "device not found", "no available devices", "unable to boot device"}},
+}
+
+// The classes of a failed check (#354).
+const (
+	ClassSetup = "setup"
+	ClassCode  = "code"
+)
+
+// Classification is a failed check's class and the reason for it.
+type Classification struct {
+	Class string `json:"class"`
+	Why   string `json:"why"`
+}
+
+// classifyOutput classifies a failed check by its output. Only a network
+// error of a check with no network is a setup failure here; an unclear case
+// is a code failure.
+func classifyOutput(output string, network bool) Classification {
+	if !network && networkFailure(output) {
+		return Classification{Class: ClassSetup, Why: "its output shows a network error and the check has no network"}
+	}
+	if tempRefused(output) {
+		return Classification{Class: ClassSetup, Why: "its output shows a temp folder the sandbox refuses"}
+	}
+	lower := strings.ToLower(output)
+	for _, s := range setupMarks {
+		for _, m := range s.marks {
+			if strings.Contains(lower, m) {
+				return Classification{Class: ClassSetup, Why: "its output shows " + s.what}
+			}
+		}
+	}
+	return Classification{Class: ClassCode, Why: "nothing in its output shows its environment, so it is treated as a code failure"}
+}
+
+// Stands reports whether a setup diagnosis stands after its repair: only when
+// the check no longer fails the same way. A check that fails again with the
+// same kind of output is a code failure, as when a failing assertion's
+// message mentions a network error.
+func Stands(before Classification, repaired bool, afterOutput string, network bool) Classification {
+	if before.Class != ClassSetup {
+		return before
+	}
+	if !repaired || classifyOutput(afterOutput, network).Class == ClassSetup {
+		return Classification{Class: ClassCode, Why: "the check failed the same way after the repair, so it is a code failure"}
+	}
+	return before
 }
 
 // networkFailure reports whether output shows a network error: one of
@@ -345,4 +424,34 @@ func readResult(runDir, path string) (Result, error) {
 	}
 	err = json.NewDecoder(bytes.NewReader(data)).Decode(&res)
 	return res, err
+}
+
+// notRun is the outcome of a check that could not run, here a refusal to run
+// it: its reason is the check's whole log, so the record shows it, and the
+// check is neither a pass nor a failure of the project's code (#332).
+func notRun(outPath, reason string) (ran, error) {
+	reason = strings.Join(strings.Fields(reason), " ")
+	if err := os.WriteFile(outPath, []byte(notRunPrefix+reason+"\n"), 0o600); err != nil {
+		return ran{}, err
+	}
+	return ran{status: StatusNotRun, next: reason}, nil
+}
+
+const notRunPrefix = "prodcaptain: not run: "
+
+// notRunReason is why a check recorded NOT_RUN did not run: its log's text.
+func notRunReason(runDir string, res Result) string {
+	const none = "no reason recorded"
+	if res.OutputTailPath == nil {
+		return none
+	}
+	rel, err := filepath.Rel(runDir, *res.OutputTailPath)
+	if err != nil || !filepath.IsLocal(rel) {
+		return none
+	}
+	data, err := os.ReadFile(filepath.Join(runDir, rel)) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return none
+	}
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(data)), strings.TrimSpace(notRunPrefix)))
 }

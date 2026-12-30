@@ -32,7 +32,7 @@ supersedes: null
 - **Device operations go through ProdCaptain.** `prodcaptain device <ios|android> <operation>` installs, launches, opens a URL, sends input, takes a screenshot, reads logs and resets the app's data, always on the simulator ID or emulator serial assigned to the run. It refuses any other device, and ProdCaptain never boots, shuts down, erases or reads a device the run didn't start.
 - **The run's services.** When a mobile check needs Metro or the local backend, the run forwards their ports to `127.0.0.1` on the Mac, for the rest of the run. The app signs in with seeded test accounts and local fixtures.
 - **Evidence.** Screenshots and logs are the check's artifacts on the candidate tree, and the readiness comment cites them by path and sha256.
-- **Preflight and doctor.** A missing tool, OS runtime or AVD refuses the run before the agent starts, with a next action. ProdCaptain never installs Xcode or the Android SDK.
+- **Preflight and doctor.** `doctor` reports a missing tool, OS runtime or AVD with its fix. A run no longer refuses for it before the agent starts: the change is implemented and every check that can run does. A mobile check that can't run is not run, never a pass (J3.5). ProdCaptain never installs Xcode or the Android SDK: a missing one is an outstanding requirement (#332).
 - **Certification and cleanup** are ADR-024's: every required mobile check passes on the exact tree before the PR and before each review fix is pushed, and the run releases its devices on completion, failure, a park or Stop.
 
 ## Proof

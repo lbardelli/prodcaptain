@@ -105,7 +105,10 @@ func designEndToEnd(t *testing.T, path, at, phases string) {
 	d.git(t, "add", "docs/architecture.md", "docs/adr/ADR-001.md")
 	d.git(t, "commit", "-q", "-m", "architecture")
 	base := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
-	d.designer(t, intakeBrief("standard_design"))
+	// #329: the brief plans a container-backed check, which the plan copies
+	// into its Check plan section, and its item into its acceptance.
+	d.designer(t, checkPlanBrief(t, "standard_design"))
+	write(t, filepath.Join(d.stub, "checkplan.md"), "\n## Check plan\n\n- "+plannedLine()+"\n", 0o600)
 
 	// The research pass writes the document its arguments name.
 	d.phase(t, "implement", `out=$(printf '%s\n' "$args" | sed -n 's/.*write the research document to \([^,]*\), and no other file.*/\1/p' | head -1)
@@ -131,12 +134,13 @@ echo 'Export writes the summary.' >> docs/architecture.md
 	// passes it. Its first drafts leave out the release-readiness item, which
 	// publish.validate refuses (#184).
 	backlog, _ := json.Marshal(map[string]any{"source": map[string]string{"kind": "plan", "path": "PLAN_PATH", "sha256": "PLAN_SHA"},
-		"items": []any{designItem("a", false)}})
+		"items": []any{checkedItem("a")}})
 	write(t, filepath.Join(d.stub, "backlog.json"), string(backlog), 0o600)
 	write(t, filepath.Join(d.stub, "plan-review.json"), `{"verdict": "pass", "blockers": [], "review": "No Blocker."}`, 0o600)
 	d.phase(t, "implementation-plan", `plan=$(printf '%s\n' "$args" | sed -n 's/.*Write the implementation plan for the feature brief [^ ]* to \([^,]*\), and no other file.*/\1/p' | head -1)
 ref=$(printf '%s\n' "$args" | sed -n 's/.*contract_manifest: \([^ ]*\)\.$/\1/p' | head -1)
 printf -- '---\ncontract_manifest: %s\n---\n# Plan: export the summary\n\n## User guide\n\n- Path: `+"`docs/user-guide.md`"+`\n' "$ref" > "$plan"
+cat "$stub/checkplan.md" >> "$plan"
 sha=$(shasum -a 256 "$plan" | cut -d' ' -f1)
 sed -e "s|PLAN_PATH|$plan|g" -e "s|PLAN_SHA|$sha|" "$stub/backlog.json" > "$stub/drafter.json"
 `+handoffDone("Wrote the plan.", "[]"))
@@ -219,7 +223,7 @@ sed -e "s|PLAN_PATH|$plan|g" -e "s|PLAN_SHA|$sha|" "$stub/backlog.json" > "$stub
 	planText, _ := os.ReadFile(planPath)
 	rel, _ := filepath.Rel(d.worktree, planPath)
 	drafts, _ := json.Marshal(map[string]any{"source": map[string]string{"kind": "plan", "path": filepath.ToSlash(rel), "sha256": contract.SHA256(planText)},
-		"items": []any{designItem("a", false), designItem("release-1-0", true, "a")}})
+		"items": []any{checkedItem("a"), designItem("release-1-0", true, "a")}})
 	d.designer(t, string(drafts))
 	d.result(t, append(strings.Fields(redraft)[1:], "--wait")...)
 	r = d.result(t, "status", r.ID)
@@ -237,14 +241,18 @@ sed -e "s|PLAN_PATH|$plan|g" -e "s|PLAN_SHA|$sha|" "$stub/backlog.json" > "$stub
 	if !strings.HasPrefix(string(text), "---\nplan_sha256: "+contract.SHA256(planText)+"\nverdict: pass\n---\n") {
 		t.Errorf("the review is %q; want it bound to the plan's sha256 with verdict pass", text)
 	}
-	var created []string
+	var created, bodies []string
 	for _, c := range d.gh.Calls(t) {
 		if strings.HasPrefix(strings.Join(c.Args, " "), "issue create") {
 			created = append(created, strings.SplitN(c.Stdin, "\n", 2)[0])
+			bodies = append(bodies, c.Stdin)
 		}
 	}
 	if len(created) != 2 || !strings.HasSuffix(created[0], "/a -->") || !strings.HasSuffix(created[1], "/release-1-0 -->") {
 		t.Errorf("created %q; want the plan's item, then its release-readiness issue", created)
+	} else {
+		// #329: the brief's check plan reached the issue through the plan.
+		wantPlanned(t, bodies[0])
 	}
 	writes, outside := d.writes(t, r)
 	if len(outside) > 0 {
@@ -380,6 +388,14 @@ esac
 func designItem(id string, release bool, deps ...string) map[string]any {
 	item := e2eItem(id, release, deps...)
 	item["source_refs"] = []string{"PLAN_PATH"}
+	return item
+}
+
+// checkedItem is designItem, delivering the criterion of the plan's check
+// plan line, which it carries word for word (#329).
+func checkedItem(id string) map[string]any {
+	item := designItem(id, false)
+	item["acceptance"] = append(item["acceptance"].([]string), plannedLine())
 	return item
 }
 

@@ -23,8 +23,8 @@ type profileDoc = profile.Doc
 // intake.go:840-883, with OldFactory #125): it drafts one issue from the brief, as
 // a schemas/backlog.json document of a feature-brief source, which
 // publish.validate and publish.issues then publish. Its acceptance criteria
-// are the brief's, then the guide-review criterion for the profile's user
-// guide. When the intake started from an issue, the new issue links to it.
+// are the brief's, then each line of its check plan (#329), then the
+// guide-review criterion for the profile's user guide. When the intake started from an issue, the new issue links to it.
 // The brief must be as the run wrote it, with acceptance criteria. The
 // drafts go to the run's answers folder. Captures: drafts, their file name.
 func (n *intake) briefToIssue() (steps.Result, error) {
@@ -75,9 +75,15 @@ func (n *intake) briefToIssue() (steps.Result, error) {
 		refs = append(refs, *s.Source.Ref)
 	}
 	fmt.Fprintf(&body, "\nFeature brief: `%s`.\n", s.Brief)
-	acceptance := make([]string, 0, len(b.Acceptance)+1)
+	acceptance := make([]string, 0, len(b.Acceptance)+len(b.CheckPlan)+1)
 	for _, a := range b.Acceptance {
 		acceptance = append(acceptance, oneLine(a))
+	}
+	// #329: each testing criterion's check plan, which publish.validate
+	// checks against the brief and publication turns into the issue's
+	// Required checks.
+	for _, c := range b.CheckPlan {
+		acceptance = append(acceptance, c.Line())
 	}
 	acceptance = append(acceptance, publish.GuideCriterion(guide)+".")
 	doc := map[string]any{

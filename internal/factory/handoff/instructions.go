@@ -139,6 +139,11 @@ func Instructions(schemas fs.FS) (string, error) {
 		s.WriteString("  the pull request's description as it must read, in full, or null to leave\n")
 		s.WriteString("  it: ProdCaptain writes it, never you. `proof`: for each finding whose\n")
 		s.WriteString("  remedy is evidence you produced, such as a command's result, the evidence.\n")
+		// A snapshot that predates #344 doesn't declare corrections.
+		if raw, err := fs.ReadFile(schemas, "schemas/handoff.json"); err == nil && bytes.Contains(raw, []byte(`"corrections"`)) {
+			s.WriteString("  `corrections`: to replace or remove one exact line of another section of\n")
+			s.WriteString("  ProdCaptain's block, `{finding_id, section, line, replacement}` (null removes).\n")
+		}
 		s.WriteString("  `missing_evidence`: for each finding all that is left of which is evidence\n")
 		s.WriteString("  for an acceptance criterion that no step of the run can produce (never one\n")
 		s.WriteString("  a registered check can), the criterion, what is missing and why.\n")

@@ -128,6 +128,13 @@ const usage = `usage:
   prodcaptain profile devices android [<profile>] --avd=<name> [--json]   (the AVD a run starts read-only for its mobile checks)
   prodcaptain profile devices ios|android none [<profile>] [--json]   (removes the device; refused while a check uses it)
   prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json]   (sets a role field or budget for one project, by default the current checkout's, over your settings; an empty value removes it)
+  prodcaptain setup [--review] [--json]   (the project's setup in plain words: what you allowed, what ProdCaptain worked out and repaired, what is missing with the deliveries waiting for it, and the last known results; runs no check)
+  prodcaptain setup --diagnose [--for=<run>] [--json]   (runs each check on a separate copy of the code, or of a blocked run's own files, and says if it is ready, repairable, needs you or fails because of the code; also shows what no check covers)
+  prodcaptain setup --fix [--for=<run>] [--json]   (repairs what its permissions allow, tries each permission again, asks one question for what only you can provide, and with --for continues that blocked run, with the same ID, from where it stopped)
+  prodcaptain setup --confirm=<check> [--optional] [--json]   (saves a check --diagnose found uncovered, with its settings, in the profile)
+  prodcaptain setup --allow=<permission>|--deny=<permission>|--undo=<repair> [--json]   (changes a permission: downloads, runtime, hosted_ci, or <ios|android>.<simulator|device|hosted_ci|person>, where a platform's evidence can come from; or forgets a saved repair)
+  prodcaptain setup --allow=<permission> --fix [--for=<run>] [--json]   (allows it, as --allow=downloads --fix does for downloads, then fixes as --fix does, so the deliveries waiting for that answer continue)
+  prodcaptain setup --stop [--json]   (stops the diagnosis or fix at work for the project; the last known results stay as they were)
   prodcaptain config get [<key>] [--json]
   prodcaptain config set <key> [--] <value> [--json]   (an empty value removes the setting; after --, the value is taken as given)
   prodcaptain dismiss newer-release <key> [--json]   (Home stops showing the newer-release warning with that key, which Home gives, until its words change; doctor and run start still give it)
@@ -150,7 +157,7 @@ const usage = `usage:
   prodcaptain exec [--json] -- <command>   (run by an implementing agent: one command in the project's VM, through the run's check service)
   prodcaptain device ios|android <operation> [<arg>...] [--device=<id>] [--json]   (run by an implementing agent or a mobile check: install, launch, open-url, tap, swipe, type, ui, screenshot, logs, reset, info, and reverse for android, on the test device the run assigned, through the run's check service; any other device is refused)
   prodcaptain handoff validate <path> [--run <run>] [--json]   (run by an agent: checks the handoff it wrote against the run's handoff schema; changes nothing)
-  prodcaptain plan check <path> [--json]   (run by an agent: checks the plan's production criteria as the design run does, before the operator accepts it; changes nothing)
+  prodcaptain plan check <path> [--brief <brief>] [--json]   (run by an agent: checks the plan's production criteria, and with --brief that it carries the feature brief's check plan, as the design run does, before the operator accepts it; changes nothing)
   prodcaptain secret-scan [--json]   (exits 0 clean, 1 with secrets found, 2 when the scan fails, 3 with staged changes)
   prodcaptain secret-scan allow <path>:<line> [--json]   (accepts one line the scan finds as a false positive, in .secret-scan-allow, which counts once you commit it; an agent step can't run it)
   prodcaptain secret-scan review <run> <path>:<line> threat|false-positive [--json]   (decides one finding a run stopped on: a positive threat needs remediation, a false positive is pending until the base branch holds its entry; then resume the run, which scans again; an agent step can't run it)
@@ -330,6 +337,8 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.planCommand(args[1:])
 		case "secret-scan":
 			return a.secretScan(args[1:])
+		case "setup":
+			return a.setupCommand(args[1:])
 		case "guard":
 			return a.guardCommand(args[1:])
 		case "onboarding":

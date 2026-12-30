@@ -318,11 +318,13 @@ func TestPlanReviewLoop(t *testing.T) {
 		t.Errorf("turn 0's plan input = %v", in)
 	}
 	// #260: the plan step checks the plan as design.plan does before the
-	// operator accepts it, with the command its grant allows.
+	// operator accepts it, with the command its grant allows; #329: with the
+	// feature brief whose check plan it carries.
 	check, err := prompt.PlanCheckCommand(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
+	check += " --brief docs/plans/export-summary.brief.json"
 	if !strings.Contains(in["args"], "Before you ask the operator to accept the plan, check it with exactly `"+check+"`") ||
 		!strings.HasSuffix(in["args"], "contract_manifest: "+ref+".") {
 		t.Errorf("turn 0's plan args = %q; want the plan check %q before the manifest", in["args"], check)
@@ -390,6 +392,40 @@ func TestPlanReviewLoop(t *testing.T) {
 	f.write(t, plan, second+"edited\n")
 	f.fails(t, ReviewName, []string{"turn", "1", "answer", "plan-review-1.json"}, "changed during its review", "restore "+plan)
 	f.wantReview(t, review, contract.SHA256([]byte(second)), "pass")
+}
+
+// #329: the plan carries the feature brief's check plan, word for word, in
+// its Check plan section, before its review: a plan without a line, or with
+// one changed, is refused, naming the line to copy, and passes once it is
+// copied, as the next action says.
+func TestPlanCarriesTheBriefCheckPlan(t *testing.T) {
+	t.Parallel()
+	f := setup(t, intake.PathStandardDesign)
+	entry := publish.CheckPlan{ID: "T1", Criterion: "The export holds every finding.", Check: "db-test",
+		TestPlan:    &publish.TestPlan{Runner: "scripts/dev.sh test", Setup: "the local database stack", Data: "the test seed", DataSource: publish.DataFixture},
+		Outstanding: []string{}}
+	data, err := json.Marshal(map[string]any{"slug": "export-summary", "check_plan": []publish.CheckPlan{entry}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	brief := "docs/plans/export-summary.brief.json"
+	f.write(t, brief, string(data))
+	state, _ := json.Marshal(intake.State{V: 1, Source: intake.Source{Kind: "goal"}, Preset: intake.PathAuto, Slug: "export-summary",
+		Brief: brief, Written: map[string]string{brief: contract.SHA256(data)}, Research: []string{"docs/research/r1.md"}, Path: intake.PathStandardDesign})
+	writeFile(t, filepath.Join(f.runDir, intake.Dir, intake.StateFile), string(state))
+	c := f.ok(t, StartName, "entry", EntryStandard)
+	plan := c["plan"]
+	head := "---\ncontract_manifest: " + f.manifest(t, c["manifest"]) + "\n---\n# Plan\n"
+
+	f.write(t, plan, head)
+	res := f.fails(t, PlanName, []string{"turn", "0"}, "doesn't carry the check plan of the feature brief "+brief, "## Check plan section of "+plan)
+	if !strings.Contains(res.Outcome.Reason, strings.TrimSuffix(entry.Line(), ".")) {
+		t.Errorf("reason %q; want the line to copy", res.Outcome.Reason)
+	}
+	f.write(t, plan, head+"\n## Check plan\n\n- "+strings.Replace(entry.Line(), "the test seed", "production data", 1)+"\n")
+	f.fails(t, PlanName, []string{"turn", "0"}, "the Check plan section's T1 differs from the brief's", "word for word")
+	f.write(t, plan, head+"\n## Check plan\n\n- "+entry.Line()+"\n")
+	f.ok(t, PlanName, "turn", "0")
 }
 
 // P17, J8.10: the plan reviews stop at the research budget. When the last

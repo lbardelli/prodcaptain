@@ -115,6 +115,13 @@ func (s *Service) runDevice(ctx context.Context, g *grant, p *profile.Profile, l
 		return ran{}, &lima.Refusal{Reason: fmt.Sprintf("this request may use the %s device, not %s", strings.Join(allowed, " and "), platform),
 			Next: "use prodcaptain device " + allowed[0] + " <operation>"}
 	}
+	perm, err := p.Permissions()
+	if err != nil {
+		return ran{}, err
+	}
+	if id := simulatorOf(platform); !perm.Allows(id) {
+		return ran{}, NeedsPermission(id, "this device operation runs on "+deviceWords[platform])
+	}
 	sess, err := s.r.deviceSession(p, s.runDir, s.worktree)
 	if err != nil {
 		return ran{}, err

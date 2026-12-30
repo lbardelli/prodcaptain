@@ -1,8 +1,11 @@
 package app
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"prodcaptain/internal/factory/publish"
 )
 
 // #260: `prodcaptain plan check` checks a plan's production criteria as
@@ -43,7 +46,28 @@ func TestPlanCheckCommand(t *testing.T) {
 		t.Errorf("plan check after the fix = %d %s", code, stdout)
 	}
 
-	for _, argv := range [][]string{{"plan"}, {"plan", "check"}, {"plan", "lint", "docs/plans/listed.md"}, {"plan", "check", "a.md", "b.md"}, {"plan", "check", "--fix"}} {
+	// #329: with --brief, the plan must carry the feature brief's check plan
+	// in its Check plan section; copying the line, as the fix says, clears
+	// the refusal.
+	entry := publish.CheckPlan{ID: "T1", Criterion: "It works.", Check: "go-test", Outstanding: []string{}}
+	brief, err := json.Marshal(map[string]any{"slug": "s", "check_plan": []publish.CheckPlan{entry}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, dir, map[string]string{"docs/plans/s.brief.json": string(brief)})
+	code, stdout, _ = invoke(t, "darwin", "arm64", nil, dir, "plan", "check", "docs/plans/listed.md", "--brief", "docs/plans/s.brief.json", "--json")
+	if d := decode(t, stdout); code == 0 || d.Error == nil || d.Error.Kind != KindPlanInvalid ||
+		!strings.Contains(d.Error.Message, "the Check plan section lacks T1 of the brief") || !strings.Contains(d.Error.Next, "## Check plan section of docs/plans/listed.md") {
+		t.Errorf("plan check of a plan without the brief's check plan = %d %s; want %s naming T1", code, stdout, KindPlanInvalid)
+	}
+	writeFiles(t, dir, map[string]string{"docs/plans/listed.md": listed + "\n## Check plan\n\n- " + entry.Line() + "\n"})
+	if code, stdout, _ := invoke(t, "darwin", "arm64", nil, dir, "plan", "check", "docs/plans/listed.md", "--brief=docs/plans/s.brief.json"); code != 0 ||
+		!strings.Contains(stdout, "carries the check plan of docs/plans/s.brief.json") {
+		t.Errorf("plan check after copying the line = %d %q; want it to pass", code, stdout)
+	}
+
+	for _, argv := range [][]string{{"plan"}, {"plan", "check"}, {"plan", "lint", "docs/plans/listed.md"}, {"plan", "check", "a.md", "b.md"}, {"plan", "check", "--fix"},
+		{"plan", "check", "a.md", "--brief"}, {"plan", "check", "a.md", "--brief="}, {"plan", "check", "a.md", "--brief", "--json-x"}} {
 		code, stdout, _ := invoke(t, "darwin", "arm64", nil, dir, append(argv, "--json")...)
 		if d := decode(t, stdout); code == 0 || d.Error == nil || d.Error.Kind != KindInvalidInput {
 			t.Errorf("%q = %d %s; want it refused as invalid input", argv, code, stdout)

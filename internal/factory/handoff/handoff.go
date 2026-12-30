@@ -5,6 +5,7 @@
 package handoff
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -86,6 +87,20 @@ type Review struct {
 	Proof           []Proof           `json:"proof"`
 	MissingEvidence []MissingEvidence `json:"missing_evidence"`
 	OperatorNeeded  []OperatorNeed    `json:"operator_needed"`
+	// Corrections replace or remove one exact line of a section of
+	// ProdCaptain's block, for an accepted finding (#344). Optional: a
+	// handoff without it has none.
+	Corrections []Correction `json:"corrections,omitempty"`
+}
+
+// Correction is an edit of one exact line of a section of ProdCaptain's block
+// of the pull request's description, for the accepted finding FindingID:
+// Replacement is the new line, nil to remove it (#344).
+type Correction struct {
+	FindingID   string  `json:"finding_id"`
+	Section     string  `json:"section"`
+	Line        string  `json:"line"`
+	Replacement *string `json:"replacement"`
 }
 
 // Proof is evidence a fix round produced for a finding, such as a command and
@@ -114,7 +129,7 @@ type OperatorNeed struct {
 // Answers tells whether the round said anything besides its file changes: a
 // description, a proof or evidence no step can produce.
 func (r *Review) Answers() bool {
-	return r != nil && (r.Description != nil || len(r.Proof) > 0 || len(r.MissingEvidence) > 0)
+	return r != nil && (r.Description != nil || len(r.Proof) > 0 || len(r.MissingEvidence) > 0 || len(r.Corrections) > 0)
 }
 
 // Marshal is h as a handoff document of the schema in schemas, a run's
@@ -122,8 +137,23 @@ func (r *Review) Answers() bool {
 // without it when the schema predates it (#326).
 func Marshal(schemas fs.FS, h Handoff) ([]byte, error) {
 	data, err := json.MarshalIndent(h, "", "  ")
-	if err != nil || h.Review != nil {
+	if err != nil {
 		return data, err
+	}
+	if h.Review != nil {
+		// A schema that declares corrections requires the key (#344).
+		raw, rerr := fs.ReadFile(schemas, "schemas/handoff.json")
+		if rerr != nil || h.Review.Corrections != nil || !bytes.Contains(raw, []byte(`"corrections"`)) {
+			return data, nil
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(data, &doc); err != nil {
+			return nil, err
+		}
+		if review, ok := doc["review"].(map[string]any); ok {
+			review["corrections"] = []any{}
+		}
+		return json.MarshalIndent(doc, "", "  ")
 	}
 	declared, err := schema.Declares(schemas, "handoff", "review")
 	if err != nil || !declared {
