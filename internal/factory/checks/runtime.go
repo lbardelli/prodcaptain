@@ -37,7 +37,7 @@ func (r Runner) session(home string, p *profile.Profile, rt *profile.Runtime, ru
 	}
 	vm, err := lima.New(home, p.ID, r.getenv)
 	if err != nil {
-		return nil, &lima.Refusal{Reason: err.Error(), Next: lima.InstallFix}
+		return nil, lima.NotInstalled(err)
 	}
 	return lima.Open(runDir, worktree, r.getenv("HOME"), vm, *rt), nil
 }

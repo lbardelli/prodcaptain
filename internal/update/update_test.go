@@ -297,6 +297,7 @@ func TestUpdateSkipsPrereleaseUnlessNamed(t *testing.T) {
 	stub.On(t, "release list --repo "+repo, ghtest.Reply{Stdout: `[
 		{"tagName": "v1.2.0-test.1", "isDraft": false, "isPrerelease": true},
 		{"tagName": "v1.1.0", "isDraft": true, "isPrerelease": false},
+		{"tagName": "v1.11.0-beta.1", "isDraft": false, "isPrerelease": false},
 		{"tagName": "v1.0.1-test.1", "isDraft": false, "isPrerelease": false},
 		{"tagName": "v1.9.0", "isDraft": false, "isPrerelease": false},
 		{"tagName": "v1.10.0", "isDraft": false, "isPrerelease": false},

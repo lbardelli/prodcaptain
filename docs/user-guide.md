@@ -198,7 +198,7 @@ It never writes over the binary that is running. It writes the new one beside it
 
 - **Interrupted:** run `prodcaptain update` again. It replaces any `prodcaptain.new` and `prodcaptain.prev` left behind.
 - **Roll back:** `mv ~/.local/bin/prodcaptain.prev ~/.local/bin/prodcaptain`, or `prodcaptain update <the earlier tag>`.
-- **A test release** (`vX.Y.Z-test.N`) is installed only when you name it.
+- **A beta** (`vX.Y.Z-beta.N`) or a test release (`vX.Y.Z-test.N`) is installed only when you name it, such as `prodcaptain update v1.0.2-beta.1`. It is signed as every release is, but release acceptance hasn't run on it.
 
 A source build has no release repository and no release key: `update` refuses it, and you update by pulling the checkout and building again, as above.
 

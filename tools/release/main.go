@@ -19,8 +19,9 @@
 // and the tarball's bytes, that the tag hasn't moved since build, that the
 // acceptance report names the binary's sha256, and that no release exists
 // for the tag. It then creates the GitHub release with the tarball,
-// checksums.txt, its signature and the report. A test tag, vX.Y.Z-test.N, is
-// built the same way and published as a pre-release without a report.
+// checksums.txt, its signature and the report. A beta's tag,
+// vX.Y.Z-beta.N, and a test's, vX.Y.Z-test.N, are built the same way and
+// published as a pre-release without a report.
 //
 // Each command refuses with a next action and writes nothing outside
 // dist/<tag>/, except what the checks and the VSIX build write in the

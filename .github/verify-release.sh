@@ -16,9 +16,11 @@ signer=prodcaptain-release
 fail() { echo "verify-release: $*" >&2; exit 1; }
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
-[ -n "$tag" ] || tag=$(gh api "repos/$repo/releases/latest" --jq .tag_name)
-[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-test\.[1-9][0-9]*)?$ ]] || fail "$tag is not a release tag"
-test_release=${BASH_REMATCH[1]}
+# With no tag, the latest release, or the newest beta while there is none.
+[ -n "$tag" ] || tag=$(gh api "repos/$repo/releases/latest" --jq .tag_name 2>/dev/null) ||
+  tag=$(gh api "repos/$repo/releases?per_page=1" --jq '.[0].tag_name')
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|test)\.[1-9][0-9]*)?$ ]] || fail "$tag is not a release tag"
+pre_release=${BASH_REMATCH[1]}
 
 # The tag: signed by the release key, on a commit of main.
 git fetch --quiet --force origin "refs/tags/$tag:refs/tags/$tag" 2>/dev/null ||
@@ -35,7 +37,7 @@ trap 'rm -rf "$dir"' EXIT
 gh release download "$tag" --repo "$repo" --dir "$dir"
 tarball=prodcaptain-$tag-darwin-arm64.tar.gz
 want=$(printf '%s\n' "$tarball" checksums.txt checksums.txt.sig)
-[ -n "$test_release" ] || want=$(printf '%s\n' "$want" acceptance-report.json)
+[ -n "$pre_release" ] || want=$(printf '%s\n' "$want" acceptance-report.json)
 [ "$(find "$dir" -type f -exec basename {} \; | LC_ALL=C sort)" = "$(LC_ALL=C sort <<<"$want")" ] ||
   fail "the release doesn't hold exactly these files: ${want//$'\n'/, }"
 
@@ -51,7 +53,7 @@ info=$(go version -m "$dir/prodcaptain")
 for setting in "vcs.revision=$commit" vcs.modified=false GOOS=darwin GOARCH=arm64; do
   grep -qE "[[:space:]]${setting//./\\.}\$" <<<"$info" || fail "the binary's build information doesn't say $setting"
 done
-if [ -z "$test_release" ]; then
+if [ -z "$pre_release" ]; then
   [ "$(jq -r 'select(.ok == true).binary_sha256' "$dir/acceptance-report.json")" = "$(sha256 "$dir/prodcaptain")" ] ||
     fail "the acceptance report is not a pass for this binary"
 fi

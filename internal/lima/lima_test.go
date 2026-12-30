@@ -212,6 +212,9 @@ func TestOldLimaRefused(t *testing.T) {
 	if !errors.As(err, &ref) || !strings.Contains(ref.Reason, "1.9.0 is older than") || !strings.Contains(ref.Next, "brew install lima") {
 		t.Fatalf("Ensure = %v; want the old Lima refused with brew install lima", err)
 	}
+	if n := strings.Count(ref.Error(), InstallFix); n != 1 {
+		t.Errorf("the refusal gives its next action %d times, want once: %v", n, ref)
+	}
 	if !AtLeast("2.3.2", "2.3.2") || !AtLeast("2.10.0", "2.3.2") || AtLeast("2.3.1", "2.3.2") {
 		t.Error("AtLeast compares versions wrongly")
 	}

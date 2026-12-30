@@ -126,6 +126,8 @@ A test checks that every release's workflows still work with the current build, 
 
    GitHub then checks the release from outside your Mac, with the **Verify release** workflow: the tag, the signature, the checksum, the commit the binary was built from and the acceptance report. It checks the latest release again every week. If it fails, tell users not to install that release, and look at what changed. To check any release yourself, run `.github/verify-release.sh <owner/repo> <tag>` from a checkout of `main`.
 
+**A beta** is a tag `vX.Y.Z-beta.N`, for people to try a release before its acceptance. It is built and signed the same way, and published as a pre-release without an acceptance report. Unlike a test release, it stays: its tag and files are protected as a release's are.
+
 **A test release** is a tag `vX.Y.Z-test.N`. It is built and signed the same way, and published as a pre-release without an acceptance report. It exists to test updates and rollback. Delete it afterwards with `gh release delete vX.Y.Z-test.N --cleanup-tag`.
 
 When a command refuses, it says what to do next. It writes nothing outside `dist/<tag>/`, except the ignored build folders that the checks and the VSIX build use. Both commands can be run again:

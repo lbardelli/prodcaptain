@@ -43,8 +43,9 @@ const (
 	SSHKeygen = "/usr/bin/ssh-keygen"
 )
 
-// TagPattern is a release tag, vX.Y.Z, or a test tag, vX.Y.Z-test.N.
-var TagPattern = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-test\.[1-9][0-9]*)?$`)
+// TagPattern is a release tag, vX.Y.Z, or a pre-release's: a beta,
+// vX.Y.Z-beta.N, or a test, vX.Y.Z-test.N.
+var TagPattern = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(?:beta|test)\.[1-9][0-9]*)?$`)
 
 // TarballName is the release's archive, which holds the binary.
 func TarballName(tag string) string { return "prodcaptain-" + tag + "-darwin-arm64.tar.gz" }
@@ -146,7 +147,7 @@ func (u *Updater) Update(ctx context.Context, tag string) (Result, error) {
 			return Result{}, err
 		}
 	} else if !TagPattern.MatchString(tag) {
-		return Result{}, refuse("name a release vX.Y.Z or a test release vX.Y.Z-test.N, or leave the tag out for the latest release",
+		return Result{}, refuse("name a release vX.Y.Z, a beta vX.Y.Z-beta.N or a test release vX.Y.Z-test.N, or leave the tag out for the latest release",
 			"%q is not a release tag", tag)
 	}
 	if tag == u.Version {
@@ -186,8 +187,8 @@ func (u *Updater) gh() *ghx.Client {
 	return u.GH
 }
 
-// latest is the highest release tag that is neither a draft, a pre-release
-// nor a test tag: a test release installs only when named.
+// latest is the highest release tag that is neither a draft nor a
+// pre-release: a beta or a test release installs only when named.
 func (u *Updater) latest(ctx context.Context) (string, error) {
 	out, err := u.gh().Read(ctx, "release", "list", "--repo", u.Repo, "--limit", "100", "--json", "tagName,isDraft,isPrerelease")
 	if err != nil {
