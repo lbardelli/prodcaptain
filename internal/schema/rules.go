@@ -690,7 +690,7 @@ func bfProfile(c *checker, n node) {
 // format left open are closed here.
 func profile1(c *checker, n node) {
 	c.profile(n, profileFormat{
-		keys:      []string{"version", "budgets", "models", "doc_triage_max_items", "runtime", "tasks", "devices", "ci"},
+		keys:      []string{"version", "budgets", "models", "doc_triage_max_items", "runtime", "tasks", "devices", "ci", "permissions"},
 		checkKeys: []string{"network", "skips", "runtime", "setup", "artifacts", "devices"},
 		roles:     allRoles,
 	})
@@ -703,6 +703,11 @@ func profile1(c *checker, n node) {
 	opt(n, "budgets", c.budgets)
 	opt(n, "models", c.models)
 	opt(n, "ci", c.ci)
+	// What the operator allowed (#332): downloads into ProdCaptain's folders.
+	opt(n, "permissions", func(v node) {
+		c.only(v, "downloads")
+		opt(v, "downloads", c.isBool)
+	})
 	opt(n, "doc_triage_max_items", count)
 	opt(n, "require_contract_approval", c.isBool)
 	opt(n, "identity_terms", c.nonblankList)
