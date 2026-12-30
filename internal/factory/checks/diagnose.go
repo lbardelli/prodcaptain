@@ -15,6 +15,7 @@ import (
 
 	"prodcaptain/internal/factory/prepare"
 	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
 )
 
@@ -67,7 +68,7 @@ type Diagnosis struct {
 func copyWorktree(ctx context.Context, home, project, worktree, patch string) (string, error) {
 	// Outside ProdCaptain's home: a check may not write a worktree that holds
 	// the run state.
-	dst, err := os.MkdirTemp("", "prodcaptain-"+project+"-diagnose-")
+	dst, err := os.MkdirTemp("", lima.DiagnosisPrefix(project))
 	if err != nil {
 		return "", err
 	}

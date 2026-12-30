@@ -280,6 +280,12 @@ func TestDiagnoseRunsVMAndDeviceChecksInTheRunEnvironment(t *testing.T) {
 		if got := vm.State(t); got != lima.StatusStopped {
 			t.Errorf("the VM is %q after the diagnosis; want it stopped", got)
 		}
+		// Nor may a copy left in the VM make its probe refuse the next one.
+		if !slices.ContainsFunc(vm.Calls(t), func(c string) bool {
+			return strings.Contains(c, "sudo find ") && strings.Contains(c, "-name prodcaptain-demo-diagnose-* ! -name prodcaptain-demo-diagnose-")
+		}) {
+			t.Errorf("calls = %q; want the copies of earlier diagnoses removed from the VM", vm.Calls(t))
+		}
 	})
 	t.Run("device", func(t *testing.T) {
 		t.Parallel()

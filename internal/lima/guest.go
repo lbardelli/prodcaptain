@@ -225,9 +225,28 @@ func (v VM) SyncClean(ctx context.Context, worktree string, out io.Writer) error
 	return nil
 }
 
-// prepare makes the worktree's copy at its path in the guest, runner's.
+// diagnosisMark ends DiagnosisPrefix.
+const diagnosisMark = "-diagnose-"
+
+// DiagnosisPrefix starts the name of the folder that holds the copy of the
+// worktree a diagnosis of project works on, each time another folder.
+func DiagnosisPrefix(project string) string { return "prodcaptain-" + project + diagnosisMark }
+
+// prepare makes the worktree's copy at its path in the guest, runner's. For
+// a diagnosis's copy, it first removes those earlier diagnoses left beside
+// it, also one that crashed: the probe refuses a guest that holds other
+// folders there. The VM has one user at a time, so none is in use.
 func (v VM) prepare(ctx context.Context, dir string, out io.Writer) error {
-	return v.Root(ctx, out, "sudo", "install", "-d", "-o", runnerUser, "-g", runnerUser, dir)
+	if err := v.Root(ctx, out, "sudo", "install", "-d", "-o", runnerUser, "-g", runnerUser, dir); err != nil {
+		return err
+	}
+	base := filepath.Base(dir)
+	at := strings.LastIndex(base, diagnosisMark)
+	if at < 0 || !strings.HasPrefix(base, "prodcaptain-") {
+		return nil
+	}
+	return v.Root(ctx, out, "sudo", "find", filepath.Dir(dir), "-mindepth", "1", "-maxdepth", "1", "-type", "d",
+		"-name", base[:at]+diagnosisMark+"*", "!", "-name", base, "-exec", "rm", "-rf", "--", "{}", "+")
 }
 
 // Sync sends the worktree's files (SyncFiles) to the same path in the guest.
