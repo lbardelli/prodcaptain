@@ -186,32 +186,49 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 			outPath := filepath.Join(dir, c.ID+".out")
 			spec := specs[c.ID]
 			end := func() {}
+			var refused *lima.Refusal
 			if len(c.Devices) > 0 {
 				// A mobile check reaches the run's devices through its
 				// check service, with a grant of its own (ADR-025).
 				svc := serviceFor(in.RunDir)
 				if svc == nil {
-					return blocked(&lima.Refusal{Reason: "the mobile check " + c.ID + " can't run: the run's check service, which runs its device operations, is not running",
-						Next: "read the driver's log for why the check service could not start"}), nil
+					refused = &lima.Refusal{Reason: "the mobile check " + c.ID + " can't run: the run's check service, which runs its device operations, is not running",
+						Next: "read the driver's log for why the check service could not start"}
+				} else {
+					env, stop, err := svc.checkGrant(c)
+					if err != nil {
+						return steps.Result{}, err
+					}
+					end = stop
+					spec.Sockets, spec.Env = slices.Clone(spec.Sockets), slices.Clone(spec.Env)
+					mobileSpec(&spec, svc.socket, env)
 				}
-				env, stop, err := svc.checkGrant(c)
-				if err != nil {
-					return steps.Result{}, err
-				}
-				end = stop
-				spec.Sockets, spec.Env = slices.Clone(spec.Sockets), slices.Clone(spec.Env)
-				mobileSpec(&spec, svc.socket, env)
 			}
-			got, err := r.certifyOne(ctx, tr, c, tasks, spec, outPath)
-			end()
-			if ref, ok := isRefusal(err); ok {
-				// A check that can't run is never a pass, nor its failure.
-				return blocked(ref), nil
+			var got ran
+			var err error
+			if refused == nil {
+				got, err = r.certifyOne(ctx, tr, c, tasks, spec, outPath)
+				end()
+				if ref, ok := isRefusal(err); ok {
+					refused, err = ref, nil
+				}
 			}
 			if err != nil {
 				return steps.Result{}, err
 			}
-			if len(c.Artifacts) > 0 {
+			if refused != nil {
+				if required[c.ID] {
+					// A required check that can't run is never a pass, nor its
+					// failure: the run parks.
+					return blocked(refused), nil
+				}
+				// An optional one is recorded not run, with its reason, and
+				// holds nothing (#332).
+				if got, err = notRun(outPath, refused.Reason); err != nil {
+					return steps.Result{}, err
+				}
+			}
+			if len(c.Artifacts) > 0 && refused == nil {
 				var s *lima.Session
 				if c.Runtime {
 					if s, err = tr.vm(); err != nil {
@@ -230,6 +247,9 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 			// Its skipped tests (#289): unknown when its setup failed, as
 			// the check didn't run.
 			skips := gotest.Unknown("the check didn't run, as its setup failed")
+			if refused != nil {
+				skips = gotest.Unknown("the check didn't run")
+			}
 			if got.skips != nil {
 				skips = *got.skips
 			}
@@ -467,6 +487,7 @@ const (
 	stateMissing = "missing"
 	stateStale   = "stale"
 	stateFailed  = "failed"
+	stateNotRun  = "not run"
 )
 
 // Finding is one required check as checks.require found it.
@@ -491,6 +512,9 @@ type Finding struct {
 	Skipped *gotest.Skips `json:"-"`
 }
 
+// NotRun reports whether the check couldn't run on the tree (#332).
+func (f Finding) NotRun() bool { return f.State == stateNotRun }
+
 // Passed reports whether the check passed, or is NOT_APPLICABLE, on the tree.
 func (f Finding) Passed() bool { return f.State == statePass }
 
@@ -505,6 +529,12 @@ func (f Finding) Line() string {
 	switch {
 	case f.State == statePass:
 		text += ": " + f.Status
+	case f.State == stateNotRun:
+		// Never a pass: shown as not run, with why (#332).
+		text += ": not run (" + f.Detail + ")"
+		if f.Optional {
+			text += "; it is optional and holds nothing"
+		}
 	case f.Detail == "":
 		text += ": " + f.State
 	default:
@@ -690,11 +720,17 @@ type Recorded struct {
 	Status  string        `json:"status"`
 	Skipped *gotest.Skips `json:"skipped,omitempty"`
 	Log     string        `json:"log,omitempty"`
+	// Reason is why a NOT_RUN check did not run.
+	Reason string `json:"reason,omitempty"`
 }
 
-// Line is the check on one line: its ID and status, then its skipped tests.
+// Line is the check on one line: its ID and status (a check that could not
+// run as "not run (<reason>)"), then its skipped tests.
 func (r Recorded) Line() string {
 	text := r.ID + ": " + r.Status
+	if r.Status == StatusNotRun {
+		text = r.ID + ": not run (" + r.Reason + ")"
+	}
 	if r.Skipped != nil {
 		text += "; " + r.Skipped.String()
 	}
@@ -734,7 +770,11 @@ func LastCertified(runDir string) (string, []Recorded) {
 			continue
 		}
 		f := find(runDir, tree, res.ID, res.ProfileSHA256)
-		out = append(out, Recorded{ID: res.ID, Status: res.Status, Skipped: f.Skipped, Log: f.Log})
+		rec := Recorded{ID: res.ID, Status: res.Status, Skipped: f.Skipped, Log: f.Log}
+		if res.Status == StatusNotRun {
+			rec.Reason = notRunReason(runDir, res)
+		}
+		out = append(out, rec)
 	}
 	slices.SortStableFunc(out, func(a, b Recorded) int {
 		switch {
@@ -773,6 +813,8 @@ func find(runDir, tree, id, profileSHA string) Finding {
 		f.State, f.Detail = stateStale, fmt.Sprintf("it ran under the profile with sha256 %s, and the profile is now %s, so the check may not be the one that ran", res.ProfileSHA256, profileSHA)
 	case res.Status == StatusPass || res.Status == StatusNotApplicable:
 		f.State, f.Status = statePass, res.Status
+	case res.Status == StatusNotRun:
+		f.State, f.Detail = stateNotRun, notRunReason(runDir, res)
 	default:
 		f.State, f.Detail = stateFailed, "its status is "+res.Status
 	}

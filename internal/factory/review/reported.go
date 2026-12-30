@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
@@ -75,6 +76,8 @@ func (p Reported) Line() string {
 	case p.Outcome == nil:
 	case *p.Outcome == ProblemFinding:
 		outcome = "made a finding: " + oneLine(p.Reason)
+	case *p.Outcome == problemNotRun:
+		outcome = "not run, and holds nothing: " + oneLine(p.Reason)
 	default:
 		outcome = "rejected: " + oneLine(p.Reason)
 	}
@@ -95,6 +98,49 @@ func (s Reports) pending() []Reported {
 		}
 	}
 	return out
+}
+
+// problemNotRun is the outcome, in memory only, of a reported problem that
+// names an optional check that couldn't run: the readiness comment shows it,
+// and it needs no review (#332).
+const problemNotRun = "not_run"
+
+// markNotRun gives each pending problem that names an optional check found
+// not run on the head's tree the outcome problemNotRun, with the check's
+// reason. A problem that names no such check keeps waiting for a review.
+func (s *Reports) markNotRun(found []checks.Finding) {
+	for i := range s.Problems {
+		p := &s.Problems[i]
+		if p.Outcome != nil {
+			continue
+		}
+		for _, f := range found {
+			if !f.Optional || !f.NotRun() || !namesID(p.Problem, f.ID) {
+				continue
+			}
+			o := problemNotRun
+			p.Outcome, p.Reason = &o, "optional check `"+f.ID+"`: "+f.Detail
+			break
+		}
+	}
+}
+
+// namesID reports whether text names the check id as a word of its own.
+func namesID(text, id string) bool {
+	for from := 0; ; {
+		i := strings.Index(text[from:], id)
+		if i < 0 {
+			return false
+		}
+		start, end := from+i, from+i+len(id)
+		word := func(b byte) bool {
+			return b == '_' || b == '-' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+		}
+		if (start == 0 || !word(text[start-1])) && (end == len(text) || !word(text[end])) {
+			return true
+		}
+		from = end
+	}
 }
 
 // ImplementationOrigin is the step the implementation's handoff reports from.

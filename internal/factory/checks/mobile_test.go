@@ -159,3 +159,53 @@ func TestMobileCheckGrantAndServicePorts(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// An optional mobile check whose run has no check service is recorded as not
+// run, with its reason, and holds nothing: the step succeeds, no required check
+// failed, and the record is never a pass (#332).
+func TestOptionalCheckThatCannotRunIsNotRun(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.mobileProfile(t)
+	path := filepath.Join(f.home, "projects", "demo.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, strings.Replace(string(data), `"required": true`, `"required": false`, 1))
+	f.withLimactl(t)
+	f.withSSH(t)
+	f.r.Exe = stub(t, passthrough)
+
+	res, err := f.r.Run(context.Background(), f.in)
+	if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["failed"] != "0" || res.Captures["failed_ids"] != "" {
+		t.Fatalf("certification of an optional check that can't run: %+v, %v; want ok, with no failure", res, err)
+	}
+	found, _, err := f.r.Certify(f.in.RunDir, res.Captures["tree_sha"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range found {
+		if x.ID != "ios-smoke" {
+			continue
+		}
+		if !x.NotRun() || x.Passed() || !x.Optional || !strings.Contains(x.Detail, "check service") {
+			t.Errorf("the optional check: %+v; want it not run, with its reason, and never passed", x)
+		}
+		if line := x.Line(); !strings.Contains(line, "not run (") || !strings.Contains(line, "holds nothing") {
+			t.Errorf("its line %q; want it shown as not run", line)
+		}
+		_, recorded := LastCertified(f.in.RunDir)
+		for _, r := range recorded {
+			if r.ID == "ios-smoke" {
+				if line := r.Line(); !strings.Contains(line, "ios-smoke: not run (") || !strings.Contains(line, "check service") {
+					t.Errorf("recorded line %q; want not run with its reason", line)
+				}
+				return
+			}
+		}
+		t.Errorf("ios-smoke not recorded: %+v", recorded)
+		return
+	}
+	t.Errorf("no finding for ios-smoke in %+v", found)
+}

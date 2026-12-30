@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/fetch"
@@ -201,5 +202,33 @@ func TestNothingReported(t *testing.T) {
 	var s Reports
 	if json.Unmarshal([]byte(`{"problems":[]}`), &s) != nil || len(s.pending()) != 0 {
 		t.Error("an empty record has a pending problem")
+	}
+}
+
+// A problem a fix step reported that names an optional check found not run
+// needs no review's outcome and is listed as not run; one that names a
+// required check, a check that ran, or no check keeps waiting (#332).
+func TestMarkNotRun(t *testing.T) {
+	t.Parallel()
+	s := Reports{Problems: []Reported{
+		{ID: "P-1", From: "remediation cycle 1", Problem: "the check `gradle-build` could not download its wrapper"},
+		{ID: "P-2", From: "remediation cycle 1", Problem: "the check gradle-build-extra failed"},
+		{ID: "P-3", From: "remediation cycle 1", Problem: "the check unit failed to run"},
+		{ID: "P-4", From: "remediation cycle 1", Problem: "the check ui-tests could not run"},
+	}}
+	s.markNotRun([]checks.Finding{
+		{ID: "gradle-build", State: "not run", Detail: "no network", Optional: true},
+		{ID: "unit", State: "not run", Detail: "tool missing"},
+		{ID: "ui-tests", State: "pass", Optional: true},
+	})
+	var left []string
+	for _, p := range s.pending() {
+		left = append(left, p.ID)
+	}
+	if strings.Join(left, " ") != "P-2 P-3 P-4" {
+		t.Errorf("pending problems %v; want only P-1 given its outcome", left)
+	}
+	if line := s.Problems[0].Line(); !strings.Contains(line, "not run, and holds nothing: optional check `gradle-build`: no network") {
+		t.Errorf("the problem's line %q; want it shown as not run with the reason", line)
 	}
 }

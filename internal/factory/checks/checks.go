@@ -36,6 +36,9 @@ const (
 	StatusPass          = "PASS"
 	StatusFail          = "FAIL"
 	StatusNotApplicable = "NOT_APPLICABLE"
+	// StatusNotRun is a check that could not run, such as an optional one
+	// whose tool is missing: never a pass, and never a failure of the code.
+	StatusNotRun = "NOT_RUN"
 )
 
 // The folders of a run that hold check records.
@@ -345,4 +348,34 @@ func readResult(runDir, path string) (Result, error) {
 	}
 	err = json.NewDecoder(bytes.NewReader(data)).Decode(&res)
 	return res, err
+}
+
+// notRun is the outcome of a check that could not run, here a refusal to run
+// it: its reason is the check's whole log, so the record shows it, and the
+// check is neither a pass nor a failure of the project's code (#332).
+func notRun(outPath, reason string) (ran, error) {
+	reason = strings.Join(strings.Fields(reason), " ")
+	if err := os.WriteFile(outPath, []byte(notRunPrefix+reason+"\n"), 0o600); err != nil {
+		return ran{}, err
+	}
+	return ran{status: StatusNotRun, next: reason}, nil
+}
+
+const notRunPrefix = "prodcaptain: not run: "
+
+// notRunReason is why a check recorded NOT_RUN did not run: its log's text.
+func notRunReason(runDir string, res Result) string {
+	const none = "no reason recorded"
+	if res.OutputTailPath == nil {
+		return none
+	}
+	rel, err := filepath.Rel(runDir, *res.OutputTailPath)
+	if err != nil || !filepath.IsLocal(rel) {
+		return none
+	}
+	data, err := os.ReadFile(filepath.Join(runDir, rel)) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return none
+	}
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(data)), strings.TrimSpace(notRunPrefix)))
 }
