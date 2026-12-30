@@ -158,6 +158,29 @@ describe('command table', () => {
     assert.throws(() => match(['setup', '--fix'], { allow: 'downloads' }), Refusal, 'no other option');
   });
 
+  // Issue 350 (J1.7): the setup view reads `setup --review`, and its buttons
+  // run Diagnose, Stop and the answer Allow downloads with its fix; no other
+  // form of setup is the extension's.
+  it("sends the setup view's buttons, and refuses any other form of setup", () => {
+    assert.deepEqual(toArgv(request('setup-review')), ['setup', '--review', '--json']);
+    assert.deepEqual(toArgv(match(['setup', '--diagnose'])), ['setup', '--diagnose', '--json']);
+    assert.deepEqual(toArgv(match(['setup', '--stop'])), ['setup', '--stop', '--json']);
+    assert.deepEqual(toArgv(match(['setup', '--allow=downloads', '--fix'], { for: 'r1' })), ['setup', '--allow=downloads', '--fix', '--for=r1', '--json']);
+    assert.deepEqual(toArgv(match(['setup', '--allow=downloads', '--fix'])), ['setup', '--allow=downloads', '--fix', '--json']);
+    for (const argv of [
+      ['setup', '--allow=downloads'],
+      ['setup', '--deny=downloads'],
+      ['setup', '--allow=accounts', '--fix'],
+      ['setup', '--confirm=unit'],
+      ['setup', '--undo=temp-folder'],
+      ['setup', '--diagnose', '--fix'],
+    ]) {
+      assert.throws(() => match(argv), Refusal, JSON.stringify(argv));
+    }
+    assert.throws(() => match(['setup', '--diagnose'], { for: 'r1' }), Refusal, 'Diagnose takes no option');
+    assert.throws(() => match(['setup', '--stop'], { for: 'r1' }), Refusal, 'Stop takes no option');
+  });
+
   // Issue 289 (J3.10): the outcome of a criterion not confirmed, its note one
   // element whatever it holds; only confirmed or not-met.
   it('sends the outcome of a criterion with its note as one option, and refuses any other outcome', () => {

@@ -518,6 +518,40 @@ func TestWatchConfigChanged(t *testing.T) {
 	w.changed(t, WatchConfigChanged, "the linked settings were edited")
 }
 
+// #350: setup_changed when a project's setup file, or the record of a
+// diagnosis or fix at work, is created, changed or removed, so the setup
+// view shows which check it is on; not for their locks.
+func TestWatchSetupChanged(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	setup := filepath.Join(home, "setup")
+	working := filepath.Join(setup, "working")
+	if err := os.MkdirAll(working, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w := startWatch(t, home)
+	w.quiet(t, "start")
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(setup, "demo.json"), `{"version": 1, "requirements": []}`)
+	w.changed(t, WatchSetupChanged, "a setup file was created")
+	write(filepath.Join(working, "demo.json"), `{"form": "diagnose", "check": "unit"}`)
+	w.changed(t, WatchSetupChanged, "a diagnosis started")
+	write(filepath.Join(working, "demo.json"), `{"form": "diagnose", "check": "integration-tests"}`)
+	w.changed(t, WatchSetupChanged, "the diagnosis moved on to another check")
+	write(filepath.Join(working, "demo.json.lock"), "")
+	write(filepath.Join(setup, "demo.json.lock"), "")
+	w.quiet(t, "a lock was taken")
+	if err := os.Remove(filepath.Join(working, "demo.json")); err != nil {
+		t.Fatal(err)
+	}
+	w.changed(t, WatchSetupChanged, "the diagnosis ended")
+}
+
 // watchDeadline bounds each wait on a watch process, so a test that watch
 // fails ends with a message instead of hanging.
 const watchDeadline = 20 * time.Second

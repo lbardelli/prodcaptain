@@ -21,8 +21,8 @@ var fixWait = struct{ poll, timeout time.Duration }{5 * time.Second, 30 * time.M
 // progress in the project, it makes every repair the permissions allow, asks
 // one plain question for each outstanding requirement, runs the affected
 // checks again, and continues the deliveries that waited for a requirement
-// now met.
-func (a *app) fixCommand(home string, p *profile.Profile, worktree, forRun, runDir string) (any, error) {
+// now met. w records which check it is on, and the run it waits for (#350).
+func (a *app) fixCommand(ctx context.Context, w *checks.Worker, home string, p *profile.Profile, worktree, forRun, runDir string) (any, error) {
 	var block *checks.SetupBlock
 	var blocked runs.Info
 	if forRun != "" {
@@ -38,16 +38,23 @@ func (a *app) fixCommand(home string, p *profile.Profile, worktree, forRun, runD
 		blocked = info
 		a.text("Run %s is blocked on setup: %s", forRun, block.Reason)
 	}
-	err := checks.WaitIdle(context.Background(), home, worktree, fixWait.poll, fixWait.timeout, func(run string) {
+	err := checks.WaitIdle(ctx, home, worktree, fixWait.poll, fixWait.timeout, func(run string) {
+		w.Waiting(run)
 		a.text("Run %s is in progress in this project: the fix waits until it finishes.", run)
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, err
+		}
 		return nil, errf(KindRunActive, "%v", err)
 	}
-	rep, err := (checks.Runner{Getenv: a.env.getenv}).Fix(context.Background(), checks.DiagnoseOptions{Home: home, Profile: p, Worktree: worktree, For: forRun, RunDir: runDir})
+	rep, err := (checks.Runner{Getenv: a.env.getenv}).Fix(ctx, checks.DiagnoseOptions{Home: home, Profile: p, Worktree: worktree, For: forRun, RunDir: runDir, Progress: w.Progress})
 	if err != nil {
 		return nil, err
 	}
+	// The repairs and questions are made: what is left continues the
+	// deliveries, and is no longer the fix's work to stop.
+	w.Done()
 	a.diagnosisText(rep.Diagnosis)
 	for _, f := range rep.Fixed {
 		a.text("Fixed: %s can run now (ProdCaptain's repair %s).", f.ID, f.Repair)

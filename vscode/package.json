@@ -71,6 +71,11 @@
         "category": "ProdCaptain"
       },
       {
+        "command": "prodcaptain.reviewSetup",
+        "title": "Review Setup",
+        "category": "ProdCaptain"
+      },
+      {
         "command": "prodcaptain.openRun",
         "title": "Open a Run",
         "category": "ProdCaptain"

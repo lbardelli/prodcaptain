@@ -46,7 +46,7 @@ Two VS Code facts still apply:
 
 - **The CLI is the only API.** The extension runs `prodcaptain <command> --json` for every read and every action. Each command returns the JSON envelope `{"v":1, run_id?, result | error{kind, message, next?}}`.
 - **Go builds the view models** in `internal/app`. They include Home and the sidebar (`prodcaptain home --json`), and the run graph with the actions allowed now (`prodcaptain status <run> --json --graph`). They also include Config, doctor and the GitHub pickers. The webview only places and draws them.
-- **`prodcaptain watch --json` streams changes.** It writes one JSON object per line: `runs_changed`, `run_event` and `config_changed`.
+- **`prodcaptain watch --json` streams changes.** It writes one JSON object per line: `runs_changed`, `run_event`, `config_changed` and, since #350, `setup_changed`.
   - It polls the run folders every 1 s, and tails the `events.jsonl` of every run that has not ended every 250 ms.
   - It reads no input and accepts no requests.
   - It writes nothing, and exits when its stdin closes or its parent dies.

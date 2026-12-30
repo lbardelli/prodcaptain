@@ -165,6 +165,9 @@ type DiagnoseOptions struct {
 	// saved patch, when it has one, is applied on the copy.
 	For    string
 	RunDir string
+	// Progress, when set, is told each check before it runs: its ID, and
+	// that it is the n-th of of (#350).
+	Progress func(check string, n, of int)
 }
 
 // Diagnose runs each check of the profile on a copy of the code and says
@@ -221,15 +224,31 @@ func (r Runner) diagnoseSome(ctx context.Context, o DiagnoseOptions, only []stri
 	}
 	defer closeEnv()
 	d := Diagnosis{At: time.Now().UTC(), For: o.For, Checks: []CheckDiagnosis{}}
+	of := 0
+	for _, c := range list {
+		if selected(c) {
+			of++
+		}
+	}
 	for _, c := range list {
 		if !selected(c) {
 			continue
+		}
+		// Stopped (`setup --stop`): no check counts, and nothing is saved.
+		if err := ctx.Err(); err != nil {
+			return Diagnosis{}, err
+		}
+		if o.Progress != nil {
+			o.Progress(c.ID, len(d.Checks)+1, of)
 		}
 		cd, err := r.diagnoseOne(ctx, o, dir, plan, perm, env, c)
 		if err != nil {
 			return Diagnosis{}, err
 		}
 		d.Checks = append(d.Checks, cd)
+	}
+	if err := ctx.Err(); err != nil {
+		return Diagnosis{}, err
 	}
 	d.Uncovered = Uncovered(o.Worktree, list, tasksOf(o.Profile))
 	return d, nil

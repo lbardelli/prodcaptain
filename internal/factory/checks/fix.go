@@ -151,12 +151,18 @@ func (r Runner) Fix(ctx context.Context, o DiagnoseOptions) (FixReport, error) {
 			continue
 		}
 		answer := "do it, then run `prodcaptain setup --fix` again"
-		if strings.Contains(c.Next, "setup --allow=downloads") {
+		if NeedsDownloads(c.Next) {
 			answer = "answer yes with `prodcaptain setup --allow=downloads`, or no by leaving it"
 		}
 		rep.Questions = append(rep.Questions, Question{Checks: []string{c.ID}, Text: text, Answer: answer})
 	}
 	return rep, nil
+}
+
+// NeedsDownloads reports whether what resolves a check, or a requirement's
+// sentence, is the operator's answer to allow downloads.
+func NeedsDownloads(text string) bool {
+	return strings.Contains(text, "setup --allow=downloads")
 }
 
 // RunInProgress is the run that holds the project's worktree and may still

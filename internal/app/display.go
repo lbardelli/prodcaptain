@@ -115,6 +115,9 @@ type mainAction struct {
 	// Check is the check mainAddCheck's form starts with, when the project's
 	// last setup run found one (J1.4).
 	Check *checkPrefill `json:"check,omitempty"`
+	// Question is the check whose outstanding requirement mainAnswerSetup
+	// opens the setup view at (#350).
+	Question string `json:"question,omitempty"`
 }
 
 // nextAction is one action a completed run hands off to (J1b.8): Start a run

@@ -28,9 +28,17 @@ export function Home({ view, send: post, navigate, openProject }: { view: HomeVi
               : 'No project in this folder'}
           </p>
         </div>
-        <button className="primary start-a-run" onClick={() => navigate({ screen: 'start' })}>
-          Start a run
-        </button>
+        <div className="row-actions">
+          {project ? (
+            // The project's setup, inside Settings (J1.7, issue 350).
+            <button className="review-setup" onClick={() => navigate({ screen: 'settings', view: 'setup' })}>
+              Review setup
+            </button>
+          ) : null}
+          <button className="primary start-a-run" onClick={() => navigate({ screen: 'start' })}>
+            Start a run
+          </button>
+        </div>
       </header>
       <div className="page">
         {!project && view.setup ? (
@@ -263,8 +271,9 @@ export function MainButton({ row, pending, send, open, navigate, onAddCheck }: {
     );
   }
   // A run blocked on contract approvals: Review and approve n documents, or
-  // the gate of the run that already approves them (J11.3).
-  if (main.argv || main.id === 'open_gate') {
+  // the gate of the run that already approves them (J11.3); a delivery
+  // pending on a requirement: the setup view at its question (J5.7, issue 350).
+  if (main.argv || main.id === 'open_gate' || main.id === 'answer_setup') {
     return (
       <button className="primary main-action" data-main={main.id} disabled={!!main.argv && pending} onClick={() => contractsMain(main, send, navigate)}>
         {main.label}

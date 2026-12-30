@@ -16,7 +16,7 @@ import { App } from '../../webview/App';
 import { Sidebar } from '../../webview/Sidebar';
 import { place } from '../../webview/layout';
 import { runTime } from '../../webview/Run';
-import type { Action, ConfigView, ContractsView, Envelope, HomeView, JourneyMain, MainAction, NextAction, PanelMessage, Route, RunRow, RunView, SecretFinding, SidebarMessage, ViewState, WebviewMessage } from '../../webview/protocol';
+import type { Action, ConfigView, ContractsView, Envelope, HomeView, JourneyMain, MainAction, NextAction, PanelMessage, Route, RunRow, RunView, SecretFinding, SetupView, SidebarMessage, ViewState, WebviewMessage } from '../../webview/protocol';
 
 // The recorded view models, from out/test/unit.
 const viewModels = join(__dirname, '..', '..', '..', '..', 'testdata', 'viewmodels');
@@ -3316,6 +3316,286 @@ describe('webview', function () {
       const sent = actions(m);
       assert.deepEqual(sent, [{ type: 'action', argv }]);
       assert.deepEqual(spawned(sent[0]), [...argv, '--json']);
+    });
+  });
+
+  // Issue 350 (J1.7, J5.7): the project's setup view, inside Settings, as
+  // `prodcaptain setup --review --json` gives it, for three neutral stacks.
+  describe('Setup view', () => {
+    const buttons = (over: Partial<Record<'diagnose' | 'fix', { available: boolean; when?: string }>> = {}, stop = false): SetupView['buttons'] => [
+      { id: 'diagnose', label: 'Diagnose', argv: ['setup', '--diagnose'], available: true, ...over.diagnose },
+      { id: 'fix', label: 'Fix', argv: ['setup', '--fix'], available: true, ...over.fix },
+      ...(stop ? [{ id: 'stop', label: 'Stop', argv: ['setup', '--stop'], available: true }] : []),
+    ];
+    const notAllowed = [{ id: 'downloads', allowed: false, text: 'ProdCaptain downloads nothing for this project until you allow it.' }];
+    // A Python project in a fresh check environment: never diagnosed, and a
+    // delivery waits for downloads.
+    const python: SetupView = {
+      project: 'py-notes',
+      permissions: notAllowed,
+      worked_out: [
+        { text: 'python 3.12', source: '.python-version' },
+        { text: 'prepare with `pip install -r requirements.txt`', source: "the project's own documented command" },
+      ],
+      repairs: [],
+      missing: [
+        {
+          text: "pip can't download the project's packages; allow downloads with `prodcaptain setup --allow=downloads`.",
+          check: 'pytest',
+          deliveries: [{ run: 'run-py-1', issue: '12', since: '2026-12-29T10:00:00Z' }],
+          answers: [
+            { id: 'allow_downloads', label: 'Allow downloads', argv: ['setup', '--allow=downloads', '--fix'], params: { for: 'run-py-1' }, available: true },
+            { id: 'check_again', label: 'Check again', argv: ['setup', '--fix'], params: { for: 'run-py-1' }, available: true },
+          ],
+        },
+      ],
+      proposals: [],
+      diagnosis: null,
+      working: null,
+      buttons: buttons(),
+    };
+    // A Go project after a toolchain upgrade: its saved repair depended on
+    // the old version, and a fix is on its first check now.
+    const working = 'When the fix at work ends, or once you stop it.';
+    const golang: SetupView = {
+      project: 'go-desk',
+      permissions: [{ id: 'downloads', allowed: true, text: 'ProdCaptain may download tools, packages and dependencies into its own folders for this project.' }],
+      worked_out: [{ text: 'go 1.27.5', source: 'go.mod' }],
+      repairs: [{ id: 'stale-build-files', run: 'run-go-3', at: '2026-12-20T09:00:00Z', versions: 'go1.27.4', text: 'removed build files git ignores that were made for another folder' }],
+      missing: [],
+      proposals: [{ check: 'go-test', text: 'Write the cache under $TMPDIR.', from: 'go test ./...', command: 'GOCACHE=$TMPDIR/go go test ./...' }],
+      diagnosis: {
+        at: '2026-12-29T09:00:00Z',
+        checks: [
+          { id: 'go-test', required: true, state: 'repairable', reason: 'the build files were made by go1.27.4, before the toolchain upgrade', repair: 'stale-build-files' },
+          { id: 'go-vet', required: true, state: 'ready', reason: 'it ran and passed' },
+        ],
+        uncovered: [{ id: 'integration', command: 'go test -tags=integration ./...', runner: 'go', source: 'Makefile', why: 'No check runs the integration suite.' }],
+      },
+      working: { form: 'fix', check: 'go-test', n: 1, of: 2, since: '2026-12-29T09:05:00Z' },
+      buttons: buttons({ diagnose: { available: false, when: working }, fix: { available: false, when: working } }, true),
+    };
+    // A mobile project whose verifier is unavailable: the iOS simulator is
+    // missing for two deliveries, and a run is in progress.
+    const busy = 'When run run-busy finishes: a fix waits while a run is in progress in the project.';
+    const mobile: SetupView = {
+      project: 'tide-app',
+      permissions: notAllowed,
+      worked_out: [],
+      repairs: [],
+      missing: [
+        {
+          text: 'The iOS simulator is not available; install Xcode and run its first launch.',
+          check: 'ios-ui',
+          deliveries: [
+            { run: 'run-m-1', since: '2026-12-27T08:00:00Z' },
+            { run: 'run-m-2', issue: '44', since: '2026-12-28T08:00:00Z' },
+          ],
+          answers: [{ id: 'check_again', label: 'Done: check again', argv: ['setup', '--fix'], available: false, when: busy }],
+        },
+      ],
+      proposals: [],
+      diagnosis: {
+        at: '2026-12-28T07:00:00Z',
+        checks: [
+          { id: 'ios-ui', required: true, state: 'operator', reason: 'the iOS simulator is not available', next: 'install Xcode and run its first launch' },
+          { id: 'android-ui', required: false, state: 'ready', reason: 'it ran and passed' },
+        ],
+        uncovered: [],
+      },
+      working: null,
+      run_in_progress: 'run-busy',
+      buttons: buttons({ fix: { available: false, when: busy } }),
+    };
+
+    function showSetup(view: SetupView, question?: string): Mounted {
+      const m = mount();
+      const route: Route = question ? { screen: 'settings', view: 'setup', question } : { screen: 'settings', view: 'setup' };
+      deliver({ type: 'snapshot', route, envelope: { v: 1, result: view } });
+      return m;
+    }
+    const button = (m: Mounted, selector: string) => m.container.querySelector(selector) as HTMLButtonElement | null;
+
+    for (const [stack, view] of [
+      ['Python', python],
+      ['Go', golang],
+      ['mobile', mobile],
+    ] as const) {
+      it(`shows the last known setup of a ${stack} project at once, inside Settings, and runs no check until asked`, () => {
+        const m = showSetup(view);
+        assert.equal(m.container.querySelector('[data-view="setup"] h1')?.textContent, 'Settings', 'inside Settings, no new screen');
+        assert.equal(actions(m).length, 0, 'opening it runs nothing');
+        const text = m.container.textContent ?? '';
+        assert.equal(text.includes(view.project), true, 'the project');
+        for (const p of view.permissions) {
+          assert.equal(m.container.querySelector(`[data-permission="${p.id}"]`)?.getAttribute('data-allowed'), String(p.allowed), p.id);
+        }
+        for (const w of view.worked_out) {
+          assert.equal(text.includes(w.source), true, `where ${w.text} comes from`);
+        }
+        if (view.diagnosis) {
+          assert.deepEqual(
+            all(m, '.setup-results [data-check]').map((c) => `${c.getAttribute('data-check')}:${c.getAttribute('data-state')}`),
+            view.diagnosis.checks.map((c) => `${c.id}:${c.state}`),
+          );
+        } else {
+          assert.equal(m.container.querySelector('.no-diagnosis') !== null, true, 'never diagnosed, and it says so');
+        }
+        // Each outstanding requirement as its question, with the deliveries waiting for it and its answers.
+        assert.deepEqual(
+          all(m, '.question').map((q) => q.getAttribute('data-check')),
+          view.missing.map((q) => q.check),
+        );
+        for (const q of view.missing) {
+          const at = `.question[data-check="${q.check}"]`;
+          assert.equal(m.container.querySelector(`${at} .question-text`)?.textContent, q.text);
+          assert.deepEqual(
+            all(m, `${at} [data-run]`).map((d) => d.getAttribute('data-run')),
+            q.deliveries.map((d) => d.run),
+          );
+          assert.deepEqual(
+            all(m, `${at} [data-answer]`).map((b) => b.textContent),
+            q.answers.map((a) => a.label),
+          );
+        }
+        // Go's buttons, each enabled only when Go makes it available.
+        assert.deepEqual(
+          all(m, '.setup-buttons button').map((b) => `${b.getAttribute('data-button')}:${(b as HTMLButtonElement).disabled ? 'held' : 'on'}`),
+          view.buttons.map((b) => `${b.id}:${b.available ? 'on' : 'held'}`),
+        );
+        // One blue button (ADR-017): the first question's first answer, else Fix.
+        assert.deepEqual(
+          all(m, '[data-view="setup"] button.primary').map((b) => b.getAttribute('data-answer') ?? b.getAttribute('data-button')),
+          [view.missing[0]?.answers[0].id ?? 'fix'],
+        );
+      });
+    }
+
+    // A prodcaptain that gives a list as null, as one did for a fresh
+    // project's repairs, draws it as empty and keeps the panel drawn.
+    it('draws a setup whose lists are null as empty, and keeps the panel', () => {
+      const nulls = {
+        ...python,
+        repairs: null,
+        worked_out: null,
+        proposals: null,
+        missing: [{ ...python.missing[0], deliveries: null }],
+        diagnosis: { at: '2026-12-29T09:00:00Z', checks: null, uncovered: null },
+      } as unknown as SetupView;
+      const m = showSetup(nulls);
+      assert.equal(m.container.querySelector('main[data-view="panel"] [data-view="setup"]') !== null, true, 'the view is drawn');
+      assert.equal(m.container.querySelector('.question[data-check="pytest"] .deliveries')?.textContent?.includes('No delivery waits'), true);
+      assert.equal(all(m, '.setup-results [data-check]').length, 0);
+    });
+
+    it('runs Diagnose and Fix with their setup commands, and holds them while one works', () => {
+      const m = showSetup(python);
+      click(button(m, '[data-button="diagnose"]')!);
+      assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['setup', '--diagnose', '--json']);
+      // While Diagnose works, nothing else starts.
+      assert.equal(button(m, '[data-button="fix"]')?.disabled, true, 'Fix is held while Diagnose works');
+      deliver({ type: 'result', envelope: { v: 1, result: python }, id: lastActionId(m) });
+      click(button(m, '[data-button="fix"]')!);
+      assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['setup', '--fix', '--json']);
+    });
+
+    it('shows which check the work is on, offers Stop, and says when a held button will be available', () => {
+      const m = showSetup(golang);
+      assert.equal(m.container.querySelector('.setup-working')?.textContent?.includes('Fixing: check go-test, 1 of 2.'), true, m.container.querySelector('.setup-working')?.textContent ?? '');
+      for (const id of ['diagnose', 'fix']) {
+        const b = button(m, `[data-button="${id}"]`)!;
+        assert.equal(b.disabled, true, `${id} is held`);
+        const when = m.container.querySelector(`#${b.getAttribute('aria-describedby')}`);
+        assert.equal(when?.textContent, `Diagnose and Fix: ${working}`, `${id} says when, once for both`);
+      }
+      click(button(m, '[data-button="stop"]')!);
+      assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['setup', '--stop', '--json']);
+      // Stop stays available while its command runs: it is never held by the work it stops.
+      assert.equal(button(m, '[data-button="stop"]')?.disabled, false);
+      // The work moves on: the view shows the next check from the next snapshot.
+      deliver({ type: 'snapshot', route: { screen: 'settings', view: 'setup' }, envelope: { v: 1, result: { ...golang, working: { ...golang.working!, check: 'go-vet', n: 2 } } } });
+      assert.equal(m.container.querySelector('.setup-working')?.textContent?.includes('check go-vet, 2 of 2'), true);
+      // The toolchain upgrade's repair, with the version it depended on, and the proposal only the operator confirms.
+      assert.equal(m.container.querySelector('[data-repair="stale-build-files"]')?.textContent?.includes('go1.27.4'), true);
+      assert.equal(m.container.querySelector('[data-proposal="go-test"]')?.textContent?.includes('prodcaptain setup --confirm=go-test'), true);
+      assert.equal(m.container.querySelector('[data-uncovered="integration"]')?.textContent?.includes('go test -tags=integration ./...'), true);
+    });
+
+    it("answers a question with Go's command and params, so the delivery waiting for it continues", () => {
+      const m = showSetup(python);
+      click(button(m, '.question[data-check="pytest"] [data-answer="allow_downloads"]')!);
+      assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['setup', '--allow=downloads', '--fix', '--for=run-py-1', '--json']);
+      deliver({ type: 'result', envelope: { v: 1, result: python }, id: lastActionId(m) });
+      click(button(m, '.question[data-check="pytest"] [data-answer="check_again"]')!);
+      assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['setup', '--fix', '--for=run-py-1', '--json']);
+      // What the command did, as Go says it.
+      deliver({
+        type: 'snapshot',
+        route: { screen: 'settings', view: 'setup' },
+        envelope: { v: 1, result: { ...python, missing: [], changed: 'downloads allowed', continued: ['Run run-py-1 continues: what it waited for is met.'] } },
+      });
+      assert.equal(m.container.querySelector('.setup-changed')?.textContent, 'Downloads allowed.');
+      assert.equal(m.container.querySelector('.setup-continued')?.textContent, 'Run run-py-1 continues: what it waited for is met.');
+      assert.equal(m.container.querySelector('.nothing-missing') !== null, true);
+    });
+
+    it('holds an answer while a run is in progress, saying when, and opens at the question a delivery waits for', () => {
+      const m = showSetup(mobile, 'ios-ui');
+      assert.equal(dom.window.document.activeElement?.id, 'question-ios-ui', 'the question takes the focus');
+      const answer = button(m, '[data-answer="check_again"]')!;
+      assert.equal(answer.disabled, true);
+      assert.equal(m.container.querySelector(`#${answer.getAttribute('aria-describedby')}`)?.textContent, `Done: check again: ${busy}`);
+      assert.equal(button(m, '[data-button="fix"]')?.disabled, true, 'Fix waits for the run');
+      assert.equal(button(m, '[data-button="diagnose"]')?.disabled, false, 'Diagnose, on a copy, does not');
+      click(answer);
+      assert.equal(actions(m).length, 0, 'a held answer sends nothing');
+      // Answered meanwhile: the view says nothing waits for it any more.
+      const n = showSetup({ ...mobile, missing: [] }, 'ios-ui');
+      assert.equal(n.container.querySelector('.question-answered')?.textContent?.includes('ios-ui'), true);
+    });
+
+    it('opens from Home and from This project, and Back to Settings goes back', () => {
+      const home = show('home', 'home');
+      click(home.container.querySelector('button.review-setup')!);
+      assert.deepEqual(home.posted[home.posted.length - 1], { type: 'navigate', route: { screen: 'settings', view: 'setup' } });
+      assert.equal(show('home', 'home-no-profile').container.querySelector('button.review-setup') === null, true, 'no project, no setup to review');
+      const settings = mount();
+      deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: fixture('config') });
+      click(settings.container.querySelector('.project-setup button.review-setup')!);
+      assert.deepEqual(settings.posted[settings.posted.length - 1], { type: 'navigate', route: { screen: 'settings', view: 'setup' } });
+      const setup = showSetup(python);
+      click(setup.container.querySelector('button.back-to-settings')!);
+      assert.deepEqual(setup.posted[setup.posted.length - 1], { type: 'navigate', route: { screen: 'settings' } });
+      assert.equal([home, settings, setup].every((m) => actions(m).length === 0), true, 'opening the view runs nothing');
+    });
+
+    it("opens a pending delivery's question from Waiting for you on Home and in the sidebar (J5.7)", () => {
+      const view = fixture('home').result as HomeView;
+      const row: RunRow = {
+        ...view.runs.waiting[0],
+        run_id: 'run-m-1',
+        display_status: 'waiting',
+        next_step: {
+          headline: "This run is blocked: a check can't run here",
+          line: 'The iOS simulator is not available; install Xcode and run its first launch.',
+          tone: 'attention',
+          main: { id: 'answer_setup', label: 'Answer in setup', short: 'Answer', question: 'ios-ui' },
+        },
+        actions: [],
+      };
+      const home = { ...view, runs: { ...view.runs, waiting: [row] }, sidebar: { groups: [{ id: 'waiting', label: 'Waiting for you', tone: 'attention', count: 1, runs: [row] }] }, waiting: 1 };
+      const want = { type: 'navigate', route: { screen: 'settings', view: 'setup', question: 'ios-ui' } };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: { v: 1, result: home } });
+      const main = m.container.querySelector('.waiting [data-run="run-m-1"] .main-action')!;
+      assert.equal(main.textContent, 'Answer in setup');
+      click(main);
+      assert.deepEqual(m.posted[m.posted.length - 1], want);
+      const s = mount('sidebar');
+      deliver({ type: 'home', home, live: 'on' });
+      click(s.container.querySelector('[data-run="run-m-1"] [data-action="answer_setup"]')!);
+      assert.deepEqual(s.posted[s.posted.length - 1], want);
+      assert.equal(actions(m).length + actions(s).length, 0, 'it opens the question, and answers nothing');
     });
   });
 });

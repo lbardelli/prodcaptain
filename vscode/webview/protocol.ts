@@ -241,6 +241,8 @@ export interface MainAction {
   worktree?: string;
   /** For add_check: the check its form starts with, which the project's last setup run found (issue 198). */
   check?: CheckDraft;
+  /** For answer_setup: the check whose outstanding requirement the setup view opens at (J5.7, issue 350). */
+  question?: string;
 }
 
 /**
@@ -617,6 +619,68 @@ export interface ConfigView {
   /** The open folder's project, whose values win over these (issue 272); absent without one, and no_project says why. */
   project?: ConfigProject;
   no_project?: string;
+}
+
+/**
+ * The project's setup, as `prodcaptain setup --review --json` gives it (J1.7,
+ * issue 350): what the operator allowed, what ProdCaptain worked out and
+ * repaired, each outstanding requirement as a question with its answer
+ * buttons and the deliveries waiting for it, the last known results, and the
+ * view's buttons. Go decides every button and whether it is available.
+ */
+export interface SetupView {
+  project: string;
+  permissions: { id: string; allowed: boolean; text: string }[];
+  worked_out: { text: string; source: string }[];
+  repairs: { id: string; run: string; at: string; versions?: string; text: string }[];
+  missing: SetupRequirement[];
+  proposals: { check: string; text: string; from?: string; command?: string }[];
+  diagnosis: SetupDiagnosis | null;
+  /** The diagnosis or fix at work, with the check it is on, or null. */
+  working: SetupWork | null;
+  run_in_progress?: string;
+  buttons: SetupButton[];
+  /** What the command that answered did, when it changed something. */
+  changed?: string;
+  fix?: { fixed: { id: string; repair: string; state: string }[]; questions: { checks: string[]; text: string; answer: string }[] };
+  continued?: string[];
+}
+
+export interface SetupRequirement {
+  text: string;
+  check: string;
+  deliveries: { run: string; issue?: string; since: string }[];
+  answers: SetupAnswer[];
+}
+
+/** A button of the setup view: the command it runs, or when it will be available. */
+export interface SetupButton {
+  id: string;
+  label: string;
+  argv: string[];
+  available: boolean;
+  when?: string;
+}
+
+export interface SetupAnswer extends SetupButton {
+  params?: Record<string, string>;
+}
+
+export interface SetupWork {
+  form: 'diagnose' | 'fix';
+  for?: string;
+  check?: string;
+  n?: number;
+  of?: number;
+  waiting_for?: string;
+  since: string;
+}
+
+export interface SetupDiagnosis {
+  at: string;
+  for?: string;
+  checks: { id: string; required: boolean; state: 'ready' | 'repairable' | 'operator' | 'code'; reason: string; next?: string; repair?: string }[];
+  uncovered: { id: string; command: string; runner: string; source: string; why: string }[];
 }
 
 /** Where a value a run pins comes from. */

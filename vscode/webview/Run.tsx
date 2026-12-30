@@ -155,7 +155,7 @@ export function Run({
           <RunControls view={view} pending={pending} send={send} />
         </div>
       </header>
-      <NextStepBar next={view.next_step} onMain={onMain} mainDisabled={pending && !!main && !PLACES[main.id] && main.id !== 'open_gate' && main.id !== 'add_check'} short={narrow}>
+      <NextStepBar next={view.next_step} onMain={onMain} mainDisabled={pending && !!main && !PLACES[main.id] && main.id !== 'open_gate' && main.id !== 'add_check' && main.id !== 'answer_setup'} short={narrow}>
         {view.next_step.also?.id === 'add_check' ? (
           <button className="also-action" data-also={view.next_step.also.id} onClick={() => setAdding(view.next_step.also)}>
             {narrow ? view.next_step.also.short : view.next_step.also.label}
