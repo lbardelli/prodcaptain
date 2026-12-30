@@ -60,7 +60,9 @@ type StepReport struct {
 	Output  string `json:"output,omitempty"`
 }
 
-func (r Runner) prepare(ctx context.Context, in steps.Input, home string, p *profile.Profile) error {
+// prepare prepares the worktree for the checks. When ranAny is not nil, it
+// says whether any step ran this time: a repair that changed something.
+func (r Runner) prepare(ctx context.Context, in steps.Input, home string, p *profile.Profile, ranAny *bool) error {
 	perm, err := p.Permissions()
 	if err != nil {
 		return err
@@ -147,7 +149,40 @@ func (r Runner) prepare(ctx context.Context, in steps.Input, home string, p *pro
 		rep.Steps = append(rep.Steps, sr)
 		did[s.ID] = prepared{Fingerprint: fp, Versions: versions, Run: in.RunID(), At: time.Now().UTC()}
 	}
+	if ranAny != nil {
+		*ranAny = len(did) > 0
+	}
 	return r.recordPrepare(home, p.ID, rep, did, in.RunDir)
+}
+
+// settle is the step that handles a check that failed with a setup class
+// (#354): it repairs (prepares again), runs the check again when the repair
+// ran a step, and keeps the setup class only when Stands says the repair
+// changed the result. Without a repair that did something, the failure is a
+// code failure and the coding agent gets it.
+func (r Runner) settle(ctx context.Context, in steps.Input, home string, p *profile.Profile, tr taskRunner, c profile.Check,
+	tasks []profile.Task, spec sandbox.Spec, outPath string, first ran) (ran, error) {
+	var repaired bool
+	if err := r.prepare(ctx, in, home, p, &repaired); err != nil {
+		return first, err
+	}
+	if !repaired {
+		first.class = Stands(first.class, false, "", c.Network)
+		first.next = "read the check's output in " + outPath + " and fix what it reports"
+		return first, nil
+	}
+	again, err := r.certifyOne(ctx, tr, c, tasks, spec, outPath)
+	if err != nil {
+		return again, err
+	}
+	if again.status != StatusFail {
+		return again, nil
+	}
+	again.class = Stands(first.class, true, tail(outPath), c.Network)
+	if again.class.Class == ClassCode {
+		again.next = "read the check's output in " + outPath + " and fix what it reports"
+	}
+	return again, nil
 }
 
 // recordPrepare writes the run's report and updates the project's setup

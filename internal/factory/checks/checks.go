@@ -195,12 +195,15 @@ func (r Runner) runTo(ctx context.Context, spec sandbox.Spec, c profile.Check, w
 	case o.TimedOut:
 		res.class = Classification{Class: ClassCode, Why: "it ran past its timeout, which is treated as a code failure"}
 		res.next = fmt.Sprintf("the check ran past its timeout_s of %d s: make it faster, or raise timeout_s in the profile", c.TimeoutS)
-	case classifyOutput(tail(outPath), c.Network).Class == ClassSetup:
-		res.class = classifyOutput(tail(outPath), c.Network)
-		res.next = NetworkHint
 	default:
-		res.class = Classification{Class: ClassCode, Why: "nothing in its output shows its environment, so it is treated as a code failure"}
-		res.next = "read the check's output in " + outPath + " and fix what it reports"
+		res.class = classifyOutput(tail(outPath), c.Network)
+		if res.class.Class == ClassSetup && networkFailure(tail(outPath)) && !c.Network {
+			res.next = NetworkHint
+		} else if res.class.Class == ClassSetup {
+			res.next = "its environment is not ready: " + res.class.Why + "; repair it, then run the check again"
+		} else {
+			res.next = "read the check's output in " + outPath + " and fix what it reports"
+		}
 	}
 	return res, nil
 }
@@ -233,6 +236,19 @@ var networkMarks = []string{
 	"econnrefused", "etimedout", "enetunreach",
 }
 
+// setupMarks are what the other setup causes print, in the tools checks
+// commonly run: a missing tool, a stale build file, a refused download (also
+// on a check with network: true) and an unavailable device.
+var setupMarks = []struct {
+	what  string
+	marks []string
+}{
+	{"a missing tool", []string{"command not found", "executable file not found", "xcrun: error: unable to find utility", "is not recognized as an internal or external command"}},
+	{"a stale build file", []string{"missing go.sum entry", "updates to go.mod needed", "lockfile out of date", "package-lock.json are in sync", "pnpm-lock.yaml is not up to date", "the sandbox is not in sync with the podfile.lock", "cargo.lock needs to be updated"}},
+	{"a refused download", []string{"failed to download", "could not download", "download failed", "403 forbidden", "407 proxy authentication"}},
+	{"an unavailable device", []string{"no devices/emulators found", "no connected devices", "unable to find a device", "device not found", "no available devices", "unable to boot device"}},
+}
+
 // The classes of a failed check (#354).
 const (
 	ClassSetup = "setup"
@@ -251,6 +267,14 @@ type Classification struct {
 func classifyOutput(output string, network bool) Classification {
 	if !network && networkFailure(output) {
 		return Classification{Class: ClassSetup, Why: "its output shows a network error and the check has no network"}
+	}
+	lower := strings.ToLower(output)
+	for _, s := range setupMarks {
+		for _, m := range s.marks {
+			if strings.Contains(lower, m) {
+				return Classification{Class: ClassSetup, Why: "its output shows " + s.what}
+			}
+		}
 	}
 	return Classification{Class: ClassCode, Why: "nothing in its output shows its environment, so it is treated as a code failure"}
 }

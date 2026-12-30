@@ -128,7 +128,7 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	}
 	if len(list) > 0 {
 		// Before the checks, the run prepares what they need (#348).
-		if err := r.prepare(ctx, in, home, p); err != nil {
+		if err := r.prepare(ctx, in, home, p, nil); err != nil {
 			return steps.Result{}, err
 		}
 	}
@@ -227,6 +227,14 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 			}
 			if err != nil {
 				return steps.Result{}, err
+			}
+			if refused == nil && got.status == StatusFail && got.class.Class == ClassSetup && len(c.Devices) == 0 {
+				// A setup diagnosis stands only when its repair changes the
+				// result (#354): repair, run the check again, and a check that
+				// fails the same way goes to the coding agent as a code failure.
+				if got, err = r.settle(ctx, in, home, p, tr, c, tasks, spec, outPath, got); err != nil {
+					return steps.Result{}, err
+				}
 			}
 			if refused != nil {
 				if required[c.ID] {

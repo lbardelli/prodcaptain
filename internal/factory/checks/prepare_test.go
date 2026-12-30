@@ -106,3 +106,45 @@ func TestPreparationNeverDownloadsWithoutPermission(t *testing.T) {
 		t.Fatalf("the outstanding requirements %+v, %v; want the one downloads requirement, once", reqs, err)
 	}
 }
+
+// A setup diagnosis stands only when its repair changed the result (#354):
+// a check whose failing assertion mentions a network error, with nothing left
+// to repair, goes to the coding agent as a code failure.
+func TestSetupDiagnosisIsCodeWhenNothingWasRepaired(t *testing.T) {
+	t.Parallel()
+	f, _ := prepareFixture(t, true)
+	writeProfile(t, f.home, f.in.ProjectRoot, check("assert", "echo 'want error: no such host, got nil'; exit 1", true, ""))
+	res, err := f.r.Run(context.Background(), f.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := res.Output.(RunOutput).Checks[1]
+	if got.Status != StatusFail || got.Class != ClassCode {
+		t.Errorf("the check = %+v; want FAIL classified as code, as the repair had nothing to do", got)
+	}
+}
+
+// The other setup causes are recognised by their words, also on a check with
+// network: true, and an unclear failure stays a code failure.
+func TestClassifyOutputSetupCauses(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		output  string
+		network bool
+		want    string
+	}{
+		{"sh: gradle: command not found", false, ClassSetup},
+		{"exec: xcodebuild: executable file not found in $PATH", true, ClassSetup},
+		{"missing go.sum entry for module providing package x", true, ClassSetup},
+		{"npm ERR! lockfile out of date", true, ClassSetup},
+		{"Failed to download https://x/y.zip", true, ClassSetup},
+		{"error: no devices/emulators found", true, ClassSetup},
+		{"dial tcp: no such host", false, ClassSetup},
+		{"dial tcp: no such host", true, ClassCode},
+		{"--- FAIL: TestX\n x_test.go:9: got 1, want 2", true, ClassCode},
+	} {
+		if got := classifyOutput(c.output, c.network); got.Class != c.want {
+			t.Errorf("classifyOutput(%q, network=%v) = %+v; want %s", c.output, c.network, got, c.want)
+		}
+	}
+}
