@@ -268,6 +268,9 @@ func classifyOutput(output string, network bool) Classification {
 	if !network && networkFailure(output) {
 		return Classification{Class: ClassSetup, Why: "its output shows a network error and the check has no network"}
 	}
+	if tempRefused(output) {
+		return Classification{Class: ClassSetup, Why: "its output shows a temp folder the sandbox refuses"}
+	}
 	lower := strings.ToLower(output)
 	for _, s := range setupMarks {
 		for _, m := range s.marks {

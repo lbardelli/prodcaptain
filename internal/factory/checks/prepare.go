@@ -156,33 +156,92 @@ func (r Runner) prepare(ctx context.Context, in steps.Input, home string, p *pro
 }
 
 // settle is the step that handles a check that failed with a setup class
-// (#354): it repairs (prepares again), runs the check again when the repair
-// ran a step, and keeps the setup class only when Stands says the repair
-// changed the result. Without a repair that did something, the failure is a
-// code failure and the coding agent gets it.
+// (#354, #355): within RepairRounds of its own, never the check-repair
+// budget, it repairs the environment (ProdCaptain's repairs, then preparing
+// again), runs the check again, and keeps the setup class only when the
+// repair changed the result. A repair that worked is saved for the project.
+// Without a repair that did something, or when the check fails the same way
+// after it, the failure is a code failure and the coding agent gets it.
 func (r Runner) settle(ctx context.Context, in steps.Input, home string, p *profile.Profile, tr taskRunner, c profile.Check,
 	tasks []profile.Task, spec sandbox.Spec, outPath string, first ran) (ran, error) {
-	var repaired bool
-	if err := r.prepare(ctx, in, home, p, &repaired); err != nil {
-		return first, err
+	versions := versionsOf(ctx, in.ProjectRoot)
+	env := repairEnv{worktree: in.ProjectRoot, checkHome: spec.CheckHome, check: c, ignored: ignoredIn(ctx, in.ProjectRoot)}
+	cur := first
+	var applied []string
+	reran := false
+	for round := 0; round < RepairRounds && cur.status == StatusFail && cur.class.Class == ClassSetup; round++ {
+		output := tail(outPath)
+		var did []string
+		for _, d := range repairDefs {
+			if slices.Contains(applied, d.id) || !d.match(output) {
+				continue
+			}
+			if d.id == freshEnvironment && (len(did) > 0 || len(applied) > 0) {
+				continue // the last resort, when nothing more specific applies
+			}
+			res, err := d.apply(env)
+			if err != nil {
+				return cur, err
+			}
+			if res.proposal != "" {
+				if err := recordProposal(home, p.ID, Proposal{Check: c.ID, Text: res.proposal}); err != nil {
+					return cur, err
+				}
+			}
+			if !res.changed {
+				continue
+			}
+			did = append(did, d.id)
+			spec.Env = append(slices.Clone(spec.Env), res.env...)
+			if d.id == freshEnvironment {
+				// What was prepared in the check home is prepared again.
+				if err := updateSetup(home, p.ID, func(f *setupFile) { delete(f.Other, prepareKey) }); err != nil {
+					return cur, err
+				}
+			}
+		}
+		var prepared bool
+		if err := r.prepare(ctx, in, home, p, &prepared); err != nil {
+			return cur, err
+		}
+		if len(did) == 0 && !prepared {
+			break
+		}
+		applied = append(applied, did...)
+		before := cur.class
+		reran = true
+		again, err := r.certifyOne(ctx, tr, c, tasks, spec, outPath)
+		if err != nil {
+			return again, err
+		}
+		if again.status != StatusFail {
+			save := slices.DeleteFunc(slices.Clone(applied), func(id string) bool { return id == freshEnvironment })
+			if len(save) == 0 {
+				return again, nil
+			}
+			err := updateRepairs(home, p.ID, func(m map[string]savedRepair) {
+				for _, id := range save {
+					m[id] = savedRepair{Versions: versions, Run: in.RunID(), At: time.Now().UTC()}
+				}
+			})
+			return again, err
+		}
+		cur = again
+		after := classifyOutput(tail(outPath), c.Network)
+		if after.Class == ClassSetup && after.Why != before.Why {
+			cur.class = after // another setup failure: the next round
+			continue
+		}
+		cur.class = Classification{Class: ClassCode, Why: "the check failed after the repair with nothing new in its environment, so it is a code failure"}
 	}
-	if !repaired {
-		first.class = Stands(first.class, false, "", c.Network)
-		first.next = "read the check's output in " + outPath + " and fix what it reports"
-		return first, nil
+	if !reran {
+		// Nothing was repaired: no diagnosis stands.
+		cur.class = Stands(first.class, false, "", c.Network)
 	}
-	again, err := r.certifyOne(ctx, tr, c, tasks, spec, outPath)
-	if err != nil {
-		return again, err
+	if cur.class.Class != ClassSetup {
+		cur.next = "read the check's output in " + outPath + " and fix what it reports"
 	}
-	if again.status != StatusFail {
-		return again, nil
-	}
-	again.class = Stands(first.class, true, tail(outPath), c.Network)
-	if again.class.Class == ClassCode {
-		again.next = "read the check's output in " + outPath + " and fix what it reports"
-	}
-	return again, nil
+	return cur, nil
 }
 
 // recordPrepare writes the run's report and updates the project's setup
