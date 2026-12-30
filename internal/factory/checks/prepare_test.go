@@ -141,6 +141,31 @@ func TestSetupDiagnosisIsCodeWhenNothingWasRepaired(t *testing.T) {
 			wantNext: NetworkHint,
 		},
 		{
+			name:     "pip's name lookup refused on macOS",
+			command:  "echo \"WARNING: Retrying after connection broken by 'NewConnectionError(': Failed to establish a new connection: [Errno 8] nodename nor servname provided, or not known')': /simple/requests/\"; exit 1",
+			wantNext: NetworkHint,
+		},
+		{
+			name:     "Ruby's name lookup refused on macOS",
+			command:  "echo 'getaddrinfo: nodename nor servname provided, or not known (SocketError)'; exit 1",
+			wantNext: NetworkHint,
+		},
+		{
+			name:     "Java's unresolved address",
+			command:  "echo 'Caused by: java.nio.channels.UnresolvedAddressException'; exit 1",
+			wantNext: NetworkHint,
+		},
+		{
+			name:     "quoted macOS lookup error",
+			command:  "echo \"want error containing 'nodename nor servname', got nil\"; exit 1",
+			wantNext: "read the check's output in ",
+		},
+		{
+			name:     "quoted Java unresolved address",
+			command:  "echo 'expected UnresolvedAddressException to be thrown'; exit 1",
+			wantNext: "read the check's output in ",
+		},
+		{
 			name:     "setup task denied network access",
 			command:  "true",
 			task:     "echo 'connect: Operation not permitted'; exit 1",

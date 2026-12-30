@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -301,6 +302,35 @@ func TestDiagnoseRunsVMAndDeviceChecksInTheRunEnvironment(t *testing.T) {
 			t.Error("the device check wrote in the worktree: it must run on the copy")
 		}
 	})
+	// As a run settles it: a device check's network error is the operator's
+	// only when the sandbox refused the check itself; quoted, it is the code's.
+	for _, tc := range []struct{ name, command, state string }{
+		{"device check refused the network", "echo 'dial tcp: lookup example.com: no such host'; exit 1", StateOperator},
+		{"device check quoting a network error", "echo 'want error: no such host, got nil'; exit 1", StateCode},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			f.mobileProfile(t)
+			path := filepath.Join(f.home, "projects", "demo.json")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q, _ := json.Marshal(tc.command)
+			writeFile(t, path, strings.Replace(string(data), `"mkdir -p .artifacts && env > .artifacts/env.txt"`, string(q), 1))
+			f.withLimactl(t)
+			f.withSSH(t)
+			c := check(t, f)
+			out := outputPath(f.home, "demo", c.ID)
+			_, statErr := os.Stat(out)
+			hint := strings.Contains(c.Next, NetworkHint)
+			if c.State != tc.state || hint != (tc.state == StateOperator) || (statErr == nil) != (tc.state == StateCode) ||
+				tc.state == StateCode && !strings.Contains(c.Next, out) {
+				t.Errorf("check = %+v, output %v; want %s, with the network advice only when refused and the output kept only for code", c, statErr, tc.state)
+			}
+		})
+	}
 	// A diagnosis has no run record: its service serves the profile diagnosed,
 	// so a device check's operations reach the device code.
 	t.Run("device operation", func(t *testing.T) {

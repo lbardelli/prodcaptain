@@ -341,12 +341,16 @@ func socketPermissionDenied(line string) bool {
 
 // lookupFailed is a failed name lookup in the full form a tool prints it,
 // in lower case: the host it looked up is named, so an assertion that only
-// quotes the error isn't one.
-var lookupFailed = regexp.MustCompile(`getaddrinfo (enotfound|eai_again) \S|could not resolve host: \S|lookup \S+( on \S+)?: no such host|unknownhostexception: \S`)
+// quotes the error isn't one. macOS's getaddrinfo text is in the forms
+// Python's and Ruby's tools print it, and Java's exception with no message
+// only as the exception line itself.
+var lookupFailed = regexp.MustCompile(`getaddrinfo (enotfound|eai_again) \S|could not resolve host: \S|lookup \S+( on \S+)?: no such host|unknownhostexception: \S|` +
+	`\[errno 8\] nodename nor servname provided|getaddrinfo: nodename nor servname provided|` +
+	`(^|caused by: )java\.nio\.channels\.unresolvedaddressexception`)
 
 // networkRefused recognizes, in lower-case output, what a check with no
 // network prints when the sandbox refuses it: a denied socket, or a name
-// lookup, which fails first in most tools (npm, go, curl, Gradle).
+// lookup, which fails first in most tools (npm, go, curl, Gradle, pip).
 func networkRefused(line string) bool {
 	return socketPermissionDenied(line) || lookupFailed.MatchString(line)
 }

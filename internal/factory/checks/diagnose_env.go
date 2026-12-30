@@ -146,12 +146,14 @@ func (r Runner) diagnoseInRunEnvironment(ctx context.Context, o DiagnoseOptions,
 	switch {
 	case got.status == StatusPass:
 		cd.State, cd.Reason = StateReady, "it passes in the environment a run uses, on the code as it is"
+	case got.class.Class == ClassSetup && got.next == NetworkHint && !got.networkDenied:
+		// As a run settles it: a network error the sandbox didn't refuse the
+		// check itself is the code's.
+		return codeFailure(o, c, outPath, cd, "its output shows a network error, but nothing the sandbox refused it"), nil
 	case got.class.Class == ClassSetup:
 		return operator("it couldn't run properly because of its environment: "+got.class.Why, "ProdCaptain has no repair for it here: "+got.next)
 	default:
-		cd.State = StateCode
-		cd.Reason = "it fails because of the project's code: " + got.class.Why
-		cd.Next = fixReported(keepOutput(o, c.ID, outPath))
+		return codeFailure(o, c, outPath, cd, got.class.Why), nil
 	}
 	return cd, nil
 }
