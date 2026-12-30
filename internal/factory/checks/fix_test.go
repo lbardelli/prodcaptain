@@ -331,6 +331,41 @@ func TestDiagnoseRunsVMAndDeviceChecksInTheRunEnvironment(t *testing.T) {
 			}
 		})
 	}
+	// A setup task that fails with a setup-class error leaves the check to the
+	// operator, with a next action naming the task and the check, never the
+	// diagnosis's scratch output, which is gone once the diagnosis ends.
+	t.Run("setup task refused a connection", func(t *testing.T) {
+		t.Parallel()
+		f := setup(t)
+		f.mobileProfile(t)
+		path := filepath.Join(f.home, "projects", "demo.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task := `{"id": "backend", "command": "echo backend", "timeout_s": 60, "runtime": true, "service": true, "ports": [54321]}`
+		failing := `{"id": "backend", "command": "echo 'Error: connect ECONNREFUSED 127.0.0.1:5432'; exit 1", "timeout_s": 60}`
+		if !strings.Contains(string(data), task) {
+			t.Fatalf("profile %s has no task %s to replace", data, task)
+		}
+		writeFile(t, path, strings.Replace(string(data), task, failing, 1))
+		f.withLimactl(t)
+		f.withSSH(t)
+		c := check(t, f)
+		if c.State != StateOperator || !strings.Contains(c.Next, "the setup task backend of check ios-smoke failed, so the check did not run") {
+			t.Errorf("check = %+v; want the operator's, its next action naming the failed task and the check", c)
+		}
+		if strings.Contains(c.Next, "diagnose-") {
+			t.Errorf("next action %q names the diagnosis's scratch output", c.Next)
+		}
+		for _, w := range strings.Fields(c.Next) {
+			if p := strings.Trim(w, "`'\".,:;"); strings.HasPrefix(p, "/") {
+				if _, err := os.Stat(p); err != nil {
+					t.Errorf("next action %q names %s, missing after the diagnosis: %v", c.Next, p, err)
+				}
+			}
+		}
+	})
 	// A diagnosis has no run record: its service serves the profile diagnosed,
 	// so a device check's operations reach the device code.
 	t.Run("device operation", func(t *testing.T) {

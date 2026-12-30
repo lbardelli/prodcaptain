@@ -137,8 +137,9 @@ type ran struct {
 	// class is how a failed check is classified, and why (#354).
 	class Classification
 	// These describe the command that actually failed during certification.
-	setupTaskFailed bool
-	networkDenied   bool
+	// setupTask is the setup task that failed, so the check did not run.
+	setupTask     string
+	networkDenied bool
 	// skips are its skipped tests, once a certification ran it.
 	skips *gotest.Skips
 }

@@ -131,12 +131,18 @@ func (tr taskRunner) setup(ctx context.Context, c profile.Check, tasks []profile
 		}
 		if got.status != StatusPass {
 			got.status = StatusFail
-			got.setupTaskFailed = true
-			got.next = fmt.Sprintf("the setup task %s of check %s failed, so the check did not run: read %s and fix it", t.ID, c.ID, outPath)
+			got.setupTask = t.ID
+			got.next = setupTaskFailed(t.ID, c.ID) + ": read " + outPath + " and fix it"
 			return got, false, nil
 		}
 	}
 	return ran{}, true, nil
+}
+
+// setupTaskFailed says that setup task task of check check failed, so the
+// check did not run.
+func setupTaskFailed(task, check string) string {
+	return fmt.Sprintf("the setup task %s of check %s failed, so the check did not run", task, check)
 }
 
 // certifyOne runs check c for certification, with its output in outPath:

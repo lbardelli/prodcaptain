@@ -151,7 +151,13 @@ func (r Runner) diagnoseInRunEnvironment(ctx context.Context, o DiagnoseOptions,
 		// check itself is the code's.
 		return codeFailure(o, c, outPath, cd, "its output shows a network error, but nothing the sandbox refused it"), nil
 	case got.class.Class == ClassSetup:
-		return operator("it couldn't run properly because of its environment: "+got.class.Why, "ProdCaptain has no repair for it here: "+got.next)
+		next := got.next
+		if got.setupTask != "" {
+			// Never the scratch output file a failed task's action names:
+			// it is removed when this diagnosis ends.
+			next = setupTaskFailed(got.setupTask, c.ID)
+		}
+		return operator("it couldn't run properly because of its environment: "+got.class.Why, "ProdCaptain has no repair for it here: "+next)
 	default:
 		return codeFailure(o, c, outPath, cd, got.class.Why), nil
 	}
