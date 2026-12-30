@@ -195,6 +195,16 @@ func TestOptionalCheckThatCannotRunIsNotRun(t *testing.T) {
 		if line := x.Line(); !strings.Contains(line, "not run (") || !strings.Contains(line, "holds nothing") {
 			t.Errorf("its line %q; want it shown as not run", line)
 		}
+		_, recorded := LastCertified(f.in.RunDir)
+		for _, r := range recorded {
+			if r.ID == "ios-smoke" {
+				if line := r.Line(); !strings.Contains(line, "ios-smoke: not run (") || !strings.Contains(line, "check service") {
+					t.Errorf("recorded line %q; want not run with its reason", line)
+				}
+				return
+			}
+		}
+		t.Errorf("ios-smoke not recorded: %+v", recorded)
 		return
 	}
 	t.Errorf("no finding for ios-smoke in %+v", found)

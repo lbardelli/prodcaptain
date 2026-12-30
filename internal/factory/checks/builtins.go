@@ -720,11 +720,17 @@ type Recorded struct {
 	Status  string        `json:"status"`
 	Skipped *gotest.Skips `json:"skipped,omitempty"`
 	Log     string        `json:"log,omitempty"`
+	// Reason is why a NOT_RUN check did not run.
+	Reason string `json:"reason,omitempty"`
 }
 
-// Line is the check on one line: its ID and status, then its skipped tests.
+// Line is the check on one line: its ID and status (a check that could not
+// run as "not run (<reason>)"), then its skipped tests.
 func (r Recorded) Line() string {
 	text := r.ID + ": " + r.Status
+	if r.Status == StatusNotRun {
+		text = r.ID + ": not run (" + r.Reason + ")"
+	}
 	if r.Skipped != nil {
 		text += "; " + r.Skipped.String()
 	}
@@ -764,7 +770,11 @@ func LastCertified(runDir string) (string, []Recorded) {
 			continue
 		}
 		f := find(runDir, tree, res.ID, res.ProfileSHA256)
-		out = append(out, Recorded{ID: res.ID, Status: res.Status, Skipped: f.Skipped, Log: f.Log})
+		rec := Recorded{ID: res.ID, Status: res.Status, Skipped: f.Skipped, Log: f.Log}
+		if res.Status == StatusNotRun {
+			rec.Reason = notRunReason(runDir, res)
+		}
+		out = append(out, rec)
 	}
 	slices.SortStableFunc(out, func(a, b Recorded) int {
 		switch {
