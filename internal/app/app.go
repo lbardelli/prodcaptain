@@ -157,7 +157,7 @@ const usage = `usage:
   prodcaptain exec [--json] -- <command>   (run by an implementing agent: one command in the project's VM, through the run's check service)
   prodcaptain device ios|android <operation> [<arg>...] [--device=<id>] [--json]   (run by an implementing agent or a mobile check: install, launch, open-url, tap, swipe, type, ui, screenshot, logs, reset, info, and reverse for android, on the test device the run assigned, through the run's check service; any other device is refused)
   prodcaptain handoff validate <path> [--run <run>] [--json]   (run by an agent: checks the handoff it wrote against the run's handoff schema; changes nothing)
-  prodcaptain plan check <path> [--json]   (run by an agent: checks the plan's production criteria as the design run does, before the operator accepts it; changes nothing)
+  prodcaptain plan check <path> [--brief <brief>] [--json]   (run by an agent: checks the plan's production criteria, and with --brief that it carries the feature brief's check plan, as the design run does, before the operator accepts it; changes nothing)
   prodcaptain secret-scan [--json]   (exits 0 clean, 1 with secrets found, 2 when the scan fails, 3 with staged changes)
   prodcaptain secret-scan allow <path>:<line> [--json]   (accepts one line the scan finds as a false positive, in .secret-scan-allow, which counts once you commit it; an agent step can't run it)
   prodcaptain secret-scan review <run> <path>:<line> threat|false-positive [--json]   (decides one finding a run stopped on: a positive threat needs remediation, a false positive is pending until the base branch holds its entry; then resume the run, which scans again; an agent step can't run it)

@@ -268,6 +268,14 @@ func TestRulesWithoutFixture(t *testing.T) {
 	profileWith := func(field string) string { return field + `, "github"` }
 	for _, tc := range []struct{ name, fixture, old, new, path string }{
 		{"trailing newline", "handoff.blocked", `"status": "blocked"`, `"status": "blocked\n"`, "$.status"},
+		// #329: a brief's check plan.
+		{"check plan of no criterion", "feature-brief.direct", `"criterion": "export downloads a file"`, `"criterion": "export opens a file"`, "$.check_plan[0].criterion"},
+		{"check plan without its T-number", "feature-brief.direct", `"id": "T1"`, `"id": "1"`, "$.check_plan[0].id"},
+		{"check plan without a check", "feature-brief.direct", `"check": "db-test"`, `"check": ""`, "$.check_plan[0].check"},
+		{"test plan without a runner", "feature-brief.direct", `"runner": "scripts/dev.sh test, in the project VM"`, `"runner": " "`, "$.check_plan[0].test_plan.runner"},
+		{"external data without access", "feature-brief.direct", `"data_source": "fixture"`, `"data_source": "external"`, "$.check_plan[0].test_plan.access"},
+		{"blank outstanding requirement", "feature-brief.direct", `"outstanding": []`, `"outstanding": [" "]`, "$.check_plan[0].outstanding[0]"},
+		{"testing technology outside the set on the direct path", "feature-brief.direct", `"technology": null`, `"technology": "Playwright"`, "$.check_plan[0].test_plan.technology"},
 		{"PR of another repo", "onboarding-approval.merged", repo, `"repo": "owner/other"`, "$.pr_url"},
 		{"merge without a PR", "onboarding-approval", `"merge_sha": null`, `"merge_sha": "` + strings.Repeat("a", 40) + `"`, "$.merge_sha"},
 		{"check with no limit", "profile", `"github"`, profileWith(`"checks": [{"id": "a", "command": "true", "required": true}]`), "$.checks[0].timeout_s"},

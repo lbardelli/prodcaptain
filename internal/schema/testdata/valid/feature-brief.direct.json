@@ -20,6 +20,22 @@
   "acceptance": [
     "export downloads a file"
   ],
+  "check_plan": [
+    {
+      "id": "T1",
+      "criterion": "export downloads a file",
+      "check": "db-test",
+      "test_plan": {
+        "runner": "scripts/dev.sh test, in the project VM",
+        "setup": "the local database container, reset before the check",
+        "data": "the reports of the test seed",
+        "data_source": "fixture",
+        "access": null,
+        "technology": null
+      },
+      "outstanding": []
+    }
+  ],
   "non_goals": [],
   "open_questions": [],
   "missing_roles": [],

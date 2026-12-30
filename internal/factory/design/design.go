@@ -574,6 +574,10 @@ func (r *run) planInput() (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	// #329: and that it carries the feature brief's check plan.
+	if briefKind(s) == "feature brief" {
+		check += " --brief " + s.Brief
+	}
 	format += " Before you ask the operator to accept the plan, check it with exactly `" + check +
 		"` from the worktree, and fix each line it names until it passes: after this step, ProdCaptain checks the plan the same way."
 	args := "Write the implementation plan for the " + briefKind(s) + " " + s.Brief + " to " + files + "." + format + " Its frontmatter cites the approved contract manifest: contract_manifest: " + ref + "."
@@ -618,6 +622,12 @@ func (r *run) plan() (steps.Result, error) {
 		return steps.Result{}, fail("the plan "+s.Plan+" has production criteria without their own **P<n>, which publication needs: "+strings.Join(problems, "; "),
 			r.resume(publish.CriteriaFix(s.Plan)))
 	}
+	if problems, err := r.checkPlanProblems(s, text); err != nil {
+		return steps.Result{}, err
+	} else if len(problems) > 0 {
+		return steps.Result{}, fail("the plan "+s.Plan+" doesn't carry the check plan of the feature brief "+s.Brief+", which its issues need: "+strings.Join(problems, "; "),
+			r.resume(publish.CheckPlanFix(s.Plan, s.Brief)))
+	}
 	sum := contract.SHA256(text)
 	for len(s.Reviews) <= turn {
 		s.Reviews = append(s.Reviews, Review{})
@@ -632,6 +642,24 @@ func (r *run) plan() (steps.Result, error) {
 	}
 	captures := map[string]string{"inputs": strings.Join(inputs, ","), "plan_sha256": sum}
 	return steps.Result{Outcome: steps.OK(), Captures: captures, Output: captures}, nil
+}
+
+// checkPlanProblems are the check plan lines of the feature brief that the
+// plan text doesn't carry word for word in its Check plan section (#329):
+// none for inception's product brief, which has no check plan.
+func (r *run) checkPlanProblems(s State, text []byte) ([]string, error) {
+	if briefKind(s) != "feature brief" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(r.abs(s.Brief)) // #nosec G304 -- a worktree file
+	if err != nil {
+		return nil, err
+	}
+	problems, err := publish.BriefCheckPlanProblems(string(text), data)
+	if err != nil {
+		return nil, fmt.Errorf("the brief %s: %w", s.Brief, err)
+	}
+	return problems, nil
 }
 
 // citation is the approved manifest's citation, ref, and, when the plan text

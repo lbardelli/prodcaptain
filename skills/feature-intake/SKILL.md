@@ -22,6 +22,7 @@ This skill uses:
 - `github.repo`, only when the input is an issue
 - `context.docs[]`, `context.canonical_docs[]` and `context.rules[]`, the documents it reads
 - `context.plans_dir` (default `docs/plans/`), where the brief is written
+- `checks[]` and `permissions`, the project's checks and what the operator allowed, for the check plan
 
 Without a profile, ask the user which documents hold each role this skill reads (`brief`, `user_journey`, `customer_journey`, `system_design`, `architecture`, `adr_dir`, `roadmap`). Record a role nobody names as missing.
 
@@ -36,7 +37,8 @@ When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
 - Copy the contract block's missing roles into `missing_roles[]`.
 - Recommend a path, by step 4. Never choose it. ProdCaptain follows your recommendation, unless the launch form preset a path:
   - `research_first` starts one research pass, whatever path the launch form preset, which writes a research document; you then draft the brief again with it, within the run's research budget. When the budget is spent, the run fails with your `open_questions[]`. Recommend it again only for questions the research left open that still block the classification.
-  - `direct` publishes one issue from the brief: its `acceptance[]` becomes the issue's acceptance criteria, so make each one observable and testable on its own line. ProdCaptain adds the guide-review criterion.
+  - `direct` publishes one issue from the brief: its `acceptance[]` becomes the issue's acceptance criteria, so make each one observable and testable on its own line. ProdCaptain adds each `check_plan[]` entry's line, a `Required checks:` line naming their checks, which its delivery then runs, and the guide-review criterion.
+- The checks are the profile's `checks[]` in the contract block, with their runner, services, seed, setup tasks, runtime and network, and the `permissions` the operator gave. ProdCaptain adds an outstanding requirement to each `check_plan[]` entry whose check the profile lacks or marks not applicable; add the others yourself (step 3).
   - `architecture` and `standard_design` keep the brief for the design path; `stop` publishes nothing.
 
 ## Rules
@@ -63,6 +65,7 @@ A configured document that does not exist is a missing role too. Report it; don'
 
 From what you read, note:
 - **Production obligations:** the deployment and configuration, security (`SEC-<n>`), reliability, recovery and support requirements, with their thresholds, that apply to what the goal changes. They come from the `brief` role's Constraints and Success measures, the architecture and the system design.
+- **Checks:** the project's checks (profile `checks[]`: each one's ID, command, runner, services, seed and setup tasks, whether it runs in the project's VM or reaches the network, and any reason it is not applicable), the test commands and setup the project documents (its README, rules files and scripts), and the `permissions` the operator gave (downloads, the project's VM, hosted CI, device evidence). A check runs in ProdCaptain's check sandbox, with no network, localhost included, unless the profile gives it `network`, or in the project's VM when it sets `runtime`: a command that passes in a developer's shell or another CI runner is no evidence that it runs there.
 - **Technology set:** the technologies the `architecture` role document explicitly adopts, and nothing else. With a `## Technology set` section, the set is what that section lists as adopted, each only for the components it owns there. Without that section, the set is the technologies the document explicitly adopts, excluding any it names only as an alternative or as a considered, rejected, planned or missing option. Without an `architecture` document, the set is empty. A technology the feature needs that the document doesn't clearly adopt (named but not adopted, adoption unclear, or adopted only for other components) is **outside the technology set**: it sets `new_boundary` (step 3) and routes to `architecture` (step 4). Whether a technology is in the set is never an open question; when in doubt, it is outside.
 
 ### 3. Draft the brief
@@ -78,10 +81,20 @@ Fill every field of `schemas/feature-brief.json`:
 | `journey_changes[]` | One entry per journey step added, changed or removed: `{role, path, section, step, change, description}`. `step` names the step as the journey document does, or proposes a name for a new one. |
 | `architecture_areas[]` | One entry per component, boundary or integration touched: `{path, section, description, new_boundary}`. `new_boundary` is true for a new service, data store, external integration or trust boundary, and for any change that needs a language, framework, toolchain or other technology outside the technology set (step 2); name the technology in `description`. `path` is `null` when no architecture document covers the area. |
 | `acceptance[]` | What done means, observable and testable, on every path. Include each applicable production obligation (step 2) the feature must keep or change, with its threshold, or an open question when the threshold is unknown. Required when the recommendation is `direct`. |
+| `check_plan[]` | One entry per testing criterion of `acceptance[]`, a criterion a test or check verifies (see Check plan below): `{id, criterion, check, test_plan, outstanding}`. `[]` when no criterion is a testing one. |
 | `non_goals[]` | What this feature deliberately leaves out. |
 | `open_questions[]` | Questions that remain. |
 | `missing_roles[]` | Roles the profile lacks or whose files are missing. |
 | `recommendation` | `{path, rationale}`, from step 4. |
+
+**Check plan.** Plan how each testing criterion is verified, before anything is published:
+
+- `id`: `T1`, `T2`, … unique in the brief. `criterion`: the `acceptance[]` entry it verifies, word for word.
+- `check`: the ID of the check that runs the test: the profile's check that covers it (step 2), or a new check the delivery needs, with a new ID. A check that needs new feature code, such as a database suite the feature adds, is planned here with what it needs, and its delivery runs it.
+- `test_plan`: `null` when the check already verifies the criterion as it is. Otherwise the test the delivery writes: `runner` (what runs it and where: the check sandbox, the project's VM, a container stack the project's scripts start), `setup` (the services, containers and setup tasks it needs, or `none`), `data` and `data_source`. Prefer a seeded fixture (`fixture`) or an approved mirror (`mirror`) whenever it satisfies the test; `external` is real external data, only when the test needs it, and `access` then names the approved source and the connectivity or provisioning it needs, within the `permissions` the operator gave. `access` is otherwise `null`. `technology` is `null`, or a testing technology the test needs that is outside the technology set (step 2): name it, and give it an `architecture_areas[]` entry with `new_boundary: true` whose `description` names it, which routes the brief to `architecture` (step 4), the technology approval path. Never plan a test toolchain the project hasn't adopted, such as a Go test in a project with no Go, as if it were in the set.
+- `outstanding`: each prerequisite or access the check needs that nobody has provided yet, in one plain sentence each: a service, a seed, a credential, network access, a permission the operator hasn't given. It is an outstanding requirement: the brief, its rendering, the plan and the issue all show it, so no plan assumes the check can run until it is met. ProdCaptain adds the one for a check the profile lacks or marks not applicable.
+
+A planned check has not run: never write that it passes. Each entry's line, which ProdCaptain renders, says it is planned and not run.
 
 ### 4. Classify
 
@@ -97,6 +110,7 @@ Also apply the consistency rules that `schemas/validate/feature-brief.jq` enforc
 - `direct` is never recommended when `journey_changes[]` is non-empty or any `new_boundary` is true.
 - `standard_design` is never recommended when any `new_boundary` is true.
 - `acceptance[]` is non-empty when the recommendation is `direct`.
+- Each `check_plan[]` entry's `criterion` is one of `acceptance[]`, word for word; its `id` is `T<n>`, unique; `access` names the source and connectivity of `external` data; and a non-null `technology` is named in the `description` of an `architecture_areas[]` entry with `new_boundary: true`.
 
 A new boundary, or a technology outside the technology set, with no journey change is `architecture`. Something larger than small with no journey or architecture impact is `standard_design`.
 
@@ -121,7 +135,13 @@ jq -e --slurpfile profile "<profile>" -f schemas/validate/profile/feature-brief.
 
 Run these from a factory checkout, or pass the factory's `schemas/validate/` paths. Fix the brief until both pass.
 
-- Write the rendering. It has a heading per field, in the order above. Journey changes are a table (`role`, `path#section`, `step`, `change`, `description`). Missing roles get their own section, or `None.`. The recommendation comes last, with its rationale.
+- Write the rendering. It has a heading per field, in the order above. The Check plan section lists one line per entry, which the plan and the issues copy word for word, in the form ProdCaptain renders in factory mode (the data's source as `a seeded fixture`, `an approved mirror`, `real external data` or `none needed`; `Access:` and `Technology outside the technology set:` only when given; `No new test: the check covers the criterion as it is.` in place of the runner, setup and data when `test_plan` is null):
+
+  ```md
+  - **T1 (check plan).** Check: `<check>`. Criterion: <criterion>. Runner: <runner>. Setup: <setup>. Data, a seeded fixture: <data>. Outstanding requirements: <each, separated by semicolons, or none>. Status: planned, not run; it passes only when a delivery's run of the check passes.
+  ```
+
+  Journey changes are a table (`role`, `path#section`, `step`, `change`, `description`). Missing roles get their own section, or `None.`. The recommendation comes last, with its rationale.
 
 ### 6. Hand off
 

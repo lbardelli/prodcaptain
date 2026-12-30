@@ -192,6 +192,10 @@ func CriteriaFix(path string) string {
 //   - a repository not in the profile, and a label or milestone the
 //     repository lacks;
 //   - a contract ref that the plan's approved manifest doesn't list;
+//   - a check plan line of the feature brief, or of the plan's Check plan
+//     section, that no item carries word for word, and an item's check plan
+//     line that differs from its source's or that its source doesn't list
+//     (#329);
 //   - for a plan: an item without the guide-review criterion; in a plan with
 //     production criteria, a delivery item that carries none; a production
 //     criterion that names no P-number of the plan, or no value for its
@@ -199,6 +203,9 @@ func CriteriaFix(path string) string {
 //     journey document, an item that cites no journey or step ID; and
 //     anything but one release-readiness item, labelled release, that every
 //     other item blocks (OldFactory #124 and #128).
+//
+// An item with check plan lines is published with a Required checks line
+// naming their checks, so its delivery runs them.
 //
 // A refusal of the drafts is recorded in RefusalFile, which the drafter
 // reads when it drafts again. With drafter, the ID of the drafter's step in
@@ -241,6 +248,8 @@ func (p *publication) validate(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	rec := record{Source: d.Source, Items: []item{}}
+	// The brief's check plan, by T-number, which its issue carries (#329).
+	var briefPlan map[string]string
 	switch kind {
 	case KindPlan:
 		b, err := p.bind()
@@ -261,10 +270,21 @@ func (p *publication) validate(ctx context.Context) (steps.Result, error) {
 		if !ok || err != nil || contract.SHA256(data) != d.Source.SHA256 {
 			return steps.Result{}, p.again("the feature brief %s changed after drafting (drafted at sha256 %s)", d.Source.Path, short(d.Source.SHA256))
 		}
+		entries, err := BriefCheckPlan(data)
+		if err != nil {
+			return steps.Result{}, p.again("the feature brief %s is not JSON: %v", d.Source.Path, err)
+		}
+		briefPlan = map[string]string{}
+		for _, e := range entries {
+			briefPlan[e.ID] = listText(e.Line())
+		}
 	}
 	problems, err := p.check(d, rec.Binding)
 	if err != nil {
 		return steps.Result{}, err
+	}
+	if briefPlan != nil {
+		problems = append(problems, carriedProblems(d.Items, briefPlan, "the feature brief")...)
 	}
 	if len(problems) == 0 {
 		rec.Items, problems, err = p.render(d)
@@ -565,7 +585,7 @@ func planProblems(d drafts, b binding, journeys bool) []string {
 		own := false
 		for _, a := range it.Acceptance {
 			text := listText(a)
-			if !productionLine.MatchString(text) {
+			if _, isCheckPlan := parseCheckPlan(text); isCheckPlan || !productionLine.MatchString(text) {
 				continue
 			}
 			carried, own = true, true
@@ -607,6 +627,11 @@ func planProblems(d drafts, b binding, journeys bool) []string {
 	if !carried && hasProduction {
 		bad("the plan has production criteria, and no item carries one")
 	}
+	// #329: each testing criterion's check plan reaches the issue that
+	// delivers it, word for word.
+	checkPlan, twice := PlanCheckPlan(b.text)
+	problems = append(problems, twice...)
+	problems = append(problems, carriedProblems(d.Items, checkPlan, "the plan")...)
 	return problems
 }
 
@@ -801,6 +826,11 @@ func (p *publication) render(d drafts) ([]item, []string, error) {
 			body.WriteString("Source: " + d.Source.Path + "\n")
 		}
 		body.WriteString("\n" + follows + strings.TrimSpace(it.Body) + "\n")
+		// #329: the checks its check plan lines name, which its delivery
+		// then runs and must pass (J3.1).
+		if planned := plannedChecks(it); len(planned) > 0 {
+			body.WriteString("\nRequired checks: `" + strings.Join(planned, "`, `") + "`\n")
+		}
 		if len(it.Acceptance) > 0 {
 			body.WriteString("\n## Acceptance criteria\n")
 			for _, a := range it.Acceptance {

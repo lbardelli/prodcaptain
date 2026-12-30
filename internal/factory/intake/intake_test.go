@@ -144,6 +144,7 @@ func brief(path string, edit func(map[string]any)) map[string]any {
 		"source":   map[string]any{"kind": "goal", "ref": nil},
 		"personas": []string{"experienced engineer"}, "journey_changes": []any{}, "architecture_areas": []any{},
 		"acceptance": []string{"`prodcaptain summary <run> --export` writes the summary.", "The export holds every finding."},
+		"check_plan": []any{},
 		"non_goals":  []string{"Exporting to PDF."}, "open_questions": []string{}, "missing_roles": []string{},
 		"recommendation": map[string]any{"path": path, "rationale": "Rule 5: no journey or architecture impact, and small."},
 	}
@@ -630,6 +631,158 @@ func TestBriefKeepsItsOwnFile(t *testing.T) {
 	cites.fails(t, BriefName, []string{"answer", cites.answer(t, "0", bad)}, "journey_changes[0] cites docs/other.md as user_journey")
 	invalid := brief(PathDirect, func(b map[string]any) { b["acceptance"] = []string{} })
 	cites.fails(t, BriefName, []string{"answer", cites.answer(t, "1", invalid)}, "does not satisfy schemas/feature-brief.json")
+}
+
+// dbCheck is a check plan of a container-backed check (#329): a database
+// suite with its local stack and test seed, run by the check db-test, which
+// the profile doesn't have.
+func dbCheck() map[string]any {
+	return map[string]any{"id": "T1", "criterion": "The export holds every finding.", "check": "db-test",
+		"test_plan": map[string]any{"runner": "scripts/dev.sh test, in the project VM", "setup": "the local database stack, reset before the check",
+			"data": "the findings of the test seed", "data_source": "fixture", "access": nil, "technology": nil},
+		"outstanding": []string{}}
+}
+
+// #329: the brief's check plan reaches the direct path's issue. A planned
+// check the profile doesn't have, or marks not applicable, is an
+// outstanding requirement in the brief, its rendering and the step's
+// output before anything is published; a check it has adds none. The issue
+// carries each line as an unticked criterion, shown as planned and never
+// as passing, and requires the checks, so its delivery runs them.
+func TestCheckPlanReachesTheDirectIssue(t *testing.T) {
+	t.Parallel()
+	f := setup(t, "")
+	f.ok(t, RequestName, "goal", "Let operators export a run's summary")
+	covered := map[string]any{"id": "T2", "criterion": "`prodcaptain summary <run> --export` writes the summary.", "check": "go-test",
+		"test_plan": nil, "outstanding": []string{}}
+	res := f.run(t, BriefName, "answer", f.answer(t, "0", brief(PathDirect, func(b map[string]any) { b["check_plan"] = []any{dbCheck(), covered} })))
+	if res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("intake.brief: %+v; want ok", res.Outcome)
+	}
+	need := CheckNeed("db-test", nil)
+	if out, _ := res.Output.(map[string]any); !slices.Equal(out["outstanding"].([]string), []string{"T1: " + need}) {
+		t.Errorf("the step's output = %v; want T1's outstanding requirement alone", res.Output)
+	}
+	b := f.recordedBrief(t)
+	if len(b.CheckPlan) != 2 || !slices.Equal(b.CheckPlan[0].Outstanding, []string{need}) || len(b.CheckPlan[1].Outstanding) != 0 {
+		t.Fatalf("the recorded check plan = %+v; want db-test's requirement, and none for go-test, which the profile has", b.CheckPlan)
+	}
+	md, _ := os.ReadFile(filepath.Join(f.worktree, "docs/plans/export-summary.brief.md"))
+	for _, c := range b.CheckPlan {
+		if !strings.Contains(string(md), "- "+c.Line()+"\n") {
+			t.Errorf("the rendering lacks %q:\n%s", c.Line(), md)
+		}
+	}
+
+	f.ok(t, PathName)
+	f.stubPublication(t, `[]`)
+	f.publishDirect(t)
+	created := f.created(t)
+	if len(created) != 1 {
+		t.Fatalf("created %d issues; want one", len(created))
+	}
+	body := created[0]
+	for _, want := range []string{"- [ ] " + strings.TrimSuffix(b.CheckPlan[0].Line(), "."), "- [ ] " + strings.TrimSuffix(b.CheckPlan[1].Line(), "."),
+		"Required checks: `db-test`, `go-test`", "Runner: scripts/dev.sh test, in the project VM. Setup: the local database stack, reset before the check. Data, a seeded fixture: the findings of the test seed.",
+		"Outstanding requirements: " + need + ".", "No new test: the check covers the criterion as it is."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the issue body lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "- [x]") || strings.Count(body, publish.PlannedStatus[:len(publish.PlannedStatus)-1]) != 2 {
+		t.Errorf("the issue body doesn't show both checks as planned, not run:\n%s", body)
+	}
+
+	// The profile marks it not applicable: the requirement says so.
+	reason := "no database here"
+	if got := CheckNeed("db-test", []profile.Check{{ID: "db-test", NotApplicableReason: &reason}}); !strings.Contains(got, "marks the check `db-test` not applicable (no database here)") {
+		t.Errorf("CheckNeed of a check not applicable = %q", got)
+	}
+}
+
+// #329: the direct path's drafts must carry the brief's check plan word for
+// word: drafts that drop a line, or change it, are refused at
+// publish.validate, before anything is published.
+func TestDirectDraftsKeepTheCheckPlan(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func([]any) []any{
+		"dropped": func(a []any) []any {
+			return slices.DeleteFunc(a, func(s any) bool { return strings.HasPrefix(s.(string), "**T1 ") })
+		},
+		"changed": func(a []any) []any {
+			for i, s := range a {
+				a[i] = strings.Replace(s.(string), "the test seed", "production", 1)
+			}
+			return a
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t, "")
+			f.ok(t, RequestName, "goal", "Let operators export a run's summary")
+			f.ok(t, BriefName, "answer", f.answer(t, "0", brief(PathDirect, func(b map[string]any) { b["check_plan"] = []any{dbCheck()} })))
+			f.ok(t, PathName)
+			f.stubPublication(t, `[]`)
+			drafts := f.ok(t, BriefToIssueName)["drafts"]
+			doc := f.drafted(t)
+			item := doc["items"].([]any)[0].(map[string]any)
+			item["acceptance"] = edit(item["acceptance"].([]any))
+			data, _ := json.Marshal(doc)
+			writeFile(t, filepath.Join(f.runDir, prompt.AnswersDir, drafts), string(data))
+			f.ok(t, "publish.prefetch", "kind", publish.KindFeatureBrief)
+			says := map[string]string{"dropped": "no item carries the feature brief's check plan T1", "changed": "its T1 check plan line differs from the feature brief's"}[name]
+			f.fails(t, "publish.validate", []string{"kind", publish.KindFeatureBrief, "drafts", drafts}, says)
+			if n := len(f.created(t)); n != 0 {
+				t.Errorf("refused drafts created %d issues", n)
+			}
+		})
+	}
+}
+
+// #329: a testing technology outside the technology set goes through the
+// technology approval path: a brief that needs one and recommends the
+// direct path is refused, and one whose architecture area names it as a new
+// boundary takes the architecture path.
+func TestTestToolchainOutsideTheSet(t *testing.T) {
+	t.Parallel()
+	outside := func(b map[string]any) {
+		c := dbCheck()
+		c["test_plan"].(map[string]any)["technology"] = "Playwright"
+		b["check_plan"] = []any{c}
+	}
+	f := setup(t, "")
+	f.ok(t, RequestName, "goal", "Let operators export a run's summary")
+	f.fails(t, BriefName, []string{"answer", f.answer(t, "0", brief(PathDirect, outside))},
+		"does not satisfy schemas/feature-brief.json", "$.check_plan[0].test_plan.technology")
+
+	// As the technology set's rule says: a new boundary, on the architecture
+	// path.
+	approval := brief(PathArchitecture, func(b map[string]any) {
+		outside(b)
+		b["architecture_areas"] = []any{map[string]any{"path": arch, "section": nil, "description": "End-to-end tests with Playwright, outside the technology set.", "new_boundary": true}}
+		b["recommendation"] = map[string]any{"path": PathArchitecture, "rationale": "Rule 3: a testing technology outside the technology set."}
+	})
+	f.ok(t, BriefName, "answer", f.answer(t, "1", approval))
+	if c := f.ok(t, PathName); c["path"] != PathArchitecture {
+		t.Errorf("path = %v; want architecture, the technology approval path", c)
+	}
+	if line := f.recordedBrief(t).CheckPlan[0].Line(); !strings.Contains(line, "Technology outside the technology set: Playwright.") {
+		t.Errorf("the check plan line = %q; want the technology named", line)
+	}
+}
+
+// recordedBrief is the brief as the run recorded it.
+func (f fixture) recordedBrief(t *testing.T) Brief {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.worktree, "docs/plans/export-summary.brief.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b Brief
+	if err := json.Unmarshal(data, &b); err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 // A failure whose next action starts the intake again names the files the

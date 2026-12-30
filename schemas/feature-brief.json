@@ -10,6 +10,7 @@
     "journey_changes",
     "architecture_areas",
     "acceptance",
+    "check_plan",
     "non_goals",
     "open_questions",
     "missing_roles",
@@ -135,6 +136,84 @@
       "type": "array",
       "items": {
         "type": "string"
+      }
+    },
+    "check_plan": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "criterion",
+          "check",
+          "test_plan",
+          "outstanding"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "criterion": {
+            "type": "string"
+          },
+          "check": {
+            "type": "string"
+          },
+          "test_plan": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "runner",
+              "setup",
+              "data",
+              "data_source",
+              "access",
+              "technology"
+            ],
+            "properties": {
+              "runner": {
+                "type": "string"
+              },
+              "setup": {
+                "type": "string"
+              },
+              "data": {
+                "type": "string"
+              },
+              "data_source": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "fixture",
+                  "mirror",
+                  "external"
+                ]
+              },
+              "access": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "technology": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "outstanding": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       }
     },
     "non_goals": {
