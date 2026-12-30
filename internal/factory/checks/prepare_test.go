@@ -126,6 +126,16 @@ func TestSetupDiagnosisIsCodeWhenNothingWasRepaired(t *testing.T) {
 			wantNext: NetworkHint,
 		},
 		{
+			name:     "npm's name lookup refused",
+			command:  "echo 'npm error network reason: getaddrinfo ENOTFOUND registry.npmjs.org'; exit 1",
+			wantNext: NetworkHint,
+		},
+		{
+			name:     "go's name lookup refused",
+			command:  "echo 'dial tcp: lookup proxy.golang.org: no such host'; exit 1",
+			wantNext: NetworkHint,
+		},
+		{
 			name:     "setup task denied network access",
 			command:  "true",
 			task:     "echo 'connect: Operation not permitted'; exit 1",

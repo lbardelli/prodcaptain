@@ -186,7 +186,7 @@ func (r Runner) certifyOne(ctx context.Context, tr taskRunner, c profile.Check, 
 				got, err = r.runTo(ctx, spec, c, cw, outPath)
 				if got.next == NetworkHint {
 					// Only the check's own output can justify granting it network access.
-					got.networkDenied = slices.ContainsFunc(strings.Split(strings.ToLower(tailFrom(outPath, outputStart)), "\n"), socketPermissionDenied)
+					got.networkDenied = slices.ContainsFunc(strings.Split(strings.ToLower(tailFrom(outPath, outputStart)), "\n"), networkRefused)
 				}
 			}
 		}

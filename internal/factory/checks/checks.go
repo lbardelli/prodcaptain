@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -336,6 +337,18 @@ func socketPermissionDenied(line string) bool {
 		(strings.Contains(line, "connect eperm") ||
 			strings.Contains(line, "operation not permitted") &&
 				(strings.Contains(line, "connect") || strings.Contains(line, "listen") || strings.Contains(line, "bind")))
+}
+
+// lookupFailed is a failed name lookup in the full form a tool prints it,
+// in lower case: the host it looked up is named, so an assertion that only
+// quotes the error isn't one.
+var lookupFailed = regexp.MustCompile(`getaddrinfo (enotfound|eai_again) \S|could not resolve host: \S|lookup \S+( on \S+)?: no such host|unknownhostexception: \S`)
+
+// networkRefused recognizes, in lower-case output, what a check with no
+// network prints when the sandbox refuses it: a denied socket, or a name
+// lookup, which fails first in most tools (npm, go, curl, Gradle).
+func networkRefused(line string) bool {
+	return socketPermissionDenied(line) || lookupFailed.MatchString(line)
 }
 
 // checkByID is the profile's check named id.
