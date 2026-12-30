@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +19,12 @@ type Refusal struct {
 }
 
 func (r *Refusal) Error() string { return r.Reason + "; " + r.Next }
+
+// NotInstalled is the refusal of a missing or old Lima. err's message ends
+// with InstallFix, which is the refusal's next action, said once.
+func NotInstalled(err error) *Refusal {
+	return &Refusal{Reason: strings.TrimSuffix(err.Error(), "; "+InstallFix), Next: InstallFix}
+}
 
 // Session is a run's use of its project's VM in this process, the run's
 // driver: the check service and certification share it, so the VM starts
@@ -88,7 +95,7 @@ func (s *Session) ensure(ctx context.Context, out io.Writer) error {
 		s.ready = false
 	}
 	if _, err := s.vm.CheckVersion(ctx); err != nil {
-		return &Refusal{Reason: err.Error(), Next: InstallFix}
+		return NotInstalled(err)
 	}
 	status, err := s.vm.Status(ctx)
 	if err != nil {
@@ -167,7 +174,7 @@ const (
 // ProbeRefused, with the refusal.
 func DoctorProbe(ctx context.Context, vm VM, rt profile.Runtime, worktree, home string, out io.Writer) (string, error) {
 	if _, err := vm.CheckVersion(ctx); err != nil {
-		return ProbeRefused, &Refusal{Reason: err.Error(), Next: InstallFix}
+		return ProbeRefused, NotInstalled(err)
 	}
 	status, err := vm.Status(ctx)
 	if err != nil {

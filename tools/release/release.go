@@ -61,24 +61,25 @@ const (
 	repoVar    = "prodcaptain/internal/app.releaseRepo"
 )
 
-// tagRe is a release tag, vX.Y.Z, or a test tag, vX.Y.Z-test.N.
+// tagRe is a release tag, vX.Y.Z, a beta, vX.Y.Z-beta.N, or a test tag,
+// vX.Y.Z-test.N.
 var tagRe = update.TagPattern
 
 // Tag is a tag the tool builds or publishes.
 type Tag struct {
 	Name string
-	// Test is a test tag: published as a pre-release, without an acceptance
-	// report, only to test update and rollback.
-	Test bool
+	// Pre is a beta's or a test's tag: published as a pre-release, without
+	// an acceptance report.
+	Pre bool
 }
 
 func parseTag(s string) (Tag, error) {
 	m := tagRe.FindStringSubmatch(s)
 	if m == nil {
-		return Tag{}, refuse("tag a release vX.Y.Z, or a test release vX.Y.Z-test.N",
-			"%q is not a release tag: a release is vX.Y.Z, and a test release vX.Y.Z-test.N", s)
+		return Tag{}, refuse("tag a release vX.Y.Z, a beta vX.Y.Z-beta.N or a test release vX.Y.Z-test.N",
+			"%q is not a release tag: a release is vX.Y.Z, a beta vX.Y.Z-beta.N, and a test release vX.Y.Z-test.N", s)
 	}
-	return Tag{Name: s, Test: m[4] != ""}, nil
+	return Tag{Name: s, Pre: m[4] != ""}, nil
 }
 
 // tarballName is the release's archive, which holds the binary.
@@ -354,7 +355,7 @@ func (t *Tool) Build(ctx context.Context, name string) error {
 		return err
 	}
 	t.say("built %s at %s into %s", tag.Name, commit, dist)
-	if tag.Test {
+	if tag.Pre {
 		t.say("next: go run ./tools/release publish %s", tag.Name)
 	} else {
 		t.say("next: %s acceptance run --wait, then acceptance verify, which writes %s; then go run ./tools/release publish %s",
@@ -398,7 +399,7 @@ func (t *Tool) Publish(ctx context.Context, name string) error {
 	sum := sha256.Sum256(data)
 	binarySum := hex.EncodeToString(sum[:])
 	assets := []string{tarballName(tag.Name), checksumsName, signatureName}
-	if !tag.Test {
+	if !tag.Pre {
 		if err := checkReport(filepath.Join(dist, reportName), binarySum, tag.Name); err != nil {
 			return err
 		}
@@ -429,7 +430,7 @@ func (t *Tool) Publish(ctx context.Context, name string) error {
 		args = append(args, filepath.Join("dist", tag.Name, a))
 	}
 	args = append(args, "--repo", repo, "--verify-tag", "--title", tag.Name, "--notes", strings.TrimSpace(notes))
-	if tag.Test {
+	if tag.Pre {
 		args = append(args, "--prerelease")
 	}
 	out, err := gh.Write(ctx, args...)
@@ -585,13 +586,15 @@ func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit str
 		t.say("check %s: %s", c.ID, c.Command)
 		// Outside the sandbox, the tests it skips run too; those that still
 		// skip are listed, or unknown (#289).
+		// The CLIs named for the live tests aren't a check's: its own tests
+		// put stand-ins on PATH.
 		out := io.Writer(t.Out)
 		var stream *gotest.Stream
 		if c.Skips == gotest.Format {
 			stream = &gotest.Stream{Text: t.Out}
 			out = stream
 		}
-		err := t.runTo(ctx, timeout, nil, out, "/bin/sh", "-c", c.Command)
+		err := t.runTo(ctx, timeout, []string{"PRODCAPTAIN_CLAUDE=", "PRODCAPTAIN_CODEX="}, out, "/bin/sh", "-c", c.Command)
 		if stream != nil {
 			err = errors.Join(err, stream.Flush())
 		}

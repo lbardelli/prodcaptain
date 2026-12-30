@@ -17,11 +17,13 @@ A release is a GitHub release of `lbardelli/prodcaptain` with four files:
 | `checksums.txt.sig` | The release key's signature of `checksums.txt` |
 | `acceptance-report.json` | The record of the test runs made with exactly this program |
 
+A beta (`vX.Y.Z-beta.N`) or a test release (`vX.Y.Z-test.N`) is a pre-release, signed the same way, without `acceptance-report.json`: release acceptance hasn't run on it.
+
 The signature covers the checksums, and the checksums cover the program. The VS Code extension is inside the program, so one signature covers both.
 
 ## Why check at all
 
-GitHub also checks each release after it is published, and the latest one every week, with the repository's **Verify release** workflow. That is a second check, not a replacement for yours.
+GitHub also checks each release after it is published, and every week the latest full release, or the newest beta while there is none, with the repository's **Verify release** workflow. That is a second check, not a replacement for yours.
 
 Anyone who can publish in the repository, or change a download on its way, could replace the program. The signature shows that it was made with the release key. It doesn't show that the program is free of defects.
 

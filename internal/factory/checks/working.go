@@ -153,14 +153,15 @@ func ReadWork(home, project string) (*Work, error) {
 }
 
 // StopWork stops the diagnosis or fix at work for the project, and returns
-// it; nil when none works. It interrupts the process, which stops its
+// it; nil when none works. It ends the process, which stops its
 // checks, removes its copy and keeps the last known results as they were.
 func StopWork(home, project string) (*Work, error) {
 	w, err := ReadWork(home, project)
 	if err != nil || w == nil {
 		return nil, err
 	}
-	if err := syscall.Kill(w.PID, syscall.SIGINT); err != nil && !errors.Is(err, syscall.ESRCH) {
+	// Not SIGINT, which a process started in a script's background ignores.
+	if err := syscall.Kill(w.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return nil, fmt.Errorf("stop the %s of process %d: %w", w.Form, w.PID, err)
 	}
 	return w, nil

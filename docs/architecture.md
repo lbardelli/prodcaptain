@@ -781,9 +781,9 @@ The release tool is repository tooling and is not shipped ([ADR-010](adr/ADR-010
 **`go run ./tools/release publish <tag>`:**
 
 1. checks the signature;
-2. checks that the acceptance report names the same binary sha256;
+2. for a full release (`vX.Y.Z`) only, checks that the acceptance report names the same binary sha256; a beta (`vX.Y.Z-beta.N`) or a test release (`vX.Y.Z-test.N`) has no report;
 3. checks that the tag hasn't moved;
-4. runs `gh release create <tag> dist/<tag>/* --verify-tag`.
+4. runs `gh release create <tag> dist/<tag>/* --verify-tag`, with `--prerelease` for a beta or a test release.
 
 **Failure and recovery.** Each command refuses with a next action and writes nothing outside `dist/<tag>/`. Both can be run again, and `publish` refuses a release that already exists.
 
@@ -1102,7 +1102,7 @@ ProdCaptain's checks run twice: on the operator's Mac, and in hosted CI on each 
 
 ## Release, signing and acceptance
 
-See [ADR-010](adr/ADR-010-local-release-and-ssh-signing.md). Building, acceptance, signing and publishing all run on the operator's Mac, at no cost. No release key or publishing right is in hosted CI. After a release is published, `.github/workflows/verify-release.yml` checks it from outside that Mac, and checks the latest one again every week ([ADR-026](adr/ADR-026-hosted-ci-and-protected-refs.md)).
+See [ADR-010](adr/ADR-010-local-release-and-ssh-signing.md). Building, acceptance, signing and publishing all run on the operator's Mac, at no cost. No release key or publishing right is in hosted CI. After a release is published, `.github/workflows/verify-release.yml` checks it from outside that Mac, and every week checks the latest full release again, or, while there is none, the newest published beta ([ADR-026](adr/ADR-026-hosted-ci-and-protected-refs.md)).
 
 **The signing key.** One dedicated ed25519 SSH key with a passphrase, `~/.ssh/prodcaptain_release`, signs two things:
 
@@ -1117,7 +1117,7 @@ Its public half is committed in `release/allowed_signers` and embedded in the bi
 - it is at `origin/main`;
 - the tree is clean.
 
-`deliver.push` never pushes tags. Once pushed, a `vX.Y.Z` tag can't be moved or deleted (a ruleset), and a published release's files can't be changed (immutable releases), so the operator pushes the tag only after acceptance.
+`deliver.push` never pushes tags. Once pushed, a `vX.Y.Z` or a beta's `vX.Y.Z-beta.N` tag can't be moved or deleted (a ruleset; a test release's tag can), and a published release's files can't be changed (immutable releases), so the operator pushes the tag only after acceptance.
 
 **No Apple notarization.** The Go linker signs every darwin/arm64 binary ad hoc. Gatekeeper checks only files with the quarantine flag, and `gh` doesn't set it.
 
@@ -1145,7 +1145,9 @@ After that, `prodcaptain update`. For a binary downloaded with a browser, the gu
   2. `prodcaptain acceptance verify` checks binding, pins, artifacts, isolation and the skills diff. The baseline is the tag's commit, and the binary and CLI versions replace `agent_runner_version`.
   3. It writes `acceptance-report.json`, which includes the binary's sha256.
 
-The release holds the tarball, `checksums.txt`, `checksums.txt.sig` and the acceptance report.
+A full release (`vX.Y.Z`) holds the tarball, `checksums.txt`, `checksums.txt.sig` and the acceptance report.
+
+**Pre-releases.** A beta (`vX.Y.Z-beta.N`) and a test release (`vX.Y.Z-test.N`) are built and signed like a release. They are published as GitHub pre-releases with no acceptance report, so they hold the tarball, `checksums.txt` and `checksums.txt.sig`, and `prodcaptain update` installs one only when it is named. A beta stays, and its tag is protected like a release's; a test release exists only to test update and rollback, and is deleted afterwards.
 
 ## Diagrams
 

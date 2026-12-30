@@ -23,6 +23,7 @@ import (
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/profile"
 )
 
 // The tests use real git with bare remotes, real SSH keys made with
@@ -240,17 +241,18 @@ func TestRefusesDirtyTree(t *testing.T) {
 	}
 }
 
-// A tag the tool takes is a release vX.Y.Z or a test release vX.Y.Z-test.N.
+// A tag the tool takes is a release vX.Y.Z, a beta vX.Y.Z-beta.N or a test
+// release vX.Y.Z-test.N.
 func TestRefusesOtherTagNames(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"1.0.0", "v1.0", "v1.0.0-rc.1", "v1.0.0-test.0", "v01.0.0", "v1.0.0-test.1x"} {
+	for _, name := range []string{"1.0.0", "v1.0", "v1.0.0-rc.1", "v1.0.0-test.0", "v01.0.0", "v1.0.0-test.1x", "v1.0.0-beta", "v1.0.0-beta.0"} {
 		if _, err := parseTag(name); err == nil {
 			t.Errorf("parseTag(%q) took it", name)
 		}
 	}
-	for name, test := range map[string]bool{"v1.0.0": false, "v0.10.2": false, "v1.0.0-test.1": true, "v2.3.4-test.12": true} {
-		if tag, err := parseTag(name); err != nil || tag.Test != test {
-			t.Errorf("parseTag(%q) = %+v, %v; want test=%v", name, tag, err, test)
+	for name, pre := range map[string]bool{"v1.0.0": false, "v0.10.2": false, "v1.0.2-beta.1": true, "v1.0.0-test.1": true, "v2.3.4-test.12": true} {
+		if tag, err := parseTag(name); err != nil || tag.Pre != pre {
+			t.Errorf("parseTag(%q) = %+v, %v; want pre=%v", name, tag, err, pre)
 		}
 	}
 }
@@ -974,6 +976,19 @@ func TestBuildRefusesWithoutRequiredCheck(t *testing.T) {
 				t.Fatalf("build with a required check: %v", err)
 			}
 		})
+	}
+}
+
+// The CLIs named for the live tests never reach a check: its own tests put
+// stand-ins on PATH, which a real CLI named in the tool's environment would
+// override.
+func TestChecksGetNoLiveCLIs(t *testing.T) {
+	t.Parallel()
+	dir := repo(t, "", nil)
+	tl := tool(dir, "PRODCAPTAIN_CLAUDE=/opt/claude/bin/claude", "PRODCAPTAIN_CODEX=/opt/codex/bin/codex")
+	checks := []profile.Check{{ID: "unit", Command: `test -z "$PRODCAPTAIN_CLAUDE$PRODCAPTAIN_CODEX"`, Required: true, TimeoutS: 60}}
+	if err := tl.runChecks(context.Background(), checks, "HEAD"); err != nil {
+		t.Fatalf("a check that fails when PRODCAPTAIN_CLAUDE or PRODCAPTAIN_CODEX is set: %v; want it run with both empty", err)
 	}
 }
 

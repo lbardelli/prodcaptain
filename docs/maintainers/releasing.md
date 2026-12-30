@@ -124,7 +124,9 @@ A test checks that every release's workflows still work with the current build, 
 
    It checks the tag's signature, and the signature of `checksums.txt` and the tarball's bytes, against the keys of `release/allowed_signers` as the tag's commit holds them. It refuses while your copy of that file differs from the tag's. It checks that the tag hasn't moved, here or on origin, since the binary was built. It checks that the report names the binary's sha256, and that the repository has no release for the tag. It then creates the release with the tarball, `checksums.txt`, `checksums.txt.sig` and `acceptance-report.json`.
 
-   GitHub then checks the release from outside your Mac, with the **Verify release** workflow: the tag, the signature, the checksum, the commit the binary was built from and the acceptance report. It checks the latest release again every week. If it fails, tell users not to install that release, and look at what changed. To check any release yourself, run `.github/verify-release.sh <owner/repo> <tag>` from a checkout of `main`.
+   GitHub then checks the release from outside your Mac, with the **Verify release** workflow: the tag, the signature, the checksum, the commit the binary was built from and the acceptance report. It checks the latest full release again every week, or the newest published beta while there is none. If it fails, tell users not to install that release, and look at what changed. To check any release yourself, run `.github/verify-release.sh <owner/repo> <tag>` from a checkout of `main`.
+
+**A beta** is a tag `vX.Y.Z-beta.N`, for people to try a release before its acceptance. It is built and signed the same way, and published as a pre-release without an acceptance report. Unlike a test release, it stays: its tag and files are protected as a release's are.
 
 **A test release** is a tag `vX.Y.Z-test.N`. It is built and signed the same way, and published as a pre-release without an acceptance report. It exists to test updates and rollback. Delete it afterwards with `gh release delete vX.Y.Z-test.N --cleanup-tag`.
 

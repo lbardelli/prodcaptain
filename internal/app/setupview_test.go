@@ -183,8 +183,8 @@ func TestSetupStopStopsTheWorkAtHand(t *testing.T) {
 	select {
 	case err := <-ended:
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGINT {
-			t.Errorf("the diagnosis process ended with %v; want it interrupted", err)
+		if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGTERM {
+			t.Errorf("the diagnosis process ended with %v; want it ended", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the diagnosis process was not stopped")

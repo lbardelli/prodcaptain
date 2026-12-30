@@ -1,6 +1,6 @@
 # Checks a published release from outside the Mac that built it (ADR-026): when
-# it is published, and the latest one every week, which finds files changed
-# afterwards. It only reads. It never builds, signs or publishes.
+# it is published, and every week the latest full release, or the newest
+# published beta while there is none, which finds files changed afterwards. It only reads. It never builds, signs or publishes.
 name: Verify release
 
 on:
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag, or empty for the latest release
+        description: Release tag, or empty for the latest full release (the newest beta while there is none)
         required: false
         type: string
 

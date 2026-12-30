@@ -71,13 +71,17 @@ func TestRuntimeCheck(t *testing.T) {
 
 	write(`, "runtime": {"kind": "lima"}`)
 	delete(vars, lima.EnvLimactl)
-	if res := checkRuntime(ctx, e); res.Status != StatusProblem || len(res.Problems) != 1 || !strings.Contains(res.Problems[0].Fix, "brew install lima") {
-		t.Errorf("no Lima: %+v; want a problem fixed by brew install lima", res)
+	// The install advice is said once, as the fix, never also in the message.
+	once := func(p Problem) bool {
+		return p.Fix == lima.InstallFix && strings.Count(p.Message+"\n"+p.Fix, lima.InstallFix) == 1
+	}
+	if res := checkRuntime(ctx, e); res.Status != StatusProblem || len(res.Problems) != 1 || !once(res.Problems[0]) {
+		t.Errorf("no Lima: %+v; want one problem fixed by %q, said once", res, lima.InstallFix)
 	}
 	vars[lima.EnvLimactl] = stub.Path
 	stub.SetVersion(t, "2.0.0")
-	if res := checkRuntime(ctx, e); res.Status != StatusProblem || !strings.Contains(res.Problems[0].Message, "older than") {
-		t.Errorf("an old Lima: %+v; want a problem", res)
+	if res := checkRuntime(ctx, e); res.Status != StatusProblem || len(res.Problems) != 1 || !strings.Contains(res.Problems[0].Message, "older than") || !once(res.Problems[0]) {
+		t.Errorf("an old Lima: %+v; want one problem fixed by %q, said once", res, lima.InstallFix)
 	}
 	stub.SetVersion(t, "2.3.2")
 	if res := checkRuntime(ctx, e); res.Status != StatusOK || !strings.Contains(res.Summary, "when a run first needs it") {
