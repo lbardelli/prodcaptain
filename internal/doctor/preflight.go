@@ -142,11 +142,11 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 			// Before worktree.clean, whose fix may be to start save-contracts,
 			// which needs the sandbox too.
 			add(SandboxCheck)
-			// Lima, for a project with a runtime: a missing tool refuses the
-			// run before any agent starts (J3.1).
-			add(RuntimeCheck)
-			// The test devices, for a project with a mobile check (ADR-025).
-			add(DevicesCheck)
+			// Lima and the test devices are not checked here: a missing or
+			// unavailable runtime, device or tool affects only the checks
+			// that need it, which don't run and are reported as not run. The
+			// run implements the change and runs every check that can run.
+			// doctor still reports them.
 			// In Local CI, the repository set up to honour it (J3.1, #325).
 			add(LocalCICheck)
 			add("worktree.clean")
