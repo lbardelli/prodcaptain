@@ -4,7 +4,7 @@ A fully orchestrated development life cycle, with the human in the loop. ProdCap
 
 You decide what the product should do, approve the contracts and merge. Agents design, build and review. ProdCaptain runs every step in order, runs the checks, makes the commits and opens the pull requests.
 
-Use it from VS Code or the command line. v1.0.1 is the current release, and the [changelog](CHANGELOG.md) says what each release changed and what is on `main`.
+Use it from VS Code or the command line. It is in beta: v1.0.2-beta.1 is the first public release, and the [changelog](CHANGELOG.md) says what it holds.
 
 <p>
 <a href="docs/wiki/Install-and-Update.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/brand/button-install-dark.svg"><img src="docs/media/brand/button-install-light.svg" alt="Install"></picture></a>

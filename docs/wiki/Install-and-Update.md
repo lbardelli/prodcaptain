@@ -5,7 +5,7 @@
 [Home](Home.md) › Get started
 
 > [!TIP]
-> Most people should install a **release**: it is signed, tested as one piece, and needs no build tools. Build from source only to work on ProdCaptain itself or to try a change that isn't released.
+> Most people should install a **release**: it is signed, tested, and needs no build tools. Build from source only to work on ProdCaptain itself or to try a change that isn't released.
 
 ## Before you start
 
@@ -13,7 +13,7 @@
 | --- | --- |
 | A Mac with Apple silicon | Every command refuses to start on another system |
 | git: `xcode-select --install` | ProdCaptain reads and writes your repositories with it |
-| GitHub's `gh`, signed in to an account that can read `lbardelli/prodcaptain` (any account, once the repository is public) | It downloads the release, and `prodcaptain update` uses it. See [Sign In to GitHub and the Agents](Sign-In-to-GitHub-and-the-Agents.md) |
+| GitHub's `gh`, signed in to an account that can read `lbardelli/prodcaptain` (any account) | It downloads the release, and `prodcaptain update` uses it. See [Sign In to GitHub and the Agents](Sign-In-to-GitHub-and-the-Agents.md) |
 | VS Code 1.100 or later, with its `code` command on your `PATH` | Only for the VS Code extension |
 
 You also need a Claude subscription and a ChatGPT plan that includes Codex. The same page covers them.
@@ -25,7 +25,7 @@ Do these steps in one terminal window. Steps 2 to 4 prove that the program is th
 1. Download the release into a new folder:
 
    ```sh
-   TAG=v1.0.1
+   TAG=v1.0.2-beta.1
    mkdir -p ~/prodcaptain-$TAG && cd ~/prodcaptain-$TAG
    gh release download $TAG --repo lbardelli/prodcaptain --pattern 'prodcaptain-*.tar.gz' --pattern checksums.txt --pattern checksums.txt.sig
    ```
@@ -86,7 +86,7 @@ prodcaptain extension install
 prodcaptain skills link
 ```
 
-- `update` finds the latest release, checks its signature and checksum, and replaces the program only. `prodcaptain update v1.2.0` installs the release you name.
+- `update` finds the latest release, checks its signature and checksum, and replaces the program only. `prodcaptain update v1.2.0` installs the release you name. While ProdCaptain is in beta, name the beta, such as `prodcaptain update v1.0.2-beta.2`: without a name, `update` looks only for full releases.
 - `extension install` brings VS Code to the same version. Reload the window afterwards.
 - `skills link` is needed only if you use [the skills without a run](#use-the-skills-without-a-run).
 

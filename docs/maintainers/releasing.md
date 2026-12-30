@@ -202,7 +202,7 @@ When every check passes, it writes `acceptance-report.json` beside the binary, i
 
 ## Handing off the release
 
-v1.0.1 is the release ProdCaptain builds itself from. With it published, you can do this handoff, the switchover ([#84](https://github.com/lbardelli/prodcaptain/issues/84)). Until you have done its steps, 1 to 5 below, the earlier product's native skills build ProdCaptain. Once you have, ProdCaptain builds itself. Archiving the earlier product is the switchover's last step, step 5, so it isn't archived before then. Release 1's release-readiness issue, [#88](https://github.com/lbardelli/prodcaptain/issues/88), records the handoff (see [Release readiness](../user-guide.md#release-readiness)). Only you close that issue, by hand. In order:
+v1.0.1 is the release ProdCaptain builds itself from. With it published, you can do this handoff, the switchover (#84). Until you have done its steps, 1 to 5 below, the earlier product's native skills build ProdCaptain. Once you have, ProdCaptain builds itself. Archiving the earlier product is the switchover's last step, step 5, so it isn't archived before then. Release 1's release-readiness issue, #88, records the handoff (see [Release readiness](../user-guide.md#release-readiness)). Only you close that issue, by hand. In order:
 
 1. Install v1.0.1 as [Installing from a release](../user-guide.md#installing-from-a-release) says, in place of your source build.
 2. Check ProdCaptain's profile. The release steps already need it ([Releasing](#releasing)), so it exists. In the checkout, print it:
@@ -232,4 +232,4 @@ v1.0.1 is the release ProdCaptain builds itself from. With it published, you can
    It must open no `docs` issue against the user guide. When it opens one, fix the guide through a pull request, then run doc triage again on the fixed `main`.
 5. Archive the earlier product's repository, with `gh repo archive <owner>/<repository>`. The agent-runner copy it pins, `lbardelli/agent-runner-upstream`, stays as it is.
 
-6. Once every acceptance criterion of the release-readiness issue holds, among them Stage 7's one closeout closed ([#87](https://github.com/lbardelli/prodcaptain/issues/87): documentation reconciliation, test audit and phase overview), record your approval of the release on the issue, and close it. No run closes it.
+6. Once every acceptance criterion of the release-readiness issue holds, among them Stage 7's one closeout closed (#87: documentation reconciliation, test audit and phase overview), record your approval of the release on the issue, and close it. No run closes it.
