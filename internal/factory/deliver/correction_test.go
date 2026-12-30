@@ -44,9 +44,14 @@ func TestDescribedCorrectsOneExactLine(t *testing.T) {
 	}
 
 	// Remove: the emptied section says None.
-	edit, _ = with(handoff.Correction{FindingID: "F-1", Section: "production evidence", Line: stale})
-	if got, _ := described(base, edit); !strings.Contains(got, "## Production evidence\nNone.\n") || strings.Contains(got, "old thing") {
-		t.Errorf("removal gave %q; want the line gone and None.", got)
+	edit, skipped = with(handoff.Correction{FindingID: "F-1", Section: "production evidence", Line: stale})
+	removed, _ := described(base, edit)
+	if !strings.Contains(removed, "## Production evidence\nNone.\n") || strings.Contains(removed, "old thing") {
+		t.Errorf("removal gave %q; want the line gone and None.", removed)
+	}
+	// The same removal again is already applied: no change, no skip.
+	if again, changed := described(removed, edit); changed || again != removed || len(*skipped) != 0 {
+		t.Errorf("removal again: changed = %v, skipped = %v, description = %q; want no change and no skip", changed, *skipped, again)
 	}
 
 	// Left alone, with the reason.
@@ -114,6 +119,16 @@ func TestCorrectionSurvivesReadinessSync(t *testing.T) {
 		t.Errorf("%s = %q; want the unaccepted finding F-9 reported", SkippedFile, skipped)
 	}
 	f.ok(t, DescriptionName, f.input("readiness-sync", "pr", "3", "issue", "7"), "unchanged")
+	// A later sync with nothing to skip removes the stale reason.
+	fix.Review.Corrections = corrections[:1]
+	data, _ := json.Marshal(fix)
+	writeFile(t, filepath.Join(f.runDir, handoff.RoundRecord(2)), string(data))
+	out, _ := json.Marshal(map[string]string{"body": want, "state": "OPEN"})
+	f.gh.Once(t, "pr view 3 --repo o/r --json body,state", ghtest.Reply{Stdout: string(out)})
+	f.ok(t, DescriptionName, f.input("readiness-sync", "pr", "3", "issue", "7"), "unchanged")
+	if _, err := os.Stat(filepath.Join(f.runDir, SkippedFile)); !os.IsNotExist(err) {
+		t.Errorf("%s after a sync with nothing skipped: err = %v; want it removed", SkippedFile, err)
+	}
 	if n := f.count(t, "pr edit"); n != 1 {
 		t.Errorf("gh pr edit ran %d times; want once: the readiness sync restores nothing", n)
 	}

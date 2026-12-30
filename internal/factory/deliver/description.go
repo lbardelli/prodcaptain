@@ -136,9 +136,15 @@ func (d *delivery) syncDescription(ctx context.Context, number, issue, round int
 	next, changed := described(current, e)
 	// Why a correction was left alone is kept, for the verifier and the
 	// operator (#344).
-	if len(*e.skipped) > 0 {
+	skippedPath := filepath.Join(d.in.RunDir, SkippedFile)
+	if len(*e.skipped) == 0 {
+		// The file reflects only this sync.
+		if err := os.Remove(skippedPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	} else {
 		note := "ProdCaptain left these corrections of the pull request's description alone:\n- " + strings.Join(*e.skipped, "\n- ") + "\n"
-		if err := stateio.WriteFileDurable(filepath.Join(d.in.RunDir, SkippedFile), []byte(note)); err != nil {
+		if err := stateio.WriteFileDurable(skippedPath, []byte(note)); err != nil {
 			return "", err
 		}
 	}
@@ -410,6 +416,10 @@ func (b *mdBlock) add(title, after string, items []string) bool {
 		kept = append(kept, line)
 		changed = true
 	}
+	if strings.TrimSpace(strings.Join(kept, "")) == "" && strings.TrimSpace(strings.Join(s.body, "")) == "None." {
+		// Every item was superseded: the section still says None.
+		return false
+	}
 	s.body = kept
 	return changed
 }
@@ -463,6 +473,8 @@ func (b *mdBlock) correct(e blockEdit) {
 			skip(c, fmt.Sprintf("the line matches %d times in the section", len(at)))
 		case len(at) == 0 && replaced > 0:
 			// Already applied.
+		case len(at) == 0 && c.Replacement == nil:
+			// A removal already applied: the line is gone.
 		case len(at) == 0:
 			skip(c, "the line is missing from the section: it was changed or removed")
 		case c.Replacement == nil:
