@@ -1,0 +1,47 @@
+name: Feature request
+description: Something ProdCaptain should do that it doesn't do today.
+labels: ["feature"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public: leave out credentials and private code. A security problem goes to the private report form, as [SECURITY.md](https://github.com/lbardelli/prodcaptain/blob/main/SECURITY.md) says.
+
+        If you want to build it yourself, say so below, and wait for an answer before you write code: see [CONTRIBUTING.md](https://github.com/lbardelli/prodcaptain/blob/main/CONTRIBUTING.md#what-help-is-wanted).
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, and what stops you today. Describe the need, not only the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: How ProdCaptain could solve it, from the point of view of the person using it.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other ways you considered, or how you work around it today.
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - Command line
+        - VS Code extension
+        - Workflows and skills
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to build this myself.

@@ -8,7 +8,7 @@ Check a release once by hand, the first time you install ProdCaptain. After that
 
 ## What is signed
 
-A release is a private GitHub release with four files:
+A release is a GitHub release of `lbardelli/prodcaptain` with four files:
 
 | File | What it is |
 | --- | --- |

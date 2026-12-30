@@ -2,7 +2,7 @@
 
 This guide builds ProdCaptain by running the Old Factory skills by hand, one after the other, in Claude Code or Codex. It uses no factory workflows (`factory run`).
 
-ProdCaptain is built: Stages 1 to 6 are done, and v1.0.1 is published. What is left of Stage 7 is what is still open of the switchover ([#84](https://github.com/lbardelli/prodcaptain/issues/84)), its one closeout ([#87](https://github.com/lbardelli/prodcaptain/issues/87)) and release readiness ([#88](https://github.com/lbardelli/prodcaptain/issues/88)). Until #84 is closed, ProdCaptain is built as this guide describes; after it, ProdCaptain builds itself. [Contributing, Status](../CONTRIBUTING.md#status) says what is left. The project started on 2026-12-14 from the [project overview](PROJECT_OVERVIEW.md), with no product code, and section 2 records how it was designed. Each new issue now goes through section 3.
+ProdCaptain is built: Stages 1 to 6 are done, and v1.0.1 is published. What is left of Stage 7 is what is still open of the switchover ([#84](https://github.com/lbardelli/prodcaptain/issues/84)), its one closeout ([#87](https://github.com/lbardelli/prodcaptain/issues/87)) and release readiness ([#88](https://github.com/lbardelli/prodcaptain/issues/88)). Until #84 is closed, ProdCaptain is built as this guide describes; after it, ProdCaptain builds itself. The [changelog](../CHANGELOG.md) says what each release changed. The project started on 2026-12-14 from the [project overview](PROJECT_OVERVIEW.md), with no product code, and section 2 records how it was designed. Each new issue now goes through section 3.
 
 **Every step works the same way:**
 

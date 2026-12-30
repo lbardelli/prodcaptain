@@ -13,7 +13,7 @@
 | --- | --- |
 | A Mac with Apple silicon | Every command refuses to start on another system |
 | git: `xcode-select --install` | ProdCaptain reads and writes your repositories with it |
-| GitHub's `gh`, signed in to an account that can read `lbardelli/prodcaptain` | The repository and its releases are private. See [Sign In to GitHub and the Agents](Sign-In-to-GitHub-and-the-Agents.md) |
+| GitHub's `gh`, signed in to any GitHub account | It downloads the release, and `prodcaptain update` uses it. See [Sign In to GitHub and the Agents](Sign-In-to-GitHub-and-the-Agents.md) |
 | VS Code 1.100 or later, with its `code` command on your `PATH` | Only for the VS Code extension |
 
 You also need a Claude subscription and a ChatGPT plan that includes Codex. The same page covers them.

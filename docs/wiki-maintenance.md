@@ -5,7 +5,7 @@ For maintainers. The pages in [`docs/wiki/`](wiki/Home.md) are the source. The G
 ## Status
 
 - These pages describe v1.0.1. Their source is this repository, and the [GitHub Wiki](https://github.com/lbardelli/prodcaptain/wiki) is the published copy.
-- The repository is private. Its Wiki needs GitHub Pro or higher, and only people with access to the repository can read it ([About wikis](https://docs.github.com/en/communities/documenting-your-project-with-wikis/about-wikis)). If the plan goes back to GitHub Free, the pages here stay readable in the repository.
+- The repository is public, so anyone can read its Wiki, on any GitHub plan ([About wikis](https://docs.github.com/en/communities/documenting-your-project-with-wikis/about-wikis)). The pages here stay readable in the repository too.
 - [`user-guide.md`](user-guide.md) stays the authoritative guide, unchanged, until the owner approves a switch.
 
 ## Change a page
@@ -50,7 +50,7 @@ sh docs/wiki-publish.sh main v1.0.1
 
 The first value is where the pages come from. The second is the release whose documents they link to. [`wiki-publish.sh`](wiki-publish.sh) replaces every page of the Wiki with the ones here, so an edit made in the Wiki is lost. It works in a temporary folder, lists what changes, and pushes only after you type `y`.
 
-Afterwards look at Home, the sidebar, a page with a note and one with a diagram. Images and notes (`> [!NOTE]`) show in this private repository's Wiki, as seen on 2026-12-28.
+Afterwards look at Home, the sidebar, a page with a note and one with a diagram. Images and notes (`> [!NOTE]`) show in this repository's Wiki, as seen on 2026-12-28, while it was still private.
 
 **Roll back** by running the script again with an earlier commit as the first value. The Wiki also keeps its own history.
 
@@ -60,6 +60,6 @@ Needs its own approval.
 
 1. Recheck every page against the guide of the release.
 2. Replace `user-guide.md` with a short index of the pages. Keep the file, the heading "Installing the VS Code extension from source", which `internal/extension/extension.go` names, "Building and installing from source", which `CONTRIBUTING.md` links to, and "Repository settings", which `tools/release/release.go` names.
-3. Move release signing, releasing and acceptance to a maintainers' document, `docs/releasing.md`, and update those references.
+3. Move release signing, releasing and acceptance to a maintainers' document, `docs/maintainers/releasing.md`, and update those references.
 4. Keep only the index in the profile's `context.canonical_docs`, since feature intake reads every listed file in full. Point doc triage to the pages in `context.skill_notes.project-status-doc-triage`.
 5. State in a `context.rules` file that the user guide means the index and its pages.

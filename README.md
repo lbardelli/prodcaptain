@@ -4,7 +4,7 @@ A fully orchestrated development life cycle, with the human in the loop. ProdCap
 
 You decide what the product should do, approve the contracts and merge. Agents design, build and review. ProdCaptain runs every step in order, runs the checks, makes the commits and opens the pull requests.
 
-Use it from VS Code or the command line. v1.0.1 is the current release, and [Status](CONTRIBUTING.md#status) says what is left.
+Use it from VS Code or the command line. v1.0.1 is the current release, and the [changelog](CHANGELOG.md) says what each release changed and what is on `main`.
 
 <p>
 <a href="docs/wiki/Install-and-Update.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/button-install-dark.svg"><img src="docs/brand/button-install-light.svg" alt="Install"></picture></a>
@@ -113,7 +113,7 @@ You need a Mac with Apple silicon, git, the GitHub CLI, a Claude subscription an
 2. Run `prodcaptain doctor` to [check your setup](docs/wiki/Check-Your-Setup.md).
 3. [Start a new project or bring an existing one](docs/wiki/New-or-Existing-Project.md).
 
-To work on ProdCaptain itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
+To work on ProdCaptain itself, see [CONTRIBUTING.md](CONTRIBUTING.md). Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). [docs/README.md](docs/README.md) says which document answers which question.
 
 ## License
 
