@@ -30,7 +30,8 @@ It supersedes two decisions of [ADR-022](ADR-022-rename-to-prodcaptain.md): that
 - **The earlier product's names leave the files**, the history's file versions included once it is rewritten (#334, part 2). They stay only in:
   - ADR-022 itself, which records the rename;
   - `testdata/snapshots/`, which holds the content of published releases and stays as long as they are supported;
-  - the licence notices that need them: `NOTICE`, `internal/engine/NOTICE` and each absorbed package's `doc.go`.
+  - the licence notices that need them: `NOTICE`, `internal/engine/NOTICE` and each absorbed package's `doc.go`;
+  - encoded and binary data, which hold bytes, not names, and can't be reworded: the image and video files under `docs/`, and the base64 data embedded in `docs/design/prodcaptain-design-system.html`. A case-insensitive search for the earlier product's abbreviation matches some of their byte sequences.
 - **The dated records leave the repository.** What a current document still relies on moves first: the operator's decisions D1 to D15 to [docs/maintainers/decisions.md](../maintainers/decisions.md), the security baseline's answers and checklist to the architecture's [Security](../architecture.md#security) section, the start-cost spike's result to [ADR-006](ADR-006-cli-json-api-and-watch.md), and the list of imported skills and schemas to the architecture's [Embedded content and native skills](../architecture.md#embedded-content-and-native-skills). No current document cites a dated record; an ADR whose evidence was one cites the architecture section that now holds it, or `null`.
 - **No behaviour is removed.** Importing a profile of the earlier format still works, and `~/.factory`, `.factory/`, `factory-claim/` and the `Factory-*` trailers keep their names. Only the wording changes: messages, buttons, comments, tests and documents say "the earlier profile format" or "an earlier profile", and the button that imports one is **Import the earlier profile**.
 - **Comments and tests that cited the earlier product** keep the reason and drop the citation, with its issue number.
@@ -38,7 +39,7 @@ It supersedes two decisions of [ADR-022](ADR-022-rename-to-prodcaptain.md): that
 
 ## Consequences
 
-- A search of `main` for the earlier product's names, as #334's acceptance criteria give it, finds only the exceptions above.
+- A search of `main` for the earlier product's names, as #334's acceptance criteria give it, finds only the exceptions above: the files that keep the names, and the byte matches in the encoded and binary data. The webview's style tokens are no exception, since the script renames them.
 - The issue numbers that cited the earlier product's tracker are gone from comments; the reasons they gave stay.
 - The provenance of each imported file, and the procedure that checked it byte for byte against its source, leave with `docs/imports.md`. The architecture still lists which skills and schemas are imported and which are ProdCaptain's own.
 - The command's usage is `prodcaptain profile import <earlier-profile.json>`.
