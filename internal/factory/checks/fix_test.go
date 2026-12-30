@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
 )
 
@@ -271,9 +272,13 @@ func TestDiagnoseRunsVMAndDeviceChecksInTheRunEnvironment(t *testing.T) {
 		t.Parallel()
 		f := setup(t)
 		f.runtimeProfile(t, "true")
-		f.withLimactl(t)
+		vm := f.withLimactl(t)
 		if c := check(t, f); c.State != StateReady || !strings.Contains(c.Reason, "environment a run uses") {
 			t.Errorf("vm check = %+v; want it run in the VM, and ready", c)
+		}
+		// Left running, the VM would block the project's next run.
+		if got := vm.State(t); got != lima.StatusStopped {
+			t.Errorf("the VM is %q after the diagnosis; want it stopped", got)
 		}
 	})
 	t.Run("device", func(t *testing.T) {

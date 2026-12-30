@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"prodcaptain/internal/profile"
@@ -64,6 +65,12 @@ func TestDiagnoseStates(t *testing.T) {
 		}
 	}
 	for _, c := range d.Checks {
+		// What a failing check reported can be read after the diagnosis.
+		if out := outputPath(f.home, "demo", "broken"); c.ID == "broken" {
+			if data, err := os.ReadFile(out); err != nil || !strings.Contains(string(data), "want 1, got 2") || !strings.Contains(c.Next, out) {
+				t.Errorf("broken's output = %q, %v, next %q; want it kept and named", data, err, c.Next)
+			}
+		}
 		if c.ID == "temp" && c.Repair != "temp-folder" {
 			t.Errorf("temp's repair = %q; want temp-folder", c.Repair)
 		}

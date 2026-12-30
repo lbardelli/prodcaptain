@@ -190,7 +190,7 @@ func saveDiagnosis(home, project string, d Diagnosis) error {
 
 // diagnoseSome diagnoses the checks named in only, or every check when it is
 // nil, without saving the result.
-func (r Runner) diagnoseSome(ctx context.Context, o DiagnoseOptions, only []string) (Diagnosis, error) {
+func (r Runner) diagnoseSome(ctx context.Context, o DiagnoseOptions, only []string) (d Diagnosis, err error) {
 	list, err := o.Profile.Checks()
 	if err != nil {
 		return Diagnosis{}, err
@@ -222,8 +222,12 @@ func (r Runner) diagnoseSome(ctx context.Context, o DiagnoseOptions, only []stri
 	if err != nil {
 		return Diagnosis{}, err
 	}
-	defer closeEnv()
-	d := Diagnosis{At: time.Now().UTC(), For: o.For, Checks: []CheckDiagnosis{}}
+	defer func() {
+		if closeErr := closeEnv(); closeErr != nil {
+			d, err = Diagnosis{}, errors.Join(err, closeErr)
+		}
+	}()
+	d = Diagnosis{At: time.Now().UTC(), For: o.For, Checks: []CheckDiagnosis{}}
 	of := 0
 	for _, c := range list {
 		if selected(c) {
@@ -261,6 +265,33 @@ func tasksOf(p *profile.Profile) []profile.Task {
 		return nil
 	}
 	return tasks
+}
+
+// outputPath is where a diagnosis keeps the output of a check that fails
+// because of the project's code, so the operator can read what it reports.
+func outputPath(home, project, check string) string {
+	return filepath.Join(home, "setup", "output", project, check+".out")
+}
+
+// keepOutput copies a check's output from the diagnosis's scratch folder to
+// its outputPath, in place of the last one, and returns that path, or ""
+// when it can't be kept.
+func keepOutput(o DiagnoseOptions, check, from string) string {
+	to := outputPath(o.Home, o.Profile.ID, check)
+	data, err := os.ReadFile(from) // #nosec G304 -- the diagnosis's own file
+	if err != nil || os.MkdirAll(filepath.Dir(to), 0o700) != nil || os.WriteFile(to, data, 0o600) != nil {
+		return ""
+	}
+	return to
+}
+
+// fixReported is the next action of a check that fails because of the
+// project's code, whose output is kept at path.
+func fixReported(path string) string {
+	if path == "" {
+		return "fix what the check reports; a run's repair turn does it"
+	}
+	return "fix what the check reports in " + path + "; a run's repair turn does it"
 }
 
 // diagnoseOne diagnoses check c on the copy in dir.
@@ -311,7 +342,7 @@ func (r Runner) diagnoseOne(ctx context.Context, o DiagnoseOptions, dir string, 
 	if got.class.Class != ClassSetup {
 		cd.State = StateCode
 		cd.Reason = "it fails because of the project's code: " + got.class.Why
-		cd.Next = "fix what the check reports; a run's repair turn does it"
+		cd.Next = fixReported(keepOutput(o, c.ID, outPath))
 		return cd, nil
 	}
 	return r.setupFailure(ctx, o, dir, plan, perm, c, spec, outPath, output, got, cd)

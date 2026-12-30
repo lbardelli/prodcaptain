@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"prodcaptain/internal/devices"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
@@ -26,8 +27,11 @@ type diagEnv struct {
 func noCLI(string) string { return "" }
 
 // openDiagEnv opens the environment for the selected checks that run in the
-// VM or on a device; nil when none does. The returned func ends it.
-func (r Runner) openDiagEnv(o DiagnoseOptions, dir string, list []profile.Check, selected func(profile.Check) bool) (*diagEnv, func(), error) {
+// VM or on a device; nil when none does. The returned func ends it, as a
+// run's driver does when it exits: it stops the VM, the services and the
+// devices the diagnosis started. What it couldn't stop keeps its record in
+// the scratch folder, and the error says how to stop it.
+func (r Runner) openDiagEnv(o DiagnoseOptions, dir string, list []profile.Check, selected func(profile.Check) bool) (*diagEnv, func() error, error) {
 	needs, devs := false, false
 	for _, c := range list {
 		if selected(c) && (c.Runtime || len(c.Devices) > 0) {
@@ -36,7 +40,7 @@ func (r Runner) openDiagEnv(o DiagnoseOptions, dir string, list []profile.Check,
 		}
 	}
 	if !needs {
-		return nil, func() {}, nil
+		return nil, func() error { return nil }, nil
 	}
 	rt, err := o.Profile.Runtime()
 	if err != nil {
@@ -71,11 +75,17 @@ func (r Runner) openDiagEnv(o DiagnoseOptions, dir string, list []profile.Check,
 			return nil, nil, err
 		}
 	}
-	return e, func() {
+	return e, func() error {
 		if e.svc != nil {
 			_ = e.svc.Close()
 		}
-		_ = os.RemoveAll(scratch)
+		// Not the diagnosis's context: a stopped one is cleaned up too.
+		err := errors.Join(lima.Cleanup(context.Background(), scratch, io.Discard),
+			devices.Cleanup(context.Background(), scratch, io.Discard))
+		if err == nil {
+			err = os.RemoveAll(scratch)
+		}
+		return err
 	}, nil
 }
 
@@ -140,7 +150,7 @@ func (r Runner) diagnoseInRunEnvironment(ctx context.Context, o DiagnoseOptions,
 	default:
 		cd.State = StateCode
 		cd.Reason = "it fails because of the project's code: " + got.class.Why
-		cd.Next = "fix what the check reports; a run's repair turn does it"
+		cd.Next = fixReported(keepOutput(o, c.ID, outPath))
 	}
 	return cd, nil
 }
