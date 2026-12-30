@@ -238,13 +238,10 @@ func (r Runner) settle(ctx context.Context, in steps.Input, home string, p *prof
 		// Nothing was repaired: no diagnosis stands.
 		cur.class = Stands(first.class, false, "", c.Network)
 	}
-	switch {
-	case cur.status != StatusFail || cur.class.Class == ClassSetup:
-	case !c.Network && networkFailure(tail(outPath)):
-		// Only the operator can give the check the network: no repair here
-		// can, and the generic action below would hide that.
-		cur.next = NetworkHint
-	default:
+	// After repair, preserve the failed task's action or a network hint
+	// backed by a socket denial from the check itself.
+	if cur.status == StatusFail && !cur.setupTaskFailed && !cur.networkDenied &&
+		(cur.class.Class != ClassSetup || cur.next == NetworkHint) {
 		cur.next = "read the check's output in " + outPath + " and fix what it reports"
 	}
 	return cur, nil

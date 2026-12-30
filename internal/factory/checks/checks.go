@@ -135,6 +135,9 @@ type ran struct {
 	next     string
 	// class is how a failed check is classified, and why (#354).
 	class Classification
+	// These describe the command that actually failed during certification.
+	setupTaskFailed bool
+	networkDenied   bool
 	// skips are its skipped tests, once a certification ran it.
 	skips *gotest.Skips
 }
@@ -218,13 +221,21 @@ const tailSize = 64 << 10
 
 // tail is the end of the file at path.
 func tail(path string) string {
+	return tailFrom(path, 0)
+}
+
+// tailFrom reads at most tailSize bytes of output starting at offset.
+func tailFrom(path string, offset int64) string {
 	f, err := os.Open(path) // #nosec G304 -- the run's own folder
 	if err != nil {
 		return ""
 	}
 	defer func() { _ = f.Close() }()
-	if info, err := f.Stat(); err == nil && info.Size() > tailSize {
-		_, _ = f.Seek(-tailSize, io.SeekEnd)
+	if info, err := f.Stat(); err == nil {
+		offset = max(offset, info.Size()-tailSize)
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return ""
 	}
 	data, _ := io.ReadAll(f)
 	return string(data)
@@ -311,13 +322,20 @@ func networkFailure(output string) bool {
 				return true
 			}
 		}
-		// A server of the check's own is refused too, as loopback is network.
-		if strings.Contains(line, "operation not permitted") && !strings.Contains(line, "unix") &&
-			(strings.Contains(line, "connect") || strings.Contains(line, "listen") || strings.Contains(line, "bind")) {
+		if socketPermissionDenied(line) {
 			return true
 		}
 	}
 	return false
+}
+
+// socketPermissionDenied recognizes sandbox socket denials in lower-case
+// output. Loopback sockets are network access too.
+func socketPermissionDenied(line string) bool {
+	return !strings.Contains(line, "unix") &&
+		(strings.Contains(line, "connect eperm") ||
+			strings.Contains(line, "operation not permitted") &&
+				(strings.Contains(line, "connect") || strings.Contains(line, "listen") || strings.Contains(line, "bind")))
 }
 
 // checkByID is the profile's check named id.

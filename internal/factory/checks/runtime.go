@@ -131,6 +131,7 @@ func (tr taskRunner) setup(ctx context.Context, c profile.Check, tasks []profile
 		}
 		if got.status != StatusPass {
 			got.status = StatusFail
+			got.setupTaskFailed = true
 			got.next = fmt.Sprintf("the setup task %s of check %s failed, so the check did not run: read %s and fix it", t.ID, c.ID, outPath)
 			return got, false, nil
 		}
@@ -180,7 +181,14 @@ func (r Runner) certifyOne(ctx context.Context, tr taskRunner, c profile.Check, 
 				got, err = runInVM(ctx, s, c.Command, c.TimeoutS, cw, outPath)
 			}
 		} else {
-			got, err = r.runTo(ctx, spec, c, cw, outPath)
+			var outputStart int64
+			if outputStart, err = f.Seek(0, io.SeekCurrent); err == nil {
+				got, err = r.runTo(ctx, spec, c, cw, outPath)
+				if got.next == NetworkHint {
+					// Only the check's own output can justify granting it network access.
+					got.networkDenied = slices.ContainsFunc(strings.Split(strings.ToLower(tailFrom(outPath, outputStart)), "\n"), socketPermissionDenied)
+				}
+			}
 		}
 		if stream != nil && err == nil {
 			err = stream.Flush()
