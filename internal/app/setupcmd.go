@@ -201,10 +201,30 @@ func (a *app) reviewOf(home string, p *profile.Profile, worktree string, fresh *
 			return nil, err
 		}
 	}
+	// What no check covers is worked out against the profile as it is now, so
+	// a check the operator confirmed is no longer listed.
+	if r.Diagnosis != nil {
+		if cur, err := profile.Load(home, p.ID); err == nil {
+			if have, err := cur.Checks(); err == nil {
+				d := *r.Diagnosis
+				d.Uncovered = checks.Uncovered(worktree, have, tasksOfProfile(cur))
+				r.Diagnosis = &d
+			}
+		}
+	}
 	if fresh == nil {
 		a.reviewText(r)
 	}
 	return r, nil
+}
+
+// tasksOfProfile are the profile's tasks, none when it can't be read.
+func tasksOfProfile(p *profile.Profile) []profile.Task {
+	tasks, err := p.Tasks()
+	if err != nil {
+		return nil
+	}
+	return tasks
 }
 
 // stateWords say each state in plain words.

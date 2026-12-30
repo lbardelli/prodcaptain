@@ -129,6 +129,9 @@ func TestSetupDiagnoseProposesAndConfirmsACheck(t *testing.T) {
 	if len(after) != 1 || after[0].ID != "npm-test" || !after[0].Required || after[0].Runner != "npm" || after[0].Command != "npm test" {
 		t.Errorf("checks after the confirmation = %+v; want npm-test, required, with its runner", after)
 	}
+	if r := setupResult(t, w.call(t, "setup", "--review")); r.Diagnosis == nil || len(r.Diagnosis.Uncovered) != 0 {
+		t.Errorf("review after the confirmation = %+v; the confirmed check must no longer be listed", r.Diagnosis)
+	}
 	if d := w.call(t, "setup", "--confirm=nothing"); d.Error == nil {
 		t.Error("confirming a check the diagnosis didn't offer was accepted")
 	}

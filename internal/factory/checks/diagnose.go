@@ -91,10 +91,23 @@ func copyWorktree(ctx context.Context, home, project, worktree, patch string) (s
 		}
 	}
 	// The check sandbox protects the checkout's Git metadata, so the copy has
-	// some of its own: a fresh, empty repository.
-	if b, err := exec.CommandContext(ctx, "git", "init", "-q", dst).CombinedOutput(); err != nil { // #nosec G204 -- fixed arguments
-		_ = os.RemoveAll(dst)
-		return "", fmt.Errorf("prepare the copy: %s", strings.TrimSpace(string(b)))
+	// some of its own, with the git state a run's worktree has: the files in
+	// the index and a HEAD commit of them. A check that reads git state sees
+	// the project's files, not an empty repository.
+	gitIn := func(args ...string) error {
+		c := exec.CommandContext(ctx, "git", append([]string{"-c", "user.name=prodcaptain", "-c", "user.email=prodcaptain@localhost",
+			"-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}, args...)...) // #nosec G204 -- fixed arguments
+		c.Dir = dst
+		if b, err := c.CombinedOutput(); err != nil {
+			return fmt.Errorf("prepare the copy: %s", strings.TrimSpace(string(b)))
+		}
+		return nil
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"commit", "-q", "--allow-empty", "--no-verify", "-m", "the code as it is"}} {
+		if err := gitIn(args...); err != nil {
+			_ = os.RemoveAll(dst)
+			return "", err
+		}
 	}
 	if patch != "" {
 		apply := exec.CommandContext(ctx, "git", "apply", "--whitespace=nowarn", patch) // #nosec G204 -- the run's own patch
@@ -102,6 +115,11 @@ func copyWorktree(ctx context.Context, home, project, worktree, patch string) (s
 		if b, err := apply.CombinedOutput(); err != nil {
 			_ = os.RemoveAll(dst)
 			return "", fmt.Errorf("apply the run's saved patch on the copy: %s", strings.TrimSpace(string(b)))
+		}
+		// The run's files are in its index too.
+		if err := gitIn("add", "-A"); err != nil {
+			_ = os.RemoveAll(dst)
+			return "", err
 		}
 	}
 	return dst, nil

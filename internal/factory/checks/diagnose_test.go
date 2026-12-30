@@ -116,6 +116,25 @@ func TestDiagnoseForARunUsesItsPatch(t *testing.T) {
 	}
 }
 
+// J1.7, #349: a diagnosed check sees the git state a run's worktree has: the
+// project's files in the index and a HEAD commit, not an empty repository.
+func TestDiagnoseCopyHasGitState(t *testing.T) {
+	t.Parallel()
+	f := setup(t, check("git-state", `test -n "$(git ls-files)" && git rev-parse -q --verify HEAD`, true, ""))
+	f.r.Exe = stub(t, passthrough)
+	p, err := profile.Load(f.home, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.r.Diagnose(context.Background(), DiagnoseOptions{Home: f.home, Profile: p, Worktree: f.in.ProjectRoot})
+	if err != nil || len(d.Checks) != 1 {
+		t.Fatalf("diagnose: %+v, %v", d, err)
+	}
+	if d.Checks[0].State != StateReady {
+		t.Errorf("state %q (%s); want ready: the copy's index or HEAD is empty", d.Checks[0].State, d.Checks[0].Reason)
+	}
+}
+
 // J1.7, #349: the project's tests, CI and setup docs are compared with its
 // checks. What no check runs is proposed with its settings, a suite that
 // needs a database is shown even when a check has its command, and a check
