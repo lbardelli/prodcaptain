@@ -703,11 +703,10 @@ func profile1(c *checker, n node) {
 	opt(n, "budgets", c.budgets)
 	opt(n, "models", c.models)
 	opt(n, "ci", c.ci)
-	// What the operator allowed (#332): downloads into ProdCaptain's folders.
-	opt(n, "permissions", func(v node) {
-		c.only(v, "downloads")
-		opt(v, "downloads", c.isBool)
-	})
+	// What the operator allowed (#332; J1.8): downloads into ProdCaptain's
+	// folders, the services and infrastructure the checks may use, and
+	// where each mobile platform's evidence can come from.
+	opt(n, "permissions", c.permissions)
 	opt(n, "doc_triage_max_items", count)
 	opt(n, "require_contract_approval", c.isBool)
 	opt(n, "identity_terms", c.nonblankList)
@@ -874,6 +873,38 @@ func (c *checker) testDevices(n node) {
 				c.match(deviceWord, android.at("avd"))
 			}
 		})
+	})
+}
+
+// PermissionUses are the services and infrastructure a profile may allow
+// its checks (#332; J1.8): the project's VM, and GitHub-hosted CI.
+var PermissionUses = []string{"runtime", "hosted_ci"}
+
+// EvidenceSources are where a platform's evidence can come from (#332; J1.8).
+var EvidenceSources = []string{"simulator", "device", "hosted_ci", "person"}
+
+// permissions checks a profile's permissions: each list holds known IDs,
+// each once.
+func (c *checker) permissions(v node) {
+	if !c.only(v, "downloads", "uses", "evidence") {
+		return
+	}
+	opt(v, "downloads", c.isBool)
+	known := func(list node, allowed []string) {
+		c.array(list)
+		for _, item := range list.items() {
+			c.oneOf(item, allowed...)
+		}
+		c.distinct(list.items())
+	}
+	opt(v, "uses", func(list node) { known(list, PermissionUses) })
+	opt(v, "evidence", func(ev node) {
+		if !c.only(ev, Platforms...) {
+			return
+		}
+		for _, platform := range Platforms {
+			opt(ev, platform, func(list node) { known(list, EvidenceSources) })
+		}
 	})
 }
 

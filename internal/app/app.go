@@ -130,10 +130,10 @@ const usage = `usage:
   prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json]   (sets a role field or budget for one project, by default the current checkout's, over your settings; an empty value removes it)
   prodcaptain setup [--review] [--json]   (the project's setup in plain words: what you allowed, what ProdCaptain worked out and repaired, what is missing with the deliveries waiting for it, and the last known results; runs no check)
   prodcaptain setup --diagnose [--for=<run>] [--json]   (runs each check on a separate copy of the code, or of a blocked run's own files, and says if it is ready, repairable, needs you or fails because of the code; also shows what no check covers)
-  prodcaptain setup --fix [--for=<run>] [--json]   (repairs what its permissions allow, asks one question for what only you can provide, and with --for continues that blocked run, with the same ID, from where it stopped)
+  prodcaptain setup --fix [--for=<run>] [--json]   (repairs what its permissions allow, tries each permission again, asks one question for what only you can provide, and with --for continues that blocked run, with the same ID, from where it stopped)
   prodcaptain setup --confirm=<check> [--optional] [--json]   (saves a check --diagnose found uncovered, with its settings, in the profile)
-  prodcaptain setup --allow=downloads|--deny=downloads|--undo=<repair> [--json]   (changes a permission, or forgets a saved repair)
-  prodcaptain setup --allow=downloads --fix [--for=<run>] [--json]   (allows downloads, then fixes as --fix does, so the deliveries waiting for that answer continue)
+  prodcaptain setup --allow=<permission>|--deny=<permission>|--undo=<repair> [--json]   (changes a permission: downloads, runtime, hosted_ci, or <ios|android>.<simulator|device|hosted_ci|person>, where a platform's evidence can come from; or forgets a saved repair)
+  prodcaptain setup --allow=<permission> --fix [--for=<run>] [--json]   (allows it, as --allow=downloads --fix does for downloads, then fixes as --fix does, so the deliveries waiting for that answer continue)
   prodcaptain setup --stop [--json]   (stops the diagnosis or fix at work for the project; the last known results stay as they were)
   prodcaptain config get [<key>] [--json]
   prodcaptain config set <key> [--] <value> [--json]   (an empty value removes the setting; after --, the value is taken as given)

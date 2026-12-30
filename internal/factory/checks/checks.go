@@ -84,6 +84,11 @@ type Runner struct {
 	Exe string
 	// Getenv is the caller's environment; nil is the process's.
 	Getenv func(string) string
+	// Dial reaches a host's HTTPS port, and Output runs a tool and gives
+	// its output, for the trial of the project's permissions (J1.8); nil
+	// is the real connection and the tool itself.
+	Dial   func(ctx context.Context, host string) error
+	Output func(ctx context.Context, name string, args ...string) ([]byte, error)
 }
 
 // testExe, when set, replaces sandbox.Exec for a Runner with no Exe.

@@ -2398,6 +2398,69 @@ describe('webview', function () {
       });
     });
 
+    // Issue 332, J1.8: the first run's permissions, drawn from Go's choices,
+    // start from what the profile allows, and Give sends the ticked IDs; the
+    // checks form then shows what trying them found.
+    it("asks the project's permissions on its first run, and sends the ones ticked", () => {
+      const choice = (id: string, group: 'downloads' | 'uses' | 'evidence', platform?: string, source?: string) => ({ id, group, platform, source, text: `allows ${id}` });
+      const m = showChanged('form', (v) => {
+        v.park!.step = 'checks';
+        v.park!.data = {
+          kind: 'permissions',
+          step: 'checks',
+          choices: [
+            choice('downloads', 'downloads'),
+            choice('runtime', 'uses'),
+            choice('ios.simulator', 'evidence', 'ios', 'simulator'),
+            choice('ios.person', 'evidence', 'ios', 'person'),
+            choice('android.simulator', 'evidence', 'android', 'simulator'),
+          ],
+          platforms: ['ios'],
+          allowed: ['downloads'],
+        };
+      });
+      const where = '.this-step .permissions-panel';
+      assert.ok(m.container.querySelector(where) !== null, 'the permissions panel');
+      assert.ok(m.container.querySelector('.this-step .form-panel:not(.permissions-panel)') === null, 'no question panel');
+      const box = (id: string) => m.container.querySelector(`${where} [data-permission="${id}"] input`) as HTMLInputElement;
+      assert.equal(box('downloads').checked, true, 'what the profile allows starts ticked');
+      assert.equal(box('runtime').checked, false, 'nothing else is ticked');
+      assert.deepEqual(
+        all(m, `${where} .permission-platform`).map((p) => p.getAttribute('data-platform')),
+        ['ios', 'android'],
+      );
+      assert.ok((m.container.querySelector(`${where} [data-platform="ios"] h4`)?.textContent ?? '').includes('found in the project'), 'iOS is found in the project');
+      assert.equal((m.container.querySelector(`${where} [data-platform="android"] h4`)?.textContent ?? '').includes('found in the project'), false);
+      assert.equal(actions(m).length, 0, 'nothing is sent before Give');
+      click(box('downloads'));
+      click(box('ios.simulator'));
+      click(box('ios.person'));
+      click(m.container.querySelector(`${where} [data-reply="allow"]`)!);
+      const argv = spawned(actions(m)[0]);
+      assert.deepEqual(argv.slice(0, 4), ['answer', 'run-form', '--json', '--']);
+      assert.deepEqual(JSON.parse(argv[4]), { action: 'allow', allowed: ['ios.simulator', 'ios.person'] });
+    });
+
+    it('shows on the checks form what trying the permissions found', () => {
+      const m = showChanged('form', (v) => {
+        v.park!.data = {
+          kind: 'checks',
+          step: 'checks',
+          source: 'the assessment',
+          candidates: [],
+          problems: [],
+          tried: [
+            { id: 'ios.person', works: true, text: 'nothing to try' },
+            { id: 'ios.simulator', works: false, text: "Xcode's simulator tools are not installed" },
+          ],
+        };
+      });
+      assert.deepEqual(
+        all(m, '.this-step .permissions-tried li').map((l) => `${l.getAttribute('data-permission')} ${l.getAttribute('data-works')}`),
+        ['ios.person true', 'ios.simulator false'],
+      );
+    });
+
     it('says what confirming no required check means, and confirms none', () => {
       const m = showChanged('form', (v) => {
         v.park!.data = { kind: 'checks', step: 'checks', source: 'the plan', candidates: [], problems: [] };

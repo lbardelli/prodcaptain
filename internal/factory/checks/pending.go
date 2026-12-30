@@ -182,7 +182,7 @@ func forget(home, project, run string) error {
 		kept := []Requirement{}
 		for _, r := range f.Requirements {
 			r.Deliveries = slices.DeleteFunc(slices.Clone(r.Deliveries), func(d Delivery) bool { return d.Run == run })
-			if len(r.Deliveries) > 0 || r.Check == prepareCheck {
+			if len(r.Deliveries) > 0 || r.Check == prepareCheck || r.Check == permissionsCheck {
 				kept = append(kept, r)
 			}
 		}

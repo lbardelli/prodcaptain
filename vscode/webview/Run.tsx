@@ -13,6 +13,7 @@ import { AskPanel, isAskPark } from './Ask';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
 import { AddCheckForm, ChecksPanel, isChecksPark } from './Checks';
+import { isPermissionsPark, PermissionsPanel } from './Permissions';
 import type { Action, Explained, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestonePromotion, MilestoneRound, Publication, PublishedIssue, RunContract, RunForm, RunView, SecretReview, UnconfirmedCriterion } from './protocol';
 import type { Host } from './App';
 import { criterionText, skippedText } from './protocol';
@@ -706,6 +707,10 @@ export function ParkPanel({ view, main, pending, send, host, done }: { view: Run
   if (park.kind === 'form' && answer && isChecksPark(park.data)) {
     // The checks a setup run found (issue 198).
     return <ChecksPanel key={park.data.step} park={park.data} answer={answer} pending={pending} send={send} />;
+  }
+  if (park.kind === 'form' && answer && isPermissionsPark(park.data)) {
+    // The project's permissions, on its first run (J1.8, issue 332).
+    return <PermissionsPanel key={park.data.step} park={park.data} answer={answer} pending={pending} send={send} />;
   }
   if (park.kind === 'form' && answer && isAskPark(park.data)) {
     // An interactive step's pause in the box: a new pause starts with empty answers.

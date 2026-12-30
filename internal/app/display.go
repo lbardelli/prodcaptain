@@ -405,6 +405,15 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 			}
 			return n
 		}
+		if _, ok := checks.PermissionsFormOf(info.Park); ok {
+			// The project's permissions, on its first run (J1.8).
+			n := nextStep{Headline: "Give the project's permissions", Tone: toneAttention,
+				Line: "Say what the project's checks may use, what ProdCaptain may download, and where each platform's evidence can come from. ProdCaptain tries each one you give, then goes on; you can change them later in Review setup."}
+			if allows(runs.ActionAnswer) {
+				n.Main = main(mainQuestion, "Give the permissions", "Give")
+			}
+			return n
+		}
 		q, open := formFacts(info.Park)
 		n := nextStep{Headline: "Answer question " + q, Line: openQuestions(open), Tone: toneAttention}
 		if q == "" {
@@ -834,6 +843,9 @@ func stateLine(info runs.Info, f runFacts) string {
 		}
 		if _, ok := checks.FormOf(info.Park); ok {
 			return "Confirm the project's checks"
+		}
+		if _, ok := checks.PermissionsFormOf(info.Park); ok {
+			return "Give the project's permissions"
 		}
 		if q, _ := formFacts(info.Park); q != "" {
 			return "Answer question " + q

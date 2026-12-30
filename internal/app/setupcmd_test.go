@@ -4,11 +4,61 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/lima"
+	"prodcaptain/internal/lima/limatest"
 	"prodcaptain/internal/profile"
 )
+
+// J1.8, J1.7, #332: a permission that doesn't work when tried is an
+// outstanding requirement with one plain question; the operator follows its
+// fix, here a Lima upgrade, and `setup --fix`, the recovery it names, tries
+// it again and clears it. A permission no longer allowed is no longer tried.
+func TestSetupFixTriesThePermissionsAgain(t *testing.T) {
+	w := newApproveWorld(t, profile.LifecycleActive)
+	stub := limatest.New(t, lima.InstanceName("demo"))
+	if err := os.WriteFile(filepath.Join(stub.Dir, "version"), []byte("2.2.0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.vars[lima.EnvLimactl] = stub.Path
+	r := setupResult(t, w.call(t, "setup", "--allow=runtime", "--fix"))
+	if r.Changed != "runtime allowed" || len(r.Missing) != 1 || !strings.Contains(r.Missing[0].Text, "Lima 2.2.0 is older than") ||
+		r.Fix == nil || len(r.Fix.Questions) != 1 || !strings.Contains(r.Fix.Questions[0].Answer, "prodcaptain setup --fix") {
+		t.Fatalf("allow runtime with an old Lima = changed %q, missing %+v, fix %+v; want one requirement, with its question", r.Changed, r.Missing, r.Fix)
+	}
+	if len(r.Missing[0].Answers) != 1 || !slices.Equal(r.Missing[0].Answers[0].Argv, []string{"setup", "--fix"}) {
+		t.Errorf("answers = %+v; want Check again, which runs setup --fix", r.Missing[0].Answers)
+	}
+	// A review runs nothing: the requirement stays.
+	if r = setupResult(t, w.call(t, "setup", "--review")); len(r.Missing) != 1 {
+		t.Errorf("review = %+v; want the requirement kept", r.Missing)
+	}
+	// The operator upgrades Lima, as the fix says, then checks again.
+	if err := os.WriteFile(filepath.Join(stub.Dir, "version"), []byte("2.3.2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = setupResult(t, w.call(t, "setup", "--fix"))
+	if len(r.Missing) != 0 || r.Fix == nil || len(r.Fix.Met) != 1 || len(r.Fix.Questions) != 0 {
+		t.Errorf("fix after the upgrade = missing %+v, fix %+v; want the requirement met and none left", r.Missing, r.Fix)
+	}
+	// An unknown permission is refused with the list, and changes nothing.
+	if d := w.call(t, "setup", "--allow=cloud"); d.Error == nil || d.Error.Kind != KindInvalidInput || !strings.Contains(d.Error.Message, "runtime, hosted_ci, ios.simulator") {
+		t.Errorf("allow cloud = %+v; want invalid input, listing the permissions", d.Error)
+	}
+	// Lima breaks again, but runtime is no longer allowed: nothing is tried.
+	if err := os.WriteFile(filepath.Join(stub.Dir, "version"), []byte("1.0.0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r = setupResult(t, w.call(t, "setup", "--deny=runtime")); r.Changed != "runtime no longer allowed" {
+		t.Errorf("deny runtime = %q", r.Changed)
+	}
+	if r = setupResult(t, w.call(t, "setup", "--fix")); len(r.Missing) != 0 {
+		t.Errorf("fix with runtime denied = %+v; want nothing missing", r.Missing)
+	}
+}
 
 // setupResult decodes a setup command's result.
 func setupResult(t *testing.T, d approveDoc) setupReview {
@@ -35,8 +85,15 @@ func TestSetupReviewShowsAndChangesWhatTheOperatorAllowed(t *testing.T) {
   "repairs": {"temp-folder": {"versions": "node 20", "run": "run-3", "at": "2026-12-02T10:00:00Z"}}}`})
 
 	r := setupResult(t, w.call(t, "setup", "--review"))
-	if r.Project != "demo" || len(r.Permissions) != 1 || r.Permissions[0].Allowed || r.Permissions[0].ID != "downloads" {
-		t.Fatalf("review = %+v; want the downloads permission, not allowed", r)
+	var ids []string
+	for _, p := range r.Permissions {
+		ids = append(ids, p.ID)
+		if p.Allowed || p.Text == "" {
+			t.Errorf("permission %+v; want it not allowed, in words: a profile gains none by itself", p)
+		}
+	}
+	if r.Project != "demo" || !slices.Equal(ids, profile.PermissionIDs()) || ids[0] != "downloads" {
+		t.Fatalf("review = %+v; want every permission, downloads first, none allowed", r)
 	}
 	if len(r.Repairs) != 1 || r.Repairs[0].ID != "temp-folder" || r.Repairs[0].Run != "run-3" || r.Repairs[0].Text == "" {
 		t.Errorf("repairs = %+v; want temp-folder made in run-3, in words", r.Repairs)

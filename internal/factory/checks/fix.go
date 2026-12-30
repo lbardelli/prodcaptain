@@ -141,9 +141,21 @@ func (r Runner) Fix(ctx context.Context, o DiagnoseOptions) (FixReport, error) {
 	if err := saveDiagnosis(o.Home, o.Profile.ID, d); err != nil {
 		return FixReport{}, err
 	}
+	// The permissions the operator gave are tried again (J1.8): one that
+	// works now meets its requirement.
+	tried := r.TryPermissions(ctx, o.Home, o.Profile, o.Worktree)
+	failed := func(q Requirement) bool {
+		return slices.ContainsFunc(tried, func(t Trial) bool { return !t.Works && oneSentence(t.Text, "") == q.Text })
+	}
 	err = updateSetup(o.Home, o.Profile.ID, func(f *setupFile) {
 		kept := []Requirement{}
 		for _, q := range f.Requirements {
+			if q.Check == permissionsCheck {
+				if !failed(q) {
+					rep.Met = append(rep.Met, q)
+				}
+				continue
+			}
 			ci := slices.IndexFunc(d.Checks, func(c CheckDiagnosis) bool { return c.ID == q.Check })
 			if ci >= 0 && couldRun(d.Checks[ci].State) {
 				// Its check can run: the requirement is met.
@@ -164,10 +176,16 @@ func (r Runner) Fix(ctx context.Context, o DiagnoseOptions) (FixReport, error) {
 			}
 			kept[i].Text = text
 		}
-		f.Requirements = kept
+		f.Requirements = withTrials(kept, tried)
 	})
 	if err != nil {
 		return FixReport{}, err
+	}
+	for _, t := range tried {
+		if !t.Works {
+			rep.Questions = append(rep.Questions, Question{Checks: []string{}, Text: oneSentence(t.Text, ""),
+				Answer: "do it, then run `prodcaptain setup --fix` again, or no longer allow " + t.ID + " with `prodcaptain setup --deny=" + t.ID + "`"})
+		}
 	}
 	// One question for each distinct requirement of the diagnosis.
 	for _, c := range d.Checks {
