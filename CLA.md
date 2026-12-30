@@ -1,6 +1,6 @@
 # Contributor License Agreement
 
-By agreeing to this document you give Leandro Bardelli ("the Owner") the rights below in what you contribute to ProdCaptain. You keep your copyright, and may use your own work however you like.
+By agreeing to this document you give Leo Bardelli ("the Owner") the rights below in what you contribute to ProdCaptain. You keep your copyright, and may use your own work however you like.
 
 "Contribution" means any code, documentation or other work that you intentionally submit to the project.
 
