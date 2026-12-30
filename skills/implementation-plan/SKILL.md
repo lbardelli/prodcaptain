@@ -39,6 +39,7 @@ Read the `context.docs[]` entries with role `brief`, `user_journey`, `customer_j
 - Write `contract_manifest: <manifest path>@<sha256 of the manifest file>` in the plan frontmatter.
 - Give each phase a "Journey steps" line naming the brief `journey_changes[]` entries it delivers (`path#section — step`), or `none` for a phase that delivers none. Every entry must appear in at least one phase.
 - Each journey step's success condition, as the contract document states it, becomes a success criterion of the phase that delivers it. For a `removed` step, the criterion is an observable check that the step no longer happens.
+- **Check plan.** The brief's rendering (`<slug>.brief.md`) lists one line per `check_plan[]` entry, each starting `**T<n> (check plan).**`: the check that verifies a testing criterion, and the test the delivery writes for it, with its runner, setup, data and outstanding requirements. Copy each line word for word, as a list item, into a `## Check plan` section of the plan, and the phase that delivers its criterion names it in its success criteria. Never change, drop or merge a line: the issues carry it word for word, and ProdCaptain refuses a plan that doesn't, before its review, naming the line to copy. A line that names an outstanding requirement keeps it: the plan never assumes the check can run until that requirement is met. A brief with no check plan needs no section.
 
 **Spike gates.** When an ADR names a feasibility spike (an experiment that must succeed before the decision holds), the spike is its own phase, before every phase that depends on the decision. Its success criteria are the spike's pass conditions as the ADR states them, and the phase ends with: "**Gate:** do not start Phase <n+1> until this spike passes and the result is recorded in <ADR path>. If it fails, stop and revisit the ADR." A dependent phase never runs in parallel with the spike.
 
@@ -367,6 +368,7 @@ contract_manifest: [<manifest path>@<sha256>, or none]
    - Confirm the file exists in `<plans_dir>` and contains no placeholders
    - Confirm it has the `## User guide` section, and that every phase that is an increment has its production criteria and usability acceptance (see Delivery requirements)
    - Check its production criteria with `prodcaptain plan check <plan path>`, when `prodcaptain` is installed, and fix each line it names before you present the plan; without it, confirm by reading that every line of each Production criteria section is a `**P<n> (<name>).**` criterion, a `Not applicable — <requirement>: <reason>` line or `None apply — <reason>`
+   - With a feature brief, add `--brief <brief path>` to that command, which also checks that the `## Check plan` section carries each of the brief's check plan lines word for word (see Contract inputs)
 
 2. **Present the draft plan location**:
    ```

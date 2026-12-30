@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/intake"
+	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -27,8 +29,52 @@ func intakeBrief(path string) string {
 	}
 	return `{"slug":"export-summary","goal":"Let operators export the summary of a run.","source":{"kind":"goal","ref":null},` +
 		`"personas":["experienced engineer"],"journey_changes":[],"architecture_areas":[],` +
-		`"acceptance":["The export holds every finding."],"non_goals":[],"open_questions":` + questions + `,"missing_roles":[],` +
+		`"acceptance":["The export holds every finding."],"check_plan":[],"non_goals":[],"open_questions":` + questions + `,"missing_roles":[],` +
 		`"recommendation":{"path":"` + path + `","rationale":"Rule 5: small, with no journey or architecture impact."}}`
+}
+
+// containerCheck is the check plan of a container-backed check (#329), as
+// in a project whose `scripts/dev.sh test` runs its database suite against
+// the local stack and its test seed: the check db-test, which the profile
+// doesn't have yet.
+func containerCheck() publish.CheckPlan {
+	return publish.CheckPlan{ID: "T1", Criterion: "The export holds every finding.", Check: "db-test",
+		TestPlan: &publish.TestPlan{Runner: "scripts/dev.sh test, in the project VM", Setup: "the local database stack, reset before the check",
+			Data: "the findings of the test seed", DataSource: publish.DataFixture}, Outstanding: []string{}}
+}
+
+// checkPlanBrief is intakeBrief(path) with containerCheck as its check plan.
+func checkPlanBrief(t *testing.T, path string) string {
+	t.Helper()
+	plan, err := json.Marshal([]publish.CheckPlan{containerCheck()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Replace(intakeBrief(path), `"check_plan":[]`, `"check_plan":`+string(plan), 1)
+}
+
+// plannedLine is containerCheck's line as the run records it: with the
+// outstanding requirement of its check, which the profile doesn't have.
+func plannedLine() string {
+	c := containerCheck()
+	c.Outstanding = []string{intake.CheckNeed(c.Check, nil)}
+	return c.Line()
+}
+
+// wantPlanned checks that body, a published issue's, carries the check plan
+// line, unticked, shown as planned, never as passing, and requires its
+// check, so the delivery runs it (#329).
+func wantPlanned(t *testing.T, body string) {
+	t.Helper()
+	for _, want := range []string{"- [ ] " + strings.TrimSuffix(plannedLine(), "."), "Required checks: `db-test`",
+		"Outstanding requirements: the check `db-test` is not in the profile", publish.PlannedStatus[:len(publish.PlannedStatus)-1]} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the issue body lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "- [x]") || strings.Contains(strings.ToLower(body), "passed") {
+		t.Errorf("the issue shows a planned check as passing:\n%s", body)
+	}
 }
 
 // newIntake is a delivery project whose profile has a user guide, a journeys
@@ -62,12 +108,13 @@ echo '# Research: operators read JSON' > "$out"
 
 // J2.1–J2.4: a goal's first brief recommends research first; one research
 // pass writes its document, and the next brief recommends the direct path,
-// which publishes one issue with the guide-review criterion. The drafter ran
-// read-only twice, and only publish.issues wrote to GitHub.
+// which publishes one issue with the guide-review criterion and the brief's
+// check plan of a container-backed check (#329). The drafter ran read-only
+// twice, and only publish.issues wrote to GitHub.
 func TestFeatureIntake(t *testing.T) {
 	t.Parallel()
 	// After the research pass, the next draft recommends the direct path.
-	d := newIntake(t, "", `printf '%s' '`+intakeBrief("direct")+`' > "$stub/drafter.json"
+	d := newIntake(t, "", `printf '%s' '`+checkPlanBrief(t, "direct")+`' > "$stub/drafter.json"
 `)
 	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
 	d.gh.On(t, "api --include --paginate repos/o/r/labels", page(`[{"name":"core"}]`))
@@ -100,6 +147,15 @@ func TestFeatureIntake(t *testing.T) {
 	if len(created) != 1 || !strings.Contains(created[0], "<!-- factory-intake: ") ||
 		!strings.Contains(created[0], "- [ ] `docs/user-guide.md` is updated for this change") {
 		t.Errorf("created %q; want one issue with its marker and the guide review", created)
+	}
+	if len(created) == 1 {
+		wantPlanned(t, created[0])
+	}
+	// The brief's rendering, written before publication, shows the line with
+	// its outstanding requirement.
+	brief, err := os.ReadFile(filepath.Join(d.worktree, "docs/plans/export-summary.brief.md"))
+	if err != nil || !strings.Contains(string(brief), "## Check plan\n") || !strings.Contains(string(brief), "- "+plannedLine()+"\n") {
+		t.Errorf("the brief's rendering (%v) lacks its check plan line %q:\n%s", err, plannedLine(), brief)
 	}
 	writes, outside := d.writes(t, r)
 	if len(outside) > 0 {
