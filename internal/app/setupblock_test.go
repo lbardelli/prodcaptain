@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,11 +24,11 @@ func writeSetupFile(t *testing.T, w approveWorld, body string) {
 	writeFiles(t, dir, map[string]string{"demo.json": body})
 }
 
-// J1.7, J5.11, #357: a run that stops on a setup failure or an outstanding
-// requirement, at its preflight, at its checks or at its agent's handoff,
-// offers Fix setup as its main action, with the reason in one plain
-// sentence; a run blocked for any other cause says so and keeps its own
-// action.
+// J1.7, J5.11, #357: a run that stops on a setup failure, at its preflight
+// or at its agent's handoff, offers Fix setup as its main action, with the
+// reason in one plain sentence; a delivery pending on an outstanding
+// requirement at its checks offers Answer in setup (J5.7, #350); a run
+// blocked for any other cause says so and keeps its own action.
 func TestBlockedRunOffersFixSetup(t *testing.T) {
 	w := newApproveWorld(t, profile.LifecycleActive)
 	t.Setenv("PRODCAPTAIN_HOME", w.vars["PRODCAPTAIN_HOME"])
@@ -49,13 +50,36 @@ func TestBlockedRunOffersFixSetup(t *testing.T) {
 	})
 	wantFix(t, pre, "the claude CLI is not installed")
 
-	// At the checks: a delivery is pending on a requirement.
+	// At the checks: a delivery is pending on a requirement. Its reason is
+	// the question, and its main action opens the setup view at it (J5.7,
+	// #350); the terminal command stays in its line.
 	chk := w.parked(t, "develop-issue", func(string) *model.Park {
 		return &model.Park{Kind: model.ParkBlocked, Step: "checks", Reason: "the check build can't run", Next: "install Gradle"}
 	})
 	writeSetupFile(t, w, `{"version": 1, "requirements": [{"text": "Gradle is not installed.", "check": "build",
   "deliveries": [{"run": "`+chk+`", "since": "2026-12-30T00:00:00Z"}]}]}`)
-	wantFix(t, chk, "Gradle is not installed.")
+	s := w.stepOf(t, chk)
+	if m := s.Main; m == nil || m.ID != mainAnswerSetup || m.Label != "Answer in setup" || m.Question != "build" || len(m.Argv) != 0 {
+		t.Fatalf("pending delivery: main %+v; want Answer in setup, opening the setup view at build's question and running nothing", s.Main)
+	}
+	if !strings.HasPrefix(s.Line, "Gradle is not installed.") || !strings.Contains(s.Line, "prodcaptain setup --fix --for="+chk) || s.Tone != toneAttention {
+		t.Errorf("pending delivery: line %q, tone %q; want the question first, the terminal command, and the operator's turn", s.Line, s.Tone)
+	}
+	// It is listed under Waiting for you on Home and in the sidebar, and
+	// counted for the status bar, with the same main action.
+	var home homeView
+	if d := w.call(t, "home"); d.Error != nil || json.Unmarshal(d.Result, &home) != nil {
+		t.Fatalf("home: %+v", d.Error)
+	}
+	listed := func(rows []runRow) bool {
+		return slices.ContainsFunc(rows, func(r runRow) bool {
+			return r.RunID == chk && r.NextStep.Main != nil && r.NextStep.Main.ID == mainAnswerSetup && r.NextStep.Main.Question == "build"
+		})
+	}
+	inSidebar := slices.ContainsFunc(home.Sidebar.Groups, func(g runGroup) bool { return g.ID == "waiting" && listed(g.Runs) })
+	if !listed(home.Runs.Waiting) || !inSidebar || home.Waiting < 1 {
+		t.Errorf("home: waiting %d, rows %+v, sidebar %+v; want the pending delivery under Waiting for you in both, counted, with Answer in setup", home.Waiting, home.Runs.Waiting, home.Sidebar.Groups)
+	}
 
 	// At the agent's handoff: it stopped as blocked on something it couldn't
 	// run, and the project has a check that can't run here.

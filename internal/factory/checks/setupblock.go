@@ -13,7 +13,8 @@ import (
 // A setup block (#357; #332, J1.7, J5.11): a run parked as blocked because a
 // check couldn't run, or the agent couldn't run something, for its
 // environment, never for the project's code. Its main action is Fix setup,
-// `prodcaptain setup --fix --for=<run>`.
+// `prodcaptain setup --fix --for=<run>`; for a pending delivery, it opens the
+// setup view at its question (#350, J5.7).
 
 // The kinds of setup block, by where the run stopped.
 const (
@@ -30,6 +31,9 @@ type SetupBlock struct {
 	Kind string `json:"kind"`
 	// Reason is one plain sentence.
 	Reason string `json:"reason"`
+	// Check is the check whose outstanding requirement a pending delivery
+	// waits for, when Kind is BlockChecks (#350).
+	Check string `json:"check,omitempty"`
 }
 
 // SetupBlockOf tells whether the blocked run info waits for its project's
@@ -45,7 +49,7 @@ func SetupBlockOf(home string, info runs.Info) *SetupBlock {
 	if reqs, err := ReadRequirements(home, info.Project); err == nil {
 		for _, q := range reqs {
 			if slices.ContainsFunc(q.Deliveries, func(d Delivery) bool { return d.Run == info.ID }) {
-				return &SetupBlock{Kind: BlockChecks, Reason: q.Text}
+				return &SetupBlock{Kind: BlockChecks, Reason: q.Text, Check: q.Check}
 			}
 		}
 	}

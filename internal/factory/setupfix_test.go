@@ -1,6 +1,7 @@
 package factory_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -193,8 +194,10 @@ func TestSetupFixContinuesARunBlockedAtItsChecks(t *testing.T) {
 	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
 	want(t, r, blocked, "checks/run-checks", "limactl not found", "")
-	if n := d.nextStep(t, r.ID); n.Main == nil || n.Main.ID != "fix_setup" {
-		t.Fatalf("next step %+v; want Fix setup", n)
+	// A pending delivery (J5.7, #350): its main action opens the setup view
+	// at the question of the check it waits for.
+	if n := d.nextStep(t, r.ID); n.Main == nil || n.Main.ID != "answer_setup" || !strings.Contains(n.Line, "limactl") {
+		t.Fatalf("next step %+v; want Answer in setup, with the question as its reason", n)
 	}
 
 	// The cause remains: the run stays blocked, and the question is asked.
@@ -205,13 +208,41 @@ func TestSetupFixContinuesARunBlockedAtItsChecks(t *testing.T) {
 	if got := d.result(t, "status", r.ID); got.Status != blocked {
 		t.Fatalf("run is %s; want it blocked", got.Status)
 	}
+	// The setup view's question for it: its answer is the fix of the run's
+	// own files, which continues it (#350).
+	var review struct {
+		Result struct {
+			Missing []struct {
+				Check      string `json:"check"`
+				Deliveries []struct {
+					Run string `json:"run"`
+				} `json:"deliveries"`
+				Answers []struct {
+					Argv   []string          `json:"argv"`
+					Params map[string]string `json:"params"`
+				} `json:"answers"`
+			} `json:"missing"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(d.prodcaptain(t, "setup", "--review", "--json")), &review); err != nil {
+		t.Fatal(err)
+	}
+	m := review.Result.Missing
+	if len(m) != 1 || m[0].Check != "vm" || len(m[0].Deliveries) != 1 || m[0].Deliveries[0].Run != r.ID || len(m[0].Answers) == 0 {
+		t.Fatalf("setup view's questions = %+v; want vm's, with run %s waiting and an answer", m, r.ID)
+	}
+	answer := m[0].Answers[len(m[0].Answers)-1]
+	if strings.Join(answer.Argv, " ") != "setup --fix" || answer.Params["for"] != r.ID {
+		t.Fatalf("answer = %+v; want the fix of run %s", answer, r.ID)
+	}
 
 	// The check can run now (the operator took the VM out of the project, and
 	// the check runs on the host): the same run continues, with its saved
 	// edits, to its end.
 	write(t, d.profileFile(), strings.Replace(string(mustRead(t, d.profileFile())), `"runtime": {"kind": "lima"},`, "", 1), 0o600)
 	d.withChecks(t, `[`+fixedCheck+`, {"id": "vm", "command": "true", "required": true, "timeout_s": 60}]`)
-	out = d.prodcaptain(t, "setup", "--fix", "--for="+r.ID)
+	// The answer button's command, as the extension runs it.
+	out = d.prodcaptain(t, append(answer.Argv, "--for="+answer.Params["for"])...)
 	if !strings.Contains(out, "Run "+r.ID+" continues") {
 		t.Fatalf("setup --fix said:\n%s\nwant the run continued", out)
 	}

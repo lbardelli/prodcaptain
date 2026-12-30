@@ -310,6 +310,15 @@ input, select, textarea {
 .project-scope code { overflow-wrap: anywhere; }
 .settings h3 { margin: var(--pc-space-3) 0 var(--pc-space-1); }
 .connection .row-actions { justify-content: flex-start; }
+/* The project's setup view (issue 350). */
+.setup-view .row-actions { justify-content: flex-start; margin-top: var(--pc-space-2); }
+.setup-working { display: flex; gap: var(--pc-space-2); align-items: center; margin-top: var(--pc-space-2); }
+.setup-whens { margin-top: var(--pc-space-2); }
+.setup-changed, .setup-continued, .question-answered { margin-bottom: var(--pc-space-4); }
+.setup-view .question:focus { outline: 2px solid var(--pc-attention); outline-offset: -2px; }
+.setup-view .question-body { display: flex; flex-direction: column; gap: var(--pc-space-2); }
+.setup-view .diagnosed > li > div { display: flex; flex-direction: column; gap: var(--pc-space-1); }
+.project-setup .review-setup { margin-top: var(--pc-space-2); }
 
 /* Journeys. */
 .journey-builder { display: grid; grid-template-columns: minmax(260px, 380px) minmax(0, 1fr); gap: var(--pc-space-4); padding: var(--pc-space-4) var(--pc-space-6); }

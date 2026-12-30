@@ -6,12 +6,13 @@
 // (ADR-017): the sidebar is its own root, in Sidebar.tsx.
 import { useEffect, useRef, useState } from 'react';
 import { Settings } from './Settings';
+import { SetupScreen } from './Setup';
 import { Home } from './Home';
 import { JourneyBuilder, JourneyReview, JourneysScreen, Navigate } from './Journeys';
 import { ContractsReview, ContractsScreen } from './Contracts';
 import { Run } from './Run';
 import { StartRun } from './Start';
-import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, StartRoute, ViewState, VsCodeApi } from './protocol';
+import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, SetupView, StartRoute, ViewState, VsCodeApi } from './protocol';
 import { ActionOutcomes, Drafts, FileResult, Files, PickerList, Pickers, Send } from './parts';
 import { useNarrow } from './narrow';
 
@@ -281,6 +282,10 @@ function Screen(props: {
     case 'start':
       return <StartRun key={`${route.workflow ?? ''}:${JSON.stringify(route.values ?? {})}`} view={envelope.result as HomeView} route={route} folders={props.folders ?? []} send={send} navigate={host.navigate} />;
     case 'settings':
+      if (route.view === 'setup') {
+        // Opened at a question (J5.7), it is built again for another one.
+        return <SetupScreen key={route.question ?? ''} view={envelope.result as SetupView} send={send} host={host} question={route.question} />;
+      }
       return <Settings view={envelope.result as ConfigView} send={send} host={host} connection={props.connection} />;
     case 'run': {
       const view = envelope.result as RunView;

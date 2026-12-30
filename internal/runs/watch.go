@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,6 +25,9 @@ const (
 	WatchRunsChanged   = "runs_changed"
 	WatchRunEvent      = "run_event"
 	WatchConfigChanged = "config_changed"
+	// WatchSetupChanged: a project's setup file changed, or a diagnosis or
+	// fix at work moved on to another check, started or ended (#350).
+	WatchSetupChanged = "setup_changed"
 )
 
 // How often watch looks: the run folders and the settings file every second,
@@ -62,9 +66,10 @@ type watchLine struct {
 // Watch writes a line each time something the extension shows changes
 // (ADR-006): runs_changed when a run is created, removed, or changes its
 // state, its lock or its closed marker, or its driver dies; a run_event for
-// each event the driver of a run that has not ended appends to its log; and
-// config_changed when the settings file changes. The extension asks the CLI
-// again for what changed.
+// each event the driver of a run that has not ended appends to its log;
+// config_changed when the settings file changes; and setup_changed when a
+// project's setup file, or the record of a diagnosis or fix at work,
+// changes (#350). The extension asks the CLI again for what changed.
 //
 // It only reads: it takes no lock, not even the run lock that Status takes
 // for a moment, so it never makes a driver's start wait or fail, and it
@@ -98,6 +103,7 @@ func Watch(o WatchOptions) error {
 	w := &watcher{o: o, enc: json.NewEncoder(o.Out), runs: map[string]*watchedRun{}}
 	w.enc.SetEscapeHTML(false)
 	w.config = fileStamp(profile.SettingsPath(o.Home))
+	w.setup = setupStamp(o.Home)
 	if _, err := w.lookAtRuns(true); err != nil {
 		return err
 	}
@@ -138,6 +144,7 @@ type watcher struct {
 	o      WatchOptions
 	enc    *json.Encoder
 	config string                 // the settings file's stamp
+	setup  string                 // the setup files' stamp (setupStamp)
 	runs   map[string]*watchedRun // by run folder
 }
 
@@ -200,9 +207,32 @@ func (w *watcher) lookAtFolders() error {
 	}
 	if s := fileStamp(profile.SettingsPath(w.o.Home)); s != w.config {
 		w.config = s
-		return w.write(watchLine{Type: WatchConfigChanged})
+		if err := w.write(watchLine{Type: WatchConfigChanged}); err != nil {
+			return err
+		}
+	}
+	if s := setupStamp(w.o.Home); s != w.setup {
+		w.setup = s
+		return w.write(watchLine{Type: WatchSetupChanged})
 	}
 	return nil
+}
+
+// setupStamp is the stamp of the projects' setup files and of the
+// diagnoses and fixes at work (#350): ~/.prodcaptain/setup/*.json and
+// setup/working/*.json.
+func setupStamp(home string) string {
+	var b strings.Builder
+	for _, pattern := range []string{"*.json", filepath.Join("working", "*.json")} {
+		matches, err := filepath.Glob(filepath.Join(escapeGlob(filepath.Join(home, "setup")), pattern))
+		if err != nil {
+			return "unreadable"
+		}
+		for _, m := range matches {
+			b.WriteString(m + "=" + fileStamp(m) + ";")
+		}
+	}
+	return b.String()
 }
 
 // lookAtRuns finds the runs and their stamps, and reports whether anything

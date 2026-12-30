@@ -72,18 +72,47 @@ func (r Runner) Fix(ctx context.Context, o DiagnoseOptions) (FixReport, error) {
 		}
 		repairOf[c.ID] = c.Repair
 		repaired = append(repaired, c.ID)
-		id := c.Repair
+	}
+	if len(repaired) > 0 {
+		// Save the repairs, all at once, remembering what each replaced: a
+		// fix that doesn't finish (Stop included) puts the saved repairs back
+		// as they were, so none stays saved that wasn't shown to work.
+		type before struct {
+			saved savedRepair
+			had   bool
+		}
+		prior := map[string]before{}
 		if err := updateRepairs(o.Home, o.Profile.ID, func(m map[string]savedRepair) {
-			m[id] = savedRepair{Versions: versions, Run: "setup", At: time.Now().UTC()}
+			prior = map[string]before{}
+			for _, cid := range repaired {
+				id := repairOf[cid]
+				if _, seen := prior[id]; !seen {
+					s, had := m[id]
+					prior[id] = before{saved: s, had: had}
+				}
+				m[id] = savedRepair{Versions: versions, Run: "setup", At: time.Now().UTC()}
+			}
 		}); err != nil {
 			return FixReport{}, err
 		}
-	}
-	if len(repaired) > 0 {
+		undo := func(cause error) error {
+			if err := updateRepairs(o.Home, o.Profile.ID, func(m map[string]savedRepair) {
+				for id, b := range prior {
+					if b.had {
+						m[id] = b.saved
+					} else {
+						delete(m, id)
+					}
+				}
+			}); err != nil {
+				return errors.Join(cause, fmt.Errorf("put back the saved repairs: %w", err))
+			}
+			return cause
+		}
 		// Run the affected checks again, with the repairs saved.
 		again, err := r.diagnoseSome(ctx, o, repaired)
 		if err != nil {
-			return FixReport{}, err
+			return FixReport{}, undo(err)
 		}
 		worked := map[string]bool{}
 		for _, c := range again.Checks {
@@ -104,7 +133,7 @@ func (r Runner) Fix(ctx context.Context, o DiagnoseOptions) (FixReport, error) {
 				continue
 			}
 			if err := updateRepairs(o.Home, o.Profile.ID, func(m map[string]savedRepair) { delete(m, id) }); err != nil {
-				return FixReport{}, err
+				return FixReport{}, undo(err)
 			}
 		}
 	}
@@ -151,12 +180,18 @@ func (r Runner) Fix(ctx context.Context, o DiagnoseOptions) (FixReport, error) {
 			continue
 		}
 		answer := "do it, then run `prodcaptain setup --fix` again"
-		if strings.Contains(c.Next, "setup --allow=downloads") {
+		if NeedsDownloads(c.Next) {
 			answer = "answer yes with `prodcaptain setup --allow=downloads`, or no by leaving it"
 		}
 		rep.Questions = append(rep.Questions, Question{Checks: []string{c.ID}, Text: text, Answer: answer})
 	}
 	return rep, nil
+}
+
+// NeedsDownloads reports whether what resolves a check, or a requirement's
+// sentence, is the operator's answer to allow downloads.
+func NeedsDownloads(text string) bool {
+	return strings.Contains(text, "setup --allow=downloads")
 }
 
 // RunInProgress is the run that holds the project's worktree and may still

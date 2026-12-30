@@ -59,6 +59,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   // A file the operator chose for a long value, such as a goal: its name and text, or why it can't be used (#189).
   { id: 'text-file', parts: [lit('text-file'), { kind: 'rest', name: 'path' }] },
   { id: 'watch', parts: [lit('watch')] },
+  // The setup view's snapshot: the project's setup as last known; it runs no check (J1.7, issue 350).
+  { id: 'setup-review', parts: [lit('setup'), lit('--review')] },
   // Actions.
   { id: 'run', parts: [lit('run'), word('workflow'), { kind: 'params' }] },
   { id: 'stop', parts: [lit('stop'), word('run')] },
@@ -87,6 +89,11 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'profile-add-check', parts: [lit('profile'), lit('add-check'), word('id'), { kind: 'options', names: ['command', 'timeout', 'optional', 'network', 'for'] }] },
   // Fix setup: diagnose a blocked run's own files, repair what ProdCaptain may, and continue the run (J1.7, issue 357).
   { id: 'setup-fix', parts: [lit('setup'), lit('--fix'), { kind: 'options', names: ['for'] }] },
+  // The setup view's buttons (J1.7, issue 350): Diagnose, Stop, and the answer Allow downloads, then the fix
+  // that continues the deliveries waiting for it.
+  { id: 'setup-diagnose', parts: [lit('setup'), lit('--diagnose')] },
+  { id: 'setup-stop', parts: [lit('setup'), lit('--stop')] },
+  { id: 'setup-allow-downloads-fix', parts: [lit('setup'), lit('--allow=downloads'), lit('--fix'), { kind: 'options', names: ['for'] }] },
   // Home stops showing the newer-release warning Go names by key, until its words change (SEC-2).
   { id: 'dismiss-newer-release', parts: [lit('dismiss'), lit('newer-release'), word('key')] },
   { id: 'config-set', parts: [lit('config'), lit('set'), word('key'), { kind: 'rest', name: 'value' }] },

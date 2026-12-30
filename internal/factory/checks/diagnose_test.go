@@ -2,6 +2,8 @@ package checks
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -80,6 +82,53 @@ func TestDiagnoseStates(t *testing.T) {
 	last, err := ReadDiagnosis(f.home, "demo")
 	if err != nil || last == nil || len(last.Checks) != 4 {
 		t.Errorf("last diagnosis = %+v, %v; want the 4 checks", last, err)
+	}
+}
+
+// J1.7, #350: a diagnosis says which check it is on, before each one runs,
+// so the setup view can show it; stopped, it stops before the next check,
+// counts none of them and saves nothing, so the last known results stay.
+func TestDiagnoseSaysWhichCheckItIsOnAndStops(t *testing.T) {
+	t.Parallel()
+	f := setup(t, check("lint", "true", true, ""), check("unit", "true", true, ""), check("ui", "true", false, ""))
+	f.r.Exe = stub(t, passthrough)
+	p, err := profile.Load(f.home, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	o := DiagnoseOptions{Home: f.home, Profile: p, Worktree: f.in.ProjectRoot, Progress: func(check string, n, of int) {
+		seen = append(seen, fmt.Sprintf("%s %d/%d", check, n, of))
+	}}
+	if _, err := f.r.Diagnose(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"lint 1/3", "unit 2/3", "ui 3/3"}; !slices.Equal(seen, want) {
+		t.Errorf("progress = %q; want %q", seen, want)
+	}
+	before, err := ReadDiagnosis(f.home, "demo")
+	if err != nil || before == nil {
+		t.Fatalf("last diagnosis = %+v, %v", before, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	seen = nil
+	o.Progress = func(check string, n, of int) {
+		seen = append(seen, check)
+		if check == "unit" {
+			cancel() // Stop, while unit runs
+		}
+	}
+	if _, err := f.r.Diagnose(ctx, o); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped diagnosis = %v; want it to end as stopped", err)
+	}
+	if !slices.Equal(seen, []string{"lint", "unit"}) {
+		t.Errorf("checks begun = %q; want none after the stop", seen)
+	}
+	after, err := ReadDiagnosis(f.home, "demo")
+	if err != nil || after == nil || !after.At.Equal(before.At) {
+		t.Errorf("last diagnosis after the stop = %+v, %v; want the one before it, unchanged", after, err)
 	}
 }
 

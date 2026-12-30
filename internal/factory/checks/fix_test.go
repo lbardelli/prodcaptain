@@ -2,6 +2,8 @@ package checks
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -111,6 +113,75 @@ func TestFixKeepsARepairThatMadeAnyCheckRun(t *testing.T) {
 	}
 	if saved := readSaved(f.home, "demo"); saved["temp-folder"].Run == "" {
 		t.Errorf("saved repairs = %+v; want temp-folder kept, it made a-temp run", saved)
+	}
+}
+
+// J1.7, #350: a Stop while the fix runs the repaired checks again leaves the
+// project's saved repairs and last diagnosis exactly as they were before the
+// fix: a repair the fix saved first is forgotten, and one a run had saved,
+// which the fix overwrote, is put back.
+func TestFixStoppedInItsSecondPassPutsTheRepairsBack(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		saved map[string]savedRepair
+	}{
+		{"none saved before", nil},
+		{"saved by a run", map[string]savedRepair{
+			"temp-folder":       {Versions: "older tools", Run: "run-7", At: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)},
+			"stale-build-files": {Versions: "older tools", Run: "run-6", At: time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t, check("temp", tempRefusedCommand, true, ""), check("lint", "true", true, ""))
+			f.r.Exe = stub(t, passthrough)
+			if tc.saved != nil {
+				if err := updateRepairs(f.home, "demo", func(m map[string]savedRepair) {
+					for id, s := range tc.saved {
+						m[id] = s
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			o := demoOptions(t, f)
+			if _, err := f.r.Diagnose(context.Background(), o); err != nil {
+				t.Fatal(err)
+			}
+			repairsBefore := fmt.Sprintf("%+v", ReadRepairs(f.home, "demo"))
+			diagBefore, err := ReadDiagnosis(f.home, "demo")
+			if err != nil || diagBefore == nil {
+				t.Fatalf("last diagnosis = %+v, %v", diagBefore, err)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var saw []string
+			o.Progress = func(check string, n, of int) {
+				saw = append(saw, fmt.Sprintf("%s %d/%d", check, n, of))
+				if check == "temp" && of == 1 {
+					// The second pass: the repair is saved by now.
+					if s := readSaved(f.home, "demo")["temp-folder"]; s.Run != "setup" {
+						t.Errorf("temp-folder while the fix runs temp again = %+v; want the fix's", s)
+					}
+					cancel() // Stop
+				}
+			}
+			if _, err := f.r.Fix(ctx, o); !errors.Is(err, context.Canceled) {
+				t.Fatalf("stopped fix = %v; want it to end as stopped", err)
+			}
+			if want := []string{"temp 1/2", "lint 2/2", "temp 1/1"}; !slices.Equal(saw, want) {
+				t.Fatalf("checks begun = %q; want %q, the stop in the second pass", saw, want)
+			}
+			if after := fmt.Sprintf("%+v", ReadRepairs(f.home, "demo")); after != repairsBefore {
+				t.Errorf("saved repairs after the stop = %s; want them as before the fix, %s", after, repairsBefore)
+			}
+			diagAfter, err := ReadDiagnosis(f.home, "demo")
+			if err != nil || diagAfter == nil || !diagAfter.At.Equal(diagBefore.At) {
+				t.Errorf("last diagnosis after the stop = %+v, %v; want the one before the fix, unchanged", diagAfter, err)
+			}
+		})
 	}
 }
 

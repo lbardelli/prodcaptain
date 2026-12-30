@@ -24,7 +24,9 @@ export type Screen = (typeof SCREENS)[number];
  * prefilled with, as a run's hand-off gives them (J1b.8). A run's screen
  * may open on its Add a check form, as the sidebar's Add a check does
  * (J1.4, issue 198), or on its Output tab's criteria not confirmed, as
- * Record outcomes does (J5.7, issue 289).
+ * Record outcomes does (J5.7, issue 289). Settings may show the project's
+ * setup view, inside it, at the question of one check's outstanding
+ * requirement (J1.7, J5.7, issue 350).
  */
 export interface Route {
   screen: Screen;
@@ -33,7 +35,16 @@ export interface Route {
   workflow?: string;
   values?: Record<string, string>;
   form?: RunForm;
+  view?: SettingsView;
+  question?: string;
 }
+
+/** The views inside Settings besides its scopes: the project's setup (issue 350). */
+export type SettingsView = 'setup';
+export const SETTINGS_VIEWS: readonly SettingsView[] = ['setup'];
+
+/** A check's ID, as the profile takes it: the question a setup view opens at. */
+const CHECK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /** What a run's screen may open on. */
 export type RunForm = 'add_check' | 'record_outcomes';
@@ -165,6 +176,18 @@ export function parseRoute(v: unknown): Route {
   }
   if (v.form !== undefined && (screen !== 'run' || !RUN_FORMS.includes(v.form as RunForm))) {
     throw new Refusal(`only a run's screen opens on a form, one of ${RUN_FORMS.join(', ')}`);
+  }
+  if (v.view !== undefined && (screen !== 'settings' || !SETTINGS_VIEWS.includes(v.view as SettingsView))) {
+    throw new Refusal(`only Settings shows a view, one of ${SETTINGS_VIEWS.join(', ')}`);
+  }
+  if (v.question !== undefined && (v.view !== 'setup' || typeof v.question !== 'string' || !CHECK_ID.test(v.question))) {
+    throw new Refusal("only the setup view opens at a question, by its check's ID");
+  }
+  if (screen === 'settings') {
+    if (v.view === undefined) {
+      return { screen };
+    }
+    return v.question === undefined ? { screen, view: 'setup' } : { screen, view: 'setup', question: v.question as string };
   }
   if (screen === 'start') {
     if (v.workflow === undefined) {
@@ -307,7 +330,7 @@ export function snapshotRequest(route: Route): Request {
       }
       return route.for === undefined ? request('contracts') : request('contracts-for', { run: route.for });
     case 'settings':
-      return request('config-get');
+      return route.view === 'setup' ? request('setup-review') : request('config-get');
     case 'run':
       return request('status-graph', { run: route.runId ?? '' });
   }

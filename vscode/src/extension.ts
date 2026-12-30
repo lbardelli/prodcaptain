@@ -237,6 +237,8 @@ class Shim implements Api {
       this.command('prodcaptain.openJourneys', () => this.open({ screen: 'journeys' })),
       this.command('prodcaptain.openContracts', () => this.open({ screen: 'contracts' })),
       this.command('prodcaptain.openSettings', () => this.open({ screen: 'settings' })),
+      // The project's setup view, inside Settings (J1.7, issue 350).
+      this.command('prodcaptain.reviewSetup', () => this.open({ screen: 'settings', view: 'setup' })),
       this.command('prodcaptain.openRun', (runId?: unknown) => this.openRun(runId)),
       this.command('prodcaptain.refresh', () => this.hostCommand('refresh')),
       this.command('prodcaptain.locateBinary', () => this.setUp()),
@@ -355,6 +357,14 @@ class Shim implements Api {
       case 'config_changed':
         void this.refreshHome();
         if (route.runId === undefined) {
+          void this.refreshPanel();
+        }
+        break;
+      case 'setup_changed':
+        // A project's setup, or the diagnosis or fix at work, changed: the
+        // setup view shows which check it is on (issue 350). A run it moves
+        // on or parks says so with runs_changed.
+        if (route.screen === 'settings' && route.view === 'setup') {
           void this.refreshPanel();
         }
         break;

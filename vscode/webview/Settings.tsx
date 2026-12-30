@@ -14,6 +14,9 @@
 // Where CI runs (issue 325) is a choice in both scopes: GitHub-hosted CI or
 // Local CI for all projects, and for this project either one or the same as
 // all projects, an empty value for profile set.
+//
+// This project's Review setup opens the project's setup view, inside
+// Settings (J1.7, issue 350): Setup.tsx.
 import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Host } from './App';
@@ -63,7 +66,7 @@ export function Settings({ view, send, host, connection }: { view: ConfigView; s
           data-scope={shown}
         >
           {shown === 'project' && project ? (
-            <ProjectScope view={view} project={project} send={send} focus={focus} />
+            <ProjectScope view={view} project={project} send={send} focus={focus} navigate={host.navigate} />
           ) : (
             <AllProjects
               view={view}
@@ -146,7 +149,7 @@ function grouped(keys: string[], prefix: string): Map<string, { key: string; fie
  * change, and the value its next run pins, with where it comes from. Remove
  * gives the settings', or the default, back to the project.
  */
-function ProjectScope({ view, project, send, focus }: { view: ConfigView; project: ConfigProject; send: Send; focus?: string }) {
+function ProjectScope({ view, project, send, focus, navigate }: { view: ConfigView; project: ConfigProject; send: Send; focus?: string; navigate: Host['navigate'] }) {
   const roles = grouped(view.keys, 'roles.');
   const budgets = grouped(view.keys, 'budgets.');
   const value = (key: string, label: string, name: string) => {
@@ -174,6 +177,13 @@ function ProjectScope({ view, project, send, focus }: { view: ConfigView; projec
             This project lists its own {project.model_lists.join(' and ')} models, which replace yours for its runs. Change them in its profile.
           </p>
         ) : null}
+      </section>
+      <section className="section project-setup" aria-labelledby="project-setup-title">
+        <h2 id="project-setup-title">Setup</h2>
+        <p className="quiet">What you allowed, what ProdCaptain worked out and repaired, what only you can provide, and the last known results of the checks. Opening it runs no check.</p>
+        <button className="review-setup" onClick={() => navigate({ screen: 'settings', view: 'setup' })}>
+          Review setup
+        </button>
       </section>
       <ProjectCIMode project={project} send={send} focus={focus === CI_MODE_KEY} />
       <section className="section roles">

@@ -133,6 +133,8 @@ const usage = `usage:
   prodcaptain setup --fix [--for=<run>] [--json]   (repairs what its permissions allow, asks one question for what only you can provide, and with --for continues that blocked run, with the same ID, from where it stopped)
   prodcaptain setup --confirm=<check> [--optional] [--json]   (saves a check --diagnose found uncovered, with its settings, in the profile)
   prodcaptain setup --allow=downloads|--deny=downloads|--undo=<repair> [--json]   (changes a permission, or forgets a saved repair)
+  prodcaptain setup --allow=downloads --fix [--for=<run>] [--json]   (allows downloads, then fixes as --fix does, so the deliveries waiting for that answer continue)
+  prodcaptain setup --stop [--json]   (stops the diagnosis or fix at work for the project; the last known results stay as they were)
   prodcaptain config get [<key>] [--json]
   prodcaptain config set <key> [--] <value> [--json]   (an empty value removes the setting; after --, the value is taken as given)
   prodcaptain dismiss newer-release <key> [--json]   (Home stops showing the newer-release warning with that key, which Home gives, until its words change; doctor and run start still give it)
