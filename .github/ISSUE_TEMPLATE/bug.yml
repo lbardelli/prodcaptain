@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Don't paste credentials, tokens, keys or private code** in this issue: it is public. Remove them from every output below, and don't attach a run's folder.
+        **Don't paste credentials, tokens, keys or private code** in this issue: anyone who can read this repository can read it. Remove them from every output below, and don't attach a run's folder.
 
         A security problem goes to the private report form instead, as [SECURITY.md](https://github.com/lbardelli/prodcaptain/blob/main/SECURITY.md) says. Never report it here.
   - type: textarea

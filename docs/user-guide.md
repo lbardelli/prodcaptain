@@ -21,7 +21,7 @@ A release of ProdCaptain is a GitHub release of `lbardelli/prodcaptain`. It hold
 
 For the first install you check the signature and the sha256 yourself. After that, [`prodcaptain update`](#updating-a-release-build) does both for you.
 
-You need a Mac on Apple silicon, and `gh` installed and signed in to a GitHub account, any account ([Step 1](#step-1-install-and-sign-in-to-githubs-cli) below). Each release is signed by one release key. These are the keys' fingerprints, and the releases each one signs:
+You need a Mac on Apple silicon, and `gh` installed and signed in to a GitHub account that can read `lbardelli/prodcaptain` (any account, once the repository is public) ([Step 1](#step-1-install-and-sign-in-to-githubs-cli) below). Each release is signed by one release key. These are the keys' fingerprints, and the releases each one signs:
 
 | Fingerprint | Signs |
 | --- | --- |
@@ -187,7 +187,7 @@ prodcaptain update           # the latest release that is not a pre-release
 prodcaptain update v1.2.0    # a release you name
 ```
 
-It downloads the release with `gh`, so `gh` must be signed in, to any GitHub account. Before it changes anything, it checks two things:
+It downloads the release with `gh`, so `gh` must be signed in to an account that can read `lbardelli/prodcaptain` (any account, once the repository is public). Before it changes anything, it checks two things:
 
 - `checksums.txt` is signed by the release key built into the binary, checked with `/usr/bin/ssh-keygen`;
 - the tarball has exactly the sha256 that `checksums.txt` gives for it, under its own tag's name.
@@ -1892,7 +1892,7 @@ v1.0.1 is the release ProdCaptain builds itself from. With it published, you can
 
 - ProdCaptain runs only on macOS on Apple silicon.
 - Its binary isn't notarized by Apple. A download with `gh` runs as it is; a browser download needs [the quarantine fix](#a-download-from-the-browser).
-- Installing and `prodcaptain update` need `gh` signed in to a GitHub account. Any account works.
+- Installing and `prodcaptain update` need `gh` signed in to an account that can read `lbardelli/prodcaptain` (any account, once the repository is public).
 - `prodcaptain update` replaces the binary only. Run `prodcaptain extension install` and `prodcaptain skills link` after each update.
 - VS Code doesn't check an extension's signature. Install the extension only with `prodcaptain extension install`, from a binary whose release you checked: the release's signature covers the extension it carries.
 - A source build has no release to update from, and carries no extension: `update` and `extension install` refuse it.

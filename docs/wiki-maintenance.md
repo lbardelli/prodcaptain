@@ -5,7 +5,7 @@ For maintainers. The pages in [`docs/wiki/`](wiki/Home.md) are the source. The G
 ## Status
 
 - These pages describe v1.0.1. Their source is this repository, and the [GitHub Wiki](https://github.com/lbardelli/prodcaptain/wiki) is the published copy.
-- The repository is public, so anyone can read its Wiki, on any GitHub plan ([About wikis](https://docs.github.com/en/communities/documenting-your-project-with-wikis/about-wikis)). The pages here stay readable in the repository too.
+- The repository is private for now. Its Wiki needs GitHub Pro or higher, and only people with access to the repository can read it. Once the repository is public, anyone can read its Wiki, on any GitHub plan ([About wikis](https://docs.github.com/en/communities/documenting-your-project-with-wikis/about-wikis)). The pages here stay readable in the repository too.
 - [`user-guide.md`](user-guide.md) stays the authoritative guide, unchanged, until the owner approves a switch.
 
 ## Change a page
@@ -50,7 +50,7 @@ sh docs/wiki-publish.sh main v1.0.1
 
 The first value is where the pages come from. The second is the release whose documents they link to. [`wiki-publish.sh`](wiki-publish.sh) replaces every page of the Wiki with the ones here, so an edit made in the Wiki is lost. It works in a temporary folder, lists what changes, and pushes only after you type `y`.
 
-Afterwards look at Home, the sidebar, a page with a note and one with a diagram. Images and notes (`> [!NOTE]`) show in this repository's Wiki, as seen on 2026-12-28, while it was still private.
+Afterwards look at Home, the sidebar, a page with a note and one with a diagram. Images and notes (`> [!NOTE]`) show in this private repository's Wiki, as seen on 2026-12-28.
 
 **Roll back** by running the script again with an earlier commit as the first value. The Wiki also keeps its own history.
 
