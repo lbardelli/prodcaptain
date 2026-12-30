@@ -74,6 +74,7 @@ func (r Runner) openDiagEnv(o DiagnoseOptions, dir string, list []profile.Check,
 			_ = os.RemoveAll(scratch)
 			return nil, nil, err
 		}
+		e.svc.profile = o.Profile
 	}
 	return e, func() error {
 		if e.svc != nil {

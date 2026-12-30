@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -298,6 +299,31 @@ func TestDiagnoseRunsVMAndDeviceChecksInTheRunEnvironment(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(f.in.ProjectRoot, ".artifacts", "env.txt")); err == nil {
 			t.Error("the device check wrote in the worktree: it must run on the copy")
+		}
+	})
+	// A diagnosis has no run record: its service serves the profile diagnosed,
+	// so a device check's operations reach the device code.
+	t.Run("device operation", func(t *testing.T) {
+		t.Parallel()
+		f := setup(t)
+		f.mobileProfile(t)
+		o := demoOptions(t, f)
+		list, err := o.Profile.Checks()
+		if err != nil {
+			t.Fatal(err)
+		}
+		env, end, err := f.r.openDiagEnv(o, f.in.ProjectRoot, list, func(profile.Check) bool { return true })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = end() }()
+		vars, stop, err := env.svc.checkGrant(list[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stop()
+		if _, err := Ask(context.Background(), envOf(vars), KindDevice, "android", []string{"info"}, io.Discard); err == nil || !strings.Contains(err.Error(), "may use the ios device, not android") {
+			t.Errorf("a device operation in a diagnosis: %v; want it judged by the check's own devices", err)
 		}
 	})
 }

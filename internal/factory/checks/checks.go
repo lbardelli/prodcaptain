@@ -382,6 +382,12 @@ func project(home, runDir string) (*profile.Profile, []profile.Check, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	return profileChecks(p)
+}
+
+// profileChecks is profile p and its checks, each with an ID that can name
+// its record.
+func profileChecks(p *profile.Profile) (*profile.Profile, []profile.Check, error) {
 	list, err := p.Checks()
 	if err != nil {
 		return nil, nil, err
