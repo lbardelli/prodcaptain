@@ -123,7 +123,7 @@ func (r Runner) prepare(ctx context.Context, in steps.Input, home string, p *pro
 				return r.recordPrepare(home, p.ID, rep, nil, in.RunDir)
 			}
 			if err != nil {
-				return err
+				return errors.Join(err, r.recordPrepare(home, p.ID, rep, did, in.RunDir))
 			}
 			specReady = true
 		}
@@ -131,9 +131,11 @@ func (r Runner) prepare(ctx context.Context, in steps.Input, home string, p *pro
 		got, err := r.runOne(ctx, spec, profile.Check{ID: "prepare-" + s.ID, Command: s.Command, Network: true, TimeoutS: prepareTimeoutS}, out)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return errors.Join(ctx.Err(), r.recordPrepare(home, p.ID, rep, did, in.RunDir))
 			}
-			return err
+			// A step that can't start has failed; the checks go on.
+			_ = os.WriteFile(out, []byte(err.Error()+"\n"), 0o600)
+			got = ran{status: StatusFail}
 		}
 		sr.Output = out
 		if got.status != StatusPass {

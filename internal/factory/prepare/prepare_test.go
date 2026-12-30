@@ -41,7 +41,7 @@ func TestDetectReadsLockfilesToolchainsAndGenerators(t *testing.T) {
 	write(t, root, ".nvmrc", "v20.11.0\n")
 	write(t, root, "android/gradle/wrapper/gradle-wrapper.properties", "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.10.2-bin.zip\n")
 	write(t, root, "go.mod", "module x\n\ngo 1.23\n")
-	p, err := Detect(root, Options{LookPath: allTools})
+	p, err := Detect(root, Options{LookPath: allTools, Ignored: allIgnored})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestDetectReadsLockfilesToolchainsAndGenerators(t *testing.T) {
 	s, _ := stepByID(p, "gradle-android")
 	before := Fingerprint(root, s, p.Versions())
 	write(t, root, "android/gradle/wrapper/gradle-wrapper.properties", "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.11-bin.zip\n")
-	p2, _ := Detect(root, Options{LookPath: allTools})
+	p2, _ := Detect(root, Options{LookPath: allTools, Ignored: allIgnored})
 	s2, _ := stepByID(p2, "gradle-android")
 	if after := Fingerprint(root, s2, p2.Versions()); after == before {
 		t.Errorf("the fingerprint didn't change when the Gradle version did")
@@ -103,6 +103,31 @@ func TestDetectMissingToolIsARequirement(t *testing.T) {
 	}
 	if len(p.Requirements) != 1 || !strings.Contains(p.Requirements[0], "Install node 20") || !strings.Contains(p.Requirements[0], "doesn't install it") {
 		t.Errorf("requirements %q; want one sentence naming node 20", p.Requirements)
+	}
+}
+
+func allIgnored(string) bool { return true }
+
+// A step that generates files in the worktree runs only when git ignores
+// them; otherwise it is an outstanding requirement and nothing is planned.
+func TestDetectSkipsGeneratingStepsGitDoesNotIgnore(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	write(t, root, "package.json", `{"dependencies": {"expo": "^52"}}`)
+	write(t, root, "package-lock.json", "{}")
+	notNative := func(rel string) bool { return rel != "ios" && rel != "android" }
+	p, err := Detect(root, Options{LookPath: allTools, Ignored: notNative})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := stepByID(p, "native-projects-root"); ok {
+		t.Errorf("native projects planned with ios and android not ignored: %+v", p.Steps)
+	}
+	if _, ok := stepByID(p, "node-root"); !ok {
+		t.Errorf("node step missing though node_modules is ignored: %+v", p.Steps)
+	}
+	if len(p.Requirements) != 1 || !strings.Contains(p.Requirements[0], "git doesn't ignore ios") {
+		t.Errorf("requirements %q; want one sentence naming ios", p.Requirements)
 	}
 }
 

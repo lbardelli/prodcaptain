@@ -96,6 +96,17 @@ func Detect(worktree string, o Options) (Plan, error) {
 		}
 		return "cd " + dir + " && "
 	}
+	// add plans a step that generates files in the worktree only when git
+	// ignores each of them: a commit never carries what preparation made.
+	add := func(s Step, generated ...string) {
+		for _, g := range generated {
+			if o.Ignored == nil || !o.Ignored(g) {
+				p.Requirements = append(p.Requirements, "Run `"+s.Command+"` yourself: git doesn't ignore "+g+", so ProdCaptain doesn't generate it where a commit could carry it.")
+				return
+			}
+		}
+		p.Steps = append(p.Steps, s)
+	}
 	for _, d := range dirs {
 		if have(join(d, "go.mod")) {
 			ver := firstMatch(read(join(d, "go.mod")), `(?m)^go\s+(\S+)`)
@@ -110,17 +121,17 @@ func Detect(worktree string, o Options) (Plan, error) {
 				Tool: "node", Version: nodeVersion(d, have, read, join), Source: nodeSource(d, have, join), Binary: "node",
 			})
 			if cmd, lock := nodeInstall(d, have, join); cmd != "" {
-				p.Steps = append(p.Steps, Step{
+				add(Step{
 					ID: "node-" + slug(d), Command: prefix(d) + cmd, Download: true,
 					Inputs: []string{join(d, "package.json"), lock}, Produces: join(d, "node_modules"),
-				})
+				}, join(d, "node_modules"))
 			}
 			if expoWithoutNative(read(join(d, "package.json")), have, d, join) {
-				p.Steps = append(p.Steps, Step{
+				add(Step{
 					ID: "native-projects-" + slug(d), Command: prefix(d) + "npx expo prebuild --no-install",
 					Download: true, Inputs: nonEmpty(have, join(d, "package.json"), join(d, "app.json")),
 					Produces: firstMissing(have, join(d, "ios"), join(d, "android")),
-				})
+				}, join(d, "ios"), join(d, "android"))
 			}
 		}
 		// Gradle's wrapper downloads its distribution on first use.
@@ -136,16 +147,16 @@ func Detect(worktree string, o Options) (Plan, error) {
 		}
 		if have(join(d, "Podfile.lock")) {
 			p.Needs = append(p.Needs, Need{Tool: "cocoapods", Source: join(d, "Podfile.lock"), Binary: "pod"})
-			p.Steps = append(p.Steps, Step{
+			add(Step{
 				ID: "pods-" + slug(d), Command: prefix(d) + "pod install", Download: true,
 				Inputs: []string{join(d, "Podfile.lock")}, Produces: join(d, "Pods"),
-			})
+			}, join(d, "Pods"))
 		}
 		switch {
 		case have(join(d, "uv.lock")):
 			p.Needs = append(p.Needs, pythonNeed(d, have, read, join, "uv.lock"), Need{Tool: "uv", Source: join(d, "uv.lock"), Binary: "uv"})
-			p.Steps = append(p.Steps, Step{ID: "uv-" + slug(d), Command: prefix(d) + "uv sync --frozen", Download: true,
-				Inputs: []string{join(d, "uv.lock")}, Produces: join(d, ".venv")})
+			add(Step{ID: "uv-" + slug(d), Command: prefix(d) + "uv sync --frozen", Download: true,
+				Inputs: []string{join(d, "uv.lock")}, Produces: join(d, ".venv")}, join(d, ".venv"))
 		case have(join(d, "poetry.lock")):
 			p.Needs = append(p.Needs, pythonNeed(d, have, read, join, "poetry.lock"), Need{Tool: "poetry", Source: join(d, "poetry.lock"), Binary: "poetry"})
 			p.Steps = append(p.Steps, Step{ID: "poetry-" + slug(d), Command: prefix(d) + "poetry install", Download: true,
