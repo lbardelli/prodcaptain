@@ -65,9 +65,24 @@ func (p *Profile) Checks() ([]Check, error) {
 	return shape.Checks, nil
 }
 
-// SHA256 is the sha256 of the profile file as it was read, in lower-case hex.
-func (p *Profile) SHA256() string {
-	sum := sha256.Sum256(p.Doc)
+// CheckSHA256 is the sha256, in lower-case hex, of the profile a check record
+// was certified under: the profile as it was read, without its `permissions`
+// key, in canonical JSON (keys sorted, no spacing). Answering an outstanding
+// requirement by allowing or denying a permission so never makes the run's
+// certified checks stale (J1.7, J5.7); any other change to the profile does.
+// A run's pins keep the sha256 of the whole file.
+func (p *Profile) CheckSHA256() string {
+	dec := json.NewDecoder(strings.NewReader(string(p.Doc)))
+	dec.UseNumber()
+	var doc map[string]any
+	data := p.Doc
+	if err := dec.Decode(&doc); err == nil {
+		delete(doc, "permissions")
+		if canonical, err := json.Marshal(doc); err == nil {
+			data = canonical
+		}
+	}
+	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
 

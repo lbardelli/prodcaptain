@@ -22,10 +22,18 @@ import (
 )
 
 // session is the run's session of its project's VM (ADR-024), for profile p,
-// whose runtime is rt, and the run in runDir on worktree.
+// whose runtime is rt, and the run in runDir on worktree. Only a profile
+// that allows runtime has one (J1.8).
 func (r Runner) session(home string, p *profile.Profile, rt *profile.Runtime, runDir, worktree string) (*lima.Session, error) {
 	if rt == nil {
 		return nil, &lima.Refusal{Reason: "the profile " + p.Path + " has no runtime", Next: "the operator sets one with prodcaptain profile runtime lima"}
+	}
+	perm, err := p.Permissions()
+	if err != nil {
+		return nil, err
+	}
+	if !perm.Allows(profile.UseRuntime) {
+		return nil, NeedsPermission(profile.UseRuntime, "this needs the project's VM")
 	}
 	vm, err := lima.New(home, p.ID, r.getenv)
 	if err != nil {

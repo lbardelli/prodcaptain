@@ -266,6 +266,37 @@ export interface ChecksPark {
   source: string;
   candidates: CheckDraft[];
   problems: string[];
+  /** What trying the permissions just given found (J1.8, issue 332), when the run asked them. */
+  tried?: PermissionTrial[];
+}
+
+/** What trying one permission found: whether it works, and what was tried, with the fix when it doesn't. */
+export interface PermissionTrial {
+  id: string;
+  works: boolean;
+  text: string;
+}
+
+/** One permission the first run offers (J1.8, issue 332), by its flat ID, with what it allows. */
+export interface PermissionChoice {
+  id: string;
+  group: 'downloads' | 'uses' | 'evidence';
+  platform?: string;
+  source?: string;
+  text: string;
+}
+
+/**
+ * What checks.confirm parks with on a project's first run, before the checks
+ * (J1.8, issue 332): every permission, the mobile platforms found in the
+ * project, and what the profile allows now.
+ */
+export interface PermissionsPark {
+  kind: 'permissions';
+  step: string;
+  choices: PermissionChoice[];
+  platforms: string[];
+  allowed: string[];
 }
 
 /** An action a completed run hands off to: Start a run on its workflow, prefilled, and why (J1b.8). */

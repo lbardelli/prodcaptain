@@ -84,6 +84,9 @@ type Form struct {
 	Source     string      `json:"source"`
 	Candidates []Candidate `json:"candidates"`
 	Problems   []string    `json:"problems"`
+	// Tried is what trying the permissions the operator just gave found
+	// (J1.8), when the run asked them.
+	Tried []Trial `json:"tried,omitempty"`
 }
 
 // Confirmed is the operator's answer: the checks as they left the list, which
@@ -153,7 +156,12 @@ func ReadCandidates(path string) Candidates {
 // (again, which changes nothing) and passes; until then it parks the run at
 // the checks form. Captures: asked (whether it asked), required (the
 // profile's required checks after it, as a number).
-func (r Runner) Confirm(_ context.Context, in steps.Input) (steps.Result, error) {
+//
+// In a setup run on a profile at lifecycle inception, it first asks the
+// project's permissions (J1.8), at a form of their own, and tries each one
+// given; the outputs then carry what the trial found (permissions, and
+// permissions_line, as its ok note says).
+func (r Runner) Confirm(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if in.RunDir == "" || in.ProjectRoot == "" {
 		return steps.Result{}, errors.New("checks.confirm needs a run and its worktree")
 	}
@@ -165,6 +173,31 @@ func (r Runner) Confirm(_ context.Context, in steps.Input) (steps.Result, error)
 	if err != nil {
 		return steps.Result{}, err
 	}
+	park, tried, err := r.permissionsFirst(ctx, in, home, p)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if park != nil {
+		return *park, nil
+	}
+	res, err := r.confirmChecks(in, home, p, list, tried)
+	if err != nil || tried == nil {
+		return res, err
+	}
+	// What the trial found, in the run: its outputs and the step's note.
+	if out, ok := res.Output.(map[string]any); ok {
+		out["permissions"], out["permissions_line"] = tried, TriedLine(tried)
+	}
+	if res.Outcome.Status == steps.StatusOK {
+		res.Outcome.Reason = TriedLine(tried)
+	}
+	return res, nil
+}
+
+// confirmChecks is the checks part of checks.confirm; tried is what the
+// permissions' trial found, which the checks form shows, nil when the run
+// asked none.
+func (r Runner) confirmChecks(in steps.Input, home string, p *profile.Profile, list []profile.Check, tried []Trial) (steps.Result, error) {
 	if c, ok, err := ReadConfirmed(in.RunDir); err != nil {
 		return steps.Result{}, err
 	} else if ok {
@@ -206,7 +239,7 @@ func (r Runner) Confirm(_ context.Context, in steps.Input) (steps.Result, error)
 	if source == "" {
 		source = "the setup run"
 	}
-	form := Form{Kind: FormKind, Step: in.Path, Source: source, Candidates: found.Candidates, Problems: found.Problems}
+	form := Form{Kind: FormKind, Step: in.Path, Source: source, Candidates: found.Candidates, Problems: found.Problems, Tried: tried}
 	if form.Problems == nil {
 		form.Problems = []string{}
 	}

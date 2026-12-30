@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -180,14 +181,14 @@ func TestSetupFixContinuesARunBlockedAtItsAgent(t *testing.T) {
 func TestSetupFixContinuesARunBlockedAtItsChecks(t *testing.T) {
 	t.Parallel()
 	d := newDelivery(t)
-	// A runtime check, in a project whose VM tool, limactl, isn't installed:
-	// the PATH holds the system's folders alone.
+	// A runtime check, in a project that allows its VM, whose tool, limactl,
+	// isn't installed: the PATH holds the system's folders alone.
 	d.env = append(d.env, "PATH="+filepath.Join(filepath.Dir(d.stub), "bin")+":/usr/bin:/bin:/usr/sbin:/sbin")
 	doc, err := os.ReadFile(d.profileFile())
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, d.profileFile(), strings.Replace(string(doc), `"checks"`, `"runtime": {"kind": "lima"}, "checks"`, 1), 0o600)
+	write(t, d.profileFile(), strings.Replace(string(doc), `"checks"`, `"runtime": {"kind": "lima"}, "permissions": {"uses": ["runtime"]}, "checks"`, 1), 0o600)
 	d.withChecks(t, `[`+fixedCheck+`, {"id": "vm", "command": "true", "required": true, "timeout_s": 60, "runtime": true}]`)
 	d.deliveryPhases(t, implementBroken+handoffDone("Made a.txt say it.", "[]"))
 
@@ -210,24 +211,27 @@ func TestSetupFixContinuesARunBlockedAtItsChecks(t *testing.T) {
 	}
 	// The setup view's question for it: its answer is the fix of the run's
 	// own files, which continues it (#350).
+	type missing struct {
+		Check      string `json:"check"`
+		Deliveries []struct {
+			Run string `json:"run"`
+		} `json:"deliveries"`
+		Answers []struct {
+			Argv   []string          `json:"argv"`
+			Params map[string]string `json:"params"`
+		} `json:"answers"`
+	}
 	var review struct {
 		Result struct {
-			Missing []struct {
-				Check      string `json:"check"`
-				Deliveries []struct {
-					Run string `json:"run"`
-				} `json:"deliveries"`
-				Answers []struct {
-					Argv   []string          `json:"argv"`
-					Params map[string]string `json:"params"`
-				} `json:"answers"`
-			} `json:"missing"`
+			Missing []missing `json:"missing"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal([]byte(d.prodcaptain(t, "setup", "--review", "--json")), &review); err != nil {
 		t.Fatal(err)
 	}
-	m := review.Result.Missing
+	// The fix also tried runtime, which limactl's absence fails: its own
+	// requirement is beside vm's.
+	m := slices.DeleteFunc(review.Result.Missing, func(q missing) bool { return q.Check == "permissions" })
 	if len(m) != 1 || m[0].Check != "vm" || len(m[0].Deliveries) != 1 || m[0].Deliveries[0].Run != r.ID || len(m[0].Answers) == 0 {
 		t.Fatalf("setup view's questions = %+v; want vm's, with run %s waiting and an answer", m, r.ID)
 	}

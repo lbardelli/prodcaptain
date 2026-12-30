@@ -145,6 +145,8 @@ func (a *app) answer(args []string) (any, error) {
 	}
 	if info, err := runs.Status(dir); err == nil && checks.Waiting(info) {
 		return a.confirmChecks(id, dir, words[1], launch)
+	} else if err == nil && checks.WaitingPermissions(info) {
+		return a.givePermissions(id, dir, words[1], launch)
 	}
 	ans, path, seen, err := form.Record(dir, []byte(words[1]))
 	switch {
@@ -200,6 +202,38 @@ func (a *app) confirmChecks(id, dir, reply string, launch runs.LaunchOptions) (a
 	}
 	a.report(info)
 	return answered{Answer: form.Answer{Question: "the project's checks", Action: checks.ActionConfirm, Text: text, AnsweredAt: c.ConfirmedAt}, Path: path, Run: info}, nil
+}
+
+// givePermissions records the operator's answer to the permissions form the
+// run id waits at (#332; J1.8): Go checks every permission, writes them to
+// the profile, then starts the driver, which tries each one. An unknown
+// permission is refused with the list, the profile is unchanged, and the
+// run keeps waiting.
+func (a *app) givePermissions(id, dir, reply string, launch runs.LaunchOptions) (any, error) {
+	home, err := a.home()
+	if err != nil {
+		return nil, err
+	}
+	ans, path, seen, err := checks.RecordPermissions(home, dir, []byte(reply))
+	switch {
+	case errors.Is(err, checks.ErrNotWaitingPermissions):
+		return nil, &Error{Kind: KindNotWaiting, Message: err.Error(), Next: "prodcaptain status " + id}
+	case errors.Is(err, runs.ErrNotFound):
+		return nil, runError(err, id)
+	case err != nil:
+		return nil, &Error{Kind: KindInvalidInput, Message: err.Error(), Next: "answer again; the run keeps waiting for the permissions"}
+	}
+	text := "nothing"
+	if len(ans.Allowed) > 0 {
+		text = strings.Join(ans.Allowed, ", ")
+	}
+	a.text("allowed %s: %s; the run tries each one now", text, path)
+	info, err := runs.ResumeAt(seen, runs.Changes{}, launch)
+	if err != nil {
+		return nil, runError(err, id)
+	}
+	a.report(info)
+	return answered{Answer: form.Answer{Question: "the project's permissions", Action: checks.ActionAllow, Text: text, AnsweredAt: ans.AnsweredAt}, Path: path, Run: info}, nil
 }
 
 // runDir is the folder of the run id, under this command's home.

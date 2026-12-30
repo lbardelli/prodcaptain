@@ -7,6 +7,7 @@
 import { useState } from 'react';
 import type { Action, CheckDraft, ChecksPark, MainAction } from './protocol';
 import type { Send } from './parts';
+import { TriedList } from './Permissions';
 
 /** A check with nothing filled in, required, as one added by hand is. */
 const EMPTY: CheckDraft = { id: '', command: '', timeout_s: 600, required: true, network: false };
@@ -63,6 +64,7 @@ export function ChecksPanel({ park, answer, pending, send }: { park: ChecksPark;
           ? `Found in ${park.source}. Nothing is run or saved until you confirm. Keep, change or remove each one, or add one.`
           : `${park.source} found no check. Add the command that runs the project's tests, or confirm none.`}
       </p>
+      {park.tried ? <TriedList tried={park.tried} /> : null}
       {park.problems.length > 0 ? (
         <ul className="checks-problems">
           {park.problems.map((p, i) => (

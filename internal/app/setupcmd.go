@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,8 +15,9 @@ import (
 
 const setupUsage = "usage: prodcaptain setup [--review] [--json], prodcaptain setup --diagnose [--for=<run>] [--json], " +
 	"prodcaptain setup --fix [--for=<run>] [--json], prodcaptain setup --stop [--json], " +
-	"prodcaptain setup --confirm=<check> [--optional] [--json], prodcaptain setup --allow=downloads|--deny=downloads [--json], " +
-	"prodcaptain setup --allow=downloads --fix [--for=<run>] [--json], or prodcaptain setup --undo=<repair> [--json]"
+	"prodcaptain setup --confirm=<check> [--optional] [--json], prodcaptain setup --allow=<permission>|--deny=<permission> [--json], " +
+	"prodcaptain setup --allow=<permission> --fix [--for=<run>] [--json], or prodcaptain setup --undo=<repair> [--json]; " +
+	"a permission is downloads, runtime, hosted_ci or <ios|android>.<simulator|device|hosted_ci|person>"
 
 // stopWait is how long `setup --stop` waits for the stopped work to end.
 var stopWait = struct{ poll, timeout time.Duration }{100 * time.Millisecond, 10 * time.Second}
@@ -48,9 +50,6 @@ type requirementView struct {
 	checks.Requirement
 	Answers []setupAnswer `json:"answers"`
 }
-
-// permissionIDs are the permissions the operator can change here.
-var permissionIDs = []string{"downloads"}
 
 // permissionView is one permission, in plain words.
 type permissionView struct {
@@ -202,13 +201,20 @@ func (a *app) setupCommand(args []string) (any, error) {
 	case "stop":
 		return a.stopCommand(home, p, worktree)
 	case "allow", "deny":
-		if value != "downloads" {
-			return nil, errf(KindInvalidInput, "the permissions are: %s", strings.Join(permissionIDs, ", "))
+		if !slices.Contains(profile.PermissionIDs(), value) {
+			return nil, errf(KindInvalidInput, "the permissions are: %s", strings.Join(profile.PermissionIDs(), ", "))
 		}
-		if err := profile.SetDownloads(home, p, form == "allow"); err != nil {
+		if err := profile.SetPermission(home, p, value, form == "allow"); err != nil {
 			return nil, profileError(err)
 		}
-		changed = "downloads " + map[string]string{"allow": "allowed", "deny": "no longer allowed"}[form]
+		if form == "deny" {
+			// A permission no longer allowed isn't tried: its failed trial is
+			// no longer outstanding (J1.7).
+			if err := checks.DropTrial(home, p.ID, value); err != nil {
+				return nil, err
+			}
+		}
+		changed = value + " " + map[string]string{"allow": "allowed", "deny": "no longer allowed"}[form]
 		if thenFix {
 			a.text("%s", changed)
 			return a.workingFix(home, p, worktree, forRun, runDir, changed)
@@ -349,17 +355,20 @@ func buttonsOf(working *checks.Work, run string) []setupButton {
 
 // answersOf are a requirement's answer buttons. Each ends with the fix that
 // continues the deliveries waiting for it: of its one delivery's own files
-// when it has one, else of the project's code. Allow downloads answers yes
-// to a requirement that needs them; Check again says the operator provided
-// what it asks for. They are available when Fix is.
-func answersOf(q checks.Requirement, downloads bool, fix setupButton) []setupAnswer {
+// when it has one, else of the project's code. Allow <permission> answers
+// yes to a requirement that asks for a permission the project doesn't give,
+// such as downloads or runtime; Check again says the operator provided what
+// it asks for. They are available when Fix is.
+func answersOf(q checks.Requirement, perm profile.Permissions, fix setupButton) []setupAnswer {
 	var params map[string]string
-	if len(q.Deliveries) == 1 {
+	// A run that needs hosted CI waits after its checks, with no files of its
+	// own to fix: the project's fix continues it.
+	if len(q.Deliveries) == 1 && q.Check != checks.HostedCICheck {
 		params = map[string]string{"for": q.Deliveries[0].Run}
 	}
 	again := setupAnswer{ID: "check_again", Label: "Done: check again", Argv: []string{"setup", "--fix"}, Params: params, Available: fix.Available, When: fix.When}
-	if checks.NeedsDownloads(q.Text) && !downloads {
-		allow := setupAnswer{ID: "allow_downloads", Label: "Allow downloads", Argv: []string{"setup", "--allow=downloads", "--fix"}, Params: params, Available: fix.Available, When: fix.When}
+	if id := checks.AllowAsked(q.Text); id != "" && !perm.Allows(id) {
+		allow := setupAnswer{ID: "allow_" + id, Label: "Allow " + id, Argv: []string{"setup", "--allow=" + id, "--fix"}, Params: params, Available: fix.Available, When: fix.When}
 		again.Label = "Check again"
 		return []setupAnswer{allow, again}
 	}
@@ -374,9 +383,14 @@ func (a *app) reviewOf(home string, p *profile.Profile, worktree string, fresh *
 		return nil, profileError(err)
 	}
 	r := setupReview{Project: p.ID, Changed: changed}
-	r.Permissions = []permissionView{{ID: "downloads", Allowed: perm.Downloads,
-		Text: map[bool]string{true: "ProdCaptain may download tools, packages and dependencies into its own folders for this project.",
-			false: "ProdCaptain downloads nothing for this project until you allow it."}[perm.Downloads]}}
+	// Every permission, allowed or not (J1.8): downloads first.
+	for _, id := range profile.PermissionIDs() {
+		v := permissionView{ID: id, Allowed: perm.Allows(id), Text: profile.PermissionText(id)}
+		if id == profile.PermDownloads && !v.Allowed {
+			v.Text = "ProdCaptain downloads nothing for this project until you allow it."
+		}
+		r.Permissions = append(r.Permissions, v)
+	}
 	if r.WorkedOut, err = checks.WorkedOut(worktree); err != nil {
 		return nil, err
 	}
@@ -400,7 +414,7 @@ func (a *app) reviewOf(home string, p *profile.Profile, worktree string, fresh *
 		if q.Deliveries == nil {
 			q.Deliveries = []checks.Delivery{}
 		}
-		r.Missing = append(r.Missing, requirementView{Requirement: q, Answers: answersOf(q, perm.Downloads, r.Buttons[1])})
+		r.Missing = append(r.Missing, requirementView{Requirement: q, Answers: answersOf(q, perm, r.Buttons[1])})
 	}
 	if r.Proposals, err = checks.ReadProposals(home, p.ID); err != nil {
 		return nil, err

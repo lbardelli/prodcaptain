@@ -202,10 +202,25 @@ func (d delivery) handoffsFromPrompts(t *testing.T, n int) {
 
 // confirmChecks answers the checks form run r waits at with the checks given,
 // as the extension's Confirm sends them (#198), and returns the run after.
+// On a project's first run, the permissions come first (J1.8): they are
+// given as none, unless the test gave them already.
 func (d delivery) confirmChecks(t *testing.T, r result, checks string) result {
 	t.Helper()
+	if r.Park != nil && strings.Contains(r.Park.Reason, "the project's permissions wait for you") {
+		r = d.givePermissions(t, r, `[]`)
+	}
 	want(t, r, string(model.ParkForm), "checks", "the project's checks wait for you", `"action": "confirm"`)
 	d.prodcaptain(t, "answer", r.ID, "--wait", "--json", "--", `{"action": "confirm", "checks": `+checks+`}`)
+	return d.result(t, "status", r.ID)
+}
+
+// givePermissions answers the permissions form run r waits at with the
+// permissions given, as the extension's Give sends them (#332), and returns
+// the run after.
+func (d delivery) givePermissions(t *testing.T, r result, allowed string) result {
+	t.Helper()
+	want(t, r, string(model.ParkForm), "checks", "the project's permissions wait for you", `"action": "allow"`)
+	d.prodcaptain(t, "answer", r.ID, "--wait", "--json", "--", `{"action": "allow", "allowed": `+allowed+`}`)
 	return d.result(t, "status", r.ID)
 }
 
@@ -270,6 +285,39 @@ func TestOnboarding(t *testing.T) {
 		}
 	}
 	r = d.attach(t, r)
+	// The project's first run asks its permissions before its checks (J1.8,
+	// #332): none is allowed before the answer, an unknown one is refused,
+	// and the run keeps waiting. Those given are in the profile, and each is
+	// tried in the run: downloads, with nothing to download yet, and a
+	// person as iOS's evidence both work.
+	if c, _ := profile.Load(home, "demo"); c == nil {
+		t.Fatal("no profile demo")
+	} else if perm, _ := c.Permissions(); perm.Granted() != nil {
+		t.Fatalf("the profile allows %v before the operator gave anything", perm.Granted())
+	}
+	bad, err := d.prodcaptainErr(t, "answer", r.ID, "--json", "--", `{"action": "allow", "allowed": ["cloud"]}`)
+	if err == nil || !strings.Contains(bad, "unknown permission") || !strings.Contains(bad, "the run keeps waiting for the permissions") {
+		t.Errorf("an unknown permission: %s (%v); want it refused, the run still waiting", bad, err)
+	}
+	r = d.givePermissions(t, r, `["ios.person", "downloads"]`)
+	if c, _ := profile.Load(home, "demo"); c == nil {
+		t.Fatal("no profile demo")
+	} else if perm, _ := c.Permissions(); !slices.Equal(perm.Granted(), []string{"downloads", "ios.person"}) {
+		t.Errorf("the profile allows %v; want downloads and ios.person, as given", perm.Granted())
+	}
+	var tried []struct {
+		ID    string `json:"id"`
+		Works bool   `json:"works"`
+		Text  string `json:"text"`
+	}
+	data, err := os.ReadFile(filepath.Join(r.Dir, "permissions-tried.json"))
+	if err == nil {
+		err = json.Unmarshal(data, &tried)
+	}
+	if err != nil || len(tried) != 2 || tried[0].ID != "downloads" || !tried[0].Works || !strings.HasPrefix(tried[0].Text, "nothing to download yet") ||
+		tried[1].ID != "ios.person" || !tried[1].Works {
+		t.Errorf("the run tried %s (%v); want both permissions tried, and working", data, err)
+	}
 	// The checks it found wait for the operator, and none is in the profile
 	// before they confirm it. A check with no command is refused, and the
 	// run keeps waiting; they keep the test, with a longer timeout, and
@@ -279,7 +327,7 @@ func TestOnboarding(t *testing.T) {
 	} else if list, _ := c.Checks(); len(list) != 0 {
 		t.Fatalf("the profile has checks %+v before the operator confirmed any", list)
 	}
-	bad, err := d.prodcaptainErr(t, "answer", r.ID, "--json", "--", `{"action": "confirm", "checks": [{"id": "says-fixed", "command": " ", "timeout_s": 60, "required": true}]}`)
+	bad, err = d.prodcaptainErr(t, "answer", r.ID, "--json", "--", `{"action": "confirm", "checks": [{"id": "says-fixed", "command": " ", "timeout_s": 60, "required": true}]}`)
 	if err == nil || !strings.Contains(bad, "has no command") || !strings.Contains(bad, "the run keeps waiting for the checks") {
 		t.Errorf("a check with no command: %s (%v); want it refused, the run still waiting", bad, err)
 	}
