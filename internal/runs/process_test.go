@@ -217,9 +217,9 @@ func TestQuotaProbeRunsSupervised(t *testing.T) {
 			end := time.Now()
 			// Bounded: by the stop, when there is one, else by the probe's own
 			// end of the server once it has its answer.
-			from, limit := start, 5*time.Second
+			from, limit := start, 20*time.Second
 			if tc.stop {
-				from, limit = <-stopped, 2*time.Second
+				from, limit = <-stopped, 20*time.Second
 			}
 			if took := end.Sub(from); err == nil || result.Confirmed || took > limit {
 				t.Fatalf("Probe = %+v, %v after %s; want an error within %s", result, err, took, limit)

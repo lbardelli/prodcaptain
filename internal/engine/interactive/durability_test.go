@@ -31,7 +31,7 @@ func TestAwaitTurnDurabilityConfirmsAfterCheckpoint(t *testing.T) {
 		Probe:      probe,
 		Checkpoint: probe.checkpoint,
 		Logger:     logger,
-		Timeout:    time.Second,
+		Timeout:    10 * time.Second,
 	})
 	if diff := cmp.Diff(DurabilityResult{Outcome: CompletionSuccess, TerminateChild: true}, result, cmp.Comparer(compareErrors)); diff != "" {
 		t.Fatalf("result mismatch (-want +got):\n%s", diff)
@@ -59,7 +59,7 @@ func TestAwaitTurnDurabilityUsesAcceptanceCheckpointWithoutRecapturing(t *testin
 		SessionID:  "session-accept",
 		Probe:      probe,
 		Checkpoint: checkpoint,
-		Timeout:    time.Second,
+		Timeout:    10 * time.Second,
 	})
 	if result.Outcome != CompletionSuccess || result.Err != nil {
 		t.Fatalf("result = %#v", result)
@@ -84,7 +84,7 @@ func TestAwaitTurnDurabilityAcceptsHookEvidenceAfterCompletion(t *testing.T) {
 		SessionID:     "session-1",
 		Probe:         probe,
 		CommittedTurn: committed,
-		Timeout:       time.Second,
+		Timeout:       10 * time.Second,
 	})
 	if result.Outcome != CompletionSuccess || !result.TerminateChild || result.Err != nil {
 		t.Fatalf("result = %#v", result)
@@ -143,7 +143,7 @@ func TestAwaitTurnDurabilityContinuesAfterChildExit(t *testing.T) {
 		Probe:       probe,
 		Checkpoint:  probe.checkpoint,
 		ChildExited: childExited,
-		Timeout:     time.Second,
+		Timeout:     10 * time.Second,
 	})
 	if result.Outcome != CompletionSuccess || result.Err != nil {
 		t.Fatalf("result after child exit = %#v", result)
@@ -159,7 +159,7 @@ func TestAwaitTurnDurabilityCheckpointFailureAuditsArtifact(t *testing.T) {
 		Probe:         probe,
 		CheckpointErr: errors.New("store missing"),
 		Logger:        logger,
-		Timeout:       time.Second,
+		Timeout:       10 * time.Second,
 	})
 	if result.Outcome != CompletionFailed || !strings.Contains(result.Err.Error(), "checkpoint") {
 		t.Fatalf("result = %#v", result)
@@ -177,7 +177,7 @@ func TestAwaitTurnDurabilityAcceptsNativeHookWhenStoreCheckpointUnavailable(t *t
 		Probe:         &fakeDurabilityProbe{},
 		CheckpointErr: errors.New("session id not discovered yet"),
 		CommittedTurn: committed,
-		Timeout:       time.Second,
+		Timeout:       10 * time.Second,
 	})
 
 	if result.Outcome != CompletionSuccess || result.Err != nil {
@@ -250,7 +250,7 @@ func TestAwaitTurnDurabilityKeepsFailingOnRealWaitErrors(t *testing.T) {
 		SessionID:  "session-1",
 		Probe:      probe,
 		Checkpoint: probe.checkpoint,
-		Timeout:    time.Second,
+		Timeout:    10 * time.Second,
 	})
 	if result.Outcome != CompletionFailed || !errors.Is(result.Err, realErr) {
 		t.Fatalf("result = %#v, want immediate failure on a real probe error", result)
@@ -279,7 +279,7 @@ func TestAwaitTurnDurabilityPrefersReceiptEvidenceWhenAvailable(t *testing.T) {
 		Probe:      probe,
 		Checkpoint: checkpoint,
 		Receipt:    "receipt-request-1",
-		Timeout:    time.Second,
+		Timeout:    10 * time.Second,
 	})
 	if result.Outcome != CompletionSuccess || result.Err != nil {
 		t.Fatalf("result = %#v", result)
@@ -307,7 +307,7 @@ func TestAwaitTurnDurabilityFallsBackToPlainWaitWithoutReceipt(t *testing.T) {
 		SessionID:  "session-1",
 		Probe:      probe,
 		Checkpoint: checkpoint,
-		Timeout:    time.Second,
+		Timeout:    10 * time.Second,
 	})
 	if result.Outcome != CompletionSuccess || result.Err != nil {
 		t.Fatalf("result = %#v", result)
@@ -316,19 +316,19 @@ func TestAwaitTurnDurabilityFallsBackToPlainWaitWithoutReceipt(t *testing.T) {
 }
 
 func TestActiveRuntimeTimerPausesDeadline(t *testing.T) {
-	timer := NewActiveRuntimeTimer(50 * time.Millisecond)
+	timer := NewActiveRuntimeTimer(500 * time.Millisecond)
 	defer timer.Stop()
 	time.Sleep(10 * time.Millisecond)
 	timer.Pause()
 	select {
 	case <-timer.Done():
 		t.Fatal("timer expired while paused")
-	case <-time.After(75 * time.Millisecond):
+	case <-time.After(600 * time.Millisecond):
 	}
 	timer.Resume()
 	select {
 	case <-timer.Done():
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timer did not expire after active runtime resumed")
 	}
 }

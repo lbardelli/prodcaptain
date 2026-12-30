@@ -85,7 +85,7 @@ func TestControlServerDeactivationCancelsAttemptContext(t *testing.T) {
 
 	select {
 	case <-attempt.Context.Done():
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("attempt context was not canceled on deactivation")
 	}
 }
@@ -103,7 +103,7 @@ func TestControlServerCompletionEligibleAttemptAcceptsCompletion(t *testing.T) {
 		if completion.AttemptID != attempt.ID {
 			t.Fatalf("completion = %#v, want attempt %q", completion, attempt.ID)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("accepted completion was not delivered")
 	}
 }
@@ -163,7 +163,7 @@ func TestControlServerAwaitAcceptedCompletionWaitsForAcknowledgedDelivery(t *tes
 		if !got.ok || got.completion.AttemptID != attempt.ID || got.completion.RequestID != "complete" {
 			t.Fatalf("AwaitAcceptedCompletion = %#v, %v", got.completion, got.ok)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("AwaitAcceptedCompletion did not return the accepted completion")
 	}
 }
@@ -183,7 +183,7 @@ func TestControlServerAwaitAcceptedCompletionReportsNaturalExit(t *testing.T) {
 			if ok {
 				t.Fatalf("AwaitAcceptedCompletion(%q) reported a completion that was never accepted", attemptID)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("AwaitAcceptedCompletion(%q) blocked without an accepted completion", attemptID)
 		}
 	}
@@ -361,7 +361,7 @@ func TestControlServerCloseUnblocksBackpressuredDeliveries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Close blocked behind unread completion and turn deliveries")
 	}
 }
@@ -424,7 +424,7 @@ func TestControlServerAcceptsCurrentCredentialAndAcknowledgesIdempotently(t *tes
 		if got.AttemptID != attempt.ID || got.RequestID != request.RequestID {
 			t.Fatalf("completion = %#v", got)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("completion was not delivered")
 	}
 
@@ -473,7 +473,7 @@ func TestControlServerCapturesDurabilityCheckpointBeforeAcknowledgement(t *testi
 		if diff := cmp.Diff(wantCheckpoint, completion.Checkpoint); diff != "" {
 			t.Fatalf("checkpoint mismatch (-want +got):\n%s", diff)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("completion was not delivered")
 	}
 }
@@ -523,7 +523,7 @@ func TestControlServerRunsCheckpointOutsideServerMutex(t *testing.T) {
 	}()
 	select {
 	case <-otherOperations:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("control operations blocked behind an in-flight completion checkpoint")
 	}
 
@@ -538,7 +538,7 @@ func TestControlServerRunsCheckpointOutsideServerMutex(t *testing.T) {
 		if !response.OK {
 			t.Fatalf("completion response = %#v", response)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("completion was not acknowledged after the checkpoint finished")
 	}
 	select {
@@ -546,7 +546,7 @@ func TestControlServerRunsCheckpointOutsideServerMutex(t *testing.T) {
 		if completion.Checkpoint.Artifact != "fixture" {
 			t.Fatalf("completion checkpoint = %#v", completion.Checkpoint)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("completion was not delivered")
 	}
 }
@@ -596,7 +596,7 @@ func TestControlServerRetryDuringInFlightCheckpointIsIdempotent(t *testing.T) {
 			if !response.OK {
 				t.Fatalf("completion response = %#v", response)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("completion retry was not acknowledged")
 		}
 	}
@@ -608,7 +608,7 @@ func TestControlServerRetryDuringInFlightCheckpointIsIdempotent(t *testing.T) {
 		if completion.RequestID != request.RequestID || completion.Checkpoint.Offset != 7 {
 			t.Fatalf("completion = %#v", completion)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("completion was not delivered")
 	}
 	select {
@@ -638,7 +638,7 @@ func TestControlServerAcceptsTurnCommittedAfterCompletion(t *testing.T) {
 		if got.AttemptID != attempt.ID {
 			t.Fatalf("turn committed = %#v", got)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("turn-committed event was not delivered")
 	}
 	if got := logger.types(); got[len(got)-1] != audit.EventTurnCommitted {
@@ -669,7 +669,7 @@ func TestControlServerRoutesCommittedTurnsToAttemptSubscriber(t *testing.T) {
 
 	select {
 	case <-currentCommitted:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("current attempt did not receive committed-turn evidence")
 	}
 	select {
@@ -697,7 +697,7 @@ func TestControlServerLateCommittedTurnSubscriberReceivesRecordedEvidence(t *tes
 	defer unsubscribe()
 	select {
 	case <-recorded:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("late subscriber did not receive recorded committed-turn evidence")
 	}
 }
@@ -754,7 +754,7 @@ func TestControlServerRetriesTurnCommittedAfterLostAcknowledgement(t *testing.T)
 		if got.AttemptID != attempt.ID {
 			t.Fatalf("turn committed = %#v", got)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("turn retry was acknowledged but not delivered")
 	}
 }
@@ -831,7 +831,7 @@ func TestSendControlEventFromEnvironment(t *testing.T) {
 		if receipt == "" || receipt != completion.RequestID {
 			t.Fatalf("client receipt = %q, want accepted request ID %q", receipt, completion.RequestID)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("client did not send completion")
 	}
 }
@@ -1023,7 +1023,7 @@ func (l *recordingEventLogger) types() []audit.EventType {
 
 func waitFor(t *testing.T, condition func() bool, description string) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for !condition() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", description)

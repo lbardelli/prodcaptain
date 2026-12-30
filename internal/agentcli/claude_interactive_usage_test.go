@@ -416,7 +416,7 @@ func TestInteractiveUsageSettingsNull(t *testing.T) {
 func TestWaitForInteractiveFinalReport(t *testing.T) {
 	f := newInteractiveUsageFixture(t)
 	f.write(f.path, promptFixture(), assistantFixture("m", "opus", 8, 10))
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	done := make(chan struct{})
 	go func() { f.a.WaitForFinalReport(ctx, f.p); close(done) }()
@@ -653,7 +653,7 @@ func TestWaitForInteractiveFinalReportAfterMalformedLine(t *testing.T) {
 	f := newInteractiveUsageFixture(t)
 	f.write(f.path, promptFixture(), assistantFixture("m", "opus", 8, 10))
 	f.write(f.p.ReportPath, "broken report")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	done := make(chan struct{})
 	go func() { f.a.WaitForFinalReport(ctx, f.p); close(done) }()

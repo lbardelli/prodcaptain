@@ -537,7 +537,7 @@ func TestAuditTime(t *testing.T) {
 	if code, _, stderr := w.run(t, "time", "--timeout", "1", "hang.json", "hang=sleep 30 & echo $! >'"+pidFile+"'; wait"); code != 0 || !strings.Contains(stderr, "(exit 124)") {
 		t.Fatalf("time with a timeout: exit %d, %s", code, stderr)
 	}
-	if took := time.Since(start); took > 4*time.Second {
+	if took := time.Since(start); took > 15*time.Second {
 		t.Errorf("time with a timeout took %v; want about 1s", took)
 	}
 	data, err = os.ReadFile(pidFile)

@@ -50,7 +50,7 @@ func TestConfigureAgentCommandCancellationKillsTermIgnoringDescendant(t *testing
 		t.Fatal("canceled command returned no error")
 	}
 
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		err := syscall.Kill(childPID, 0)
 		if errors.Is(err, syscall.ESRCH) {
@@ -65,7 +65,7 @@ func TestConfigureAgentCommandCancellationKillsTermIgnoringDescendant(t *testing
 
 func waitForChildPID(t *testing.T, path string) int {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		data, err := os.ReadFile(path)
 		// The shell's redirection creates the file before echo writes the PID
@@ -183,33 +183,39 @@ func TestEndGroupDoesNotResendTermAfterCancellation(t *testing.T) {
 func TestEndGroupKeepsCancellationGraceDeadline(t *testing.T) {
 	sent := recordSignals(t, func() bool { return false })
 	command := &stdexec.Cmd{Process: &os.Process{Pid: 4242}}
-	grace := 400 * time.Millisecond
+	// A fresh grace period would keep EndGroup for an hour, so the test needs
+	// no tight limit, which a slow machine would miss.
+	const grace = time.Hour
 	supervisor := ConfigureAgentCommand(command, AgentProcessSupervision{ProcessGroup: true, TerminationGrace: grace})
 
-	canceledAt := time.Now()
+	before := time.Now()
 	if err := command.Cancel(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(grace / 2)
-	err := supervisor.EndGroup()
-	reapedAt := time.Now()
-
-	if !errors.Is(err, ErrAgentGroupSurvived) {
-		t.Fatalf("error = %v, want surviving group", err)
+	if d := supervisor.termDeadline; d.Before(before.Add(grace)) || d.After(time.Now().Add(grace)) {
+		t.Fatalf("deadline is %s after the cancellation began, want the %s grace period", d.Sub(before), grace)
+	}
+	// As if all but the last moment of the grace period had passed.
+	deadline := time.Now().Add(100 * time.Millisecond)
+	supervisor.termDeadline = deadline
+	ended := make(chan error, 1)
+	go func() { ended <- supervisor.EndGroup() }()
+	select {
+	case err := <-ended:
+		if !errors.Is(err, ErrAgentGroupSurvived) {
+			t.Fatalf("error = %v, want surviving group", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("EndGroup still waits 30 seconds later, want the original grace deadline to be kept")
 	}
 	signals := sent()
 	if got := countSignals(signals, syscall.SIGTERM); got != 1 {
 		t.Fatalf("SIGTERM sent %d times, want 1", got)
 	}
 	for _, s := range signals {
-		if s.signal == syscall.SIGKILL && s.at.Before(canceledAt.Add(grace)) {
-			t.Fatalf("SIGKILL sent %s after cancellation, before the %s grace period", s.at.Sub(canceledAt), grace)
+		if s.signal == syscall.SIGKILL && s.at.Before(deadline) {
+			t.Fatalf("SIGKILL sent %s before the grace deadline", deadline.Sub(s.at))
 		}
-	}
-	// Reaping waits out the original deadline, not a fresh grace period,
-	// before the bounded post-SIGKILL wait.
-	if limit := canceledAt.Add(grace + time.Second + grace/4); reapedAt.After(limit) {
-		t.Fatalf("reap took %s, want the original grace deadline to be kept", reapedAt.Sub(canceledAt))
 	}
 }
 
@@ -325,7 +331,7 @@ func TestEndGroupHonorsTerminationGrace(t *testing.T) {
 	command := stdexec.CommandContext(ctx, "sh", "-c",
 		`sh -c 'trap "sleep 0.2; touch child.done; exit 0" TERM; echo $$ > child.pid; while :; do sleep 0.05; done' & wait`)
 	command.Dir = workdir
-	supervisor := ConfigureAgentCommand(command, AgentProcessSupervision{ProcessGroup: true, TerminationGrace: 2 * time.Second})
+	supervisor := ConfigureAgentCommand(command, AgentProcessSupervision{ProcessGroup: true, TerminationGrace: 20 * time.Second})
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}

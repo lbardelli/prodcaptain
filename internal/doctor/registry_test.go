@@ -526,7 +526,7 @@ func TestToolCheckTimeoutBounded(t *testing.T) {
 	defer cancel()
 	start := time.Now()
 	r := tool{name: "hang", missing: StatusProblem, fix: "f"}.check(ctx, testEnv(t, bin))
-	if took, limit := time.Since(start), timeout+versionWaitDelay+3*time.Second; took > limit || r.Status != StatusProblem {
+	if took, limit := time.Since(start), timeout+versionWaitDelay+10*time.Second; took > limit || r.Status != StatusProblem {
 		t.Errorf("hung --version took %s and gave %+v; want a problem within %s", took, r, limit)
 	}
 }

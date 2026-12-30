@@ -124,7 +124,7 @@ func TestClaudeDurabilityProbeAcceptsRecordLargerThanFourMiB(t *testing.T) {
 
 func waitForProbe(t *testing.T, probe TurnDurabilityProbe, sessionID string, checkpoint Checkpoint) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := probe.WaitForCommittedTurn(ctx, sessionID, checkpoint); err != nil {
 		t.Fatalf("WaitForCommittedTurn: %v", err)

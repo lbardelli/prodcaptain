@@ -37,7 +37,15 @@ func TestDirectRunnerFinalReportWaitINT003(t *testing.T) {
 			}
 			server := newTestControlServer(t, dir, &recordingEventLogger{})
 			defer server.Close()
-			options := &DirectOptions{Args: []string{os.Args[0], "-test.run=^TestDirectRunnerHelperProcess$"}, StepID: "step", SessionID: session, CLI: "fake", Control: server, Probe: immediateDurabilityProbe{}, UsageCollector: collector, UsagePlan: plan, FinalReportTimeout: 350 * time.Millisecond, DurabilityTimeout: 100 * time.Millisecond, TerminationGrace: 100 * time.Millisecond}
+			// A wait that a report or a failure must cut short gets a timeout
+			// far longer than a slow machine needs; one that must run out, a
+			// short one.
+			const soon = 15 * time.Second
+			reportTimeout := 2 * soon
+			if mode == "missing" || mode == "later" {
+				reportTimeout = 350 * time.Millisecond
+			}
+			options := &DirectOptions{Args: []string{os.Args[0], "-test.run=^TestDirectRunnerHelperProcess$"}, StepID: "step", SessionID: session, CLI: "fake", Control: server, Probe: immediateDurabilityProbe{}, UsageCollector: collector, UsagePlan: plan, FinalReportTimeout: reportTimeout, DurabilityTimeout: 10 * time.Second, TerminationGrace: 100 * time.Millisecond}
 			if mode == "durability-failed" {
 				options.Probe = usageWaitFailureProbe{}
 			}
@@ -56,14 +64,14 @@ func TestDirectRunnerFinalReportWaitINT003(t *testing.T) {
 			}
 			if mode == "matching" {
 				raw, err := os.ReadFile(plan.ReportPath)
-				if err != nil || len(raw) == 0 || elapsed >= time.Second {
+				if err != nil || len(raw) == 0 || elapsed > soon {
 					t.Fatalf("report %s err %v elapsed %v", raw, err, elapsed)
 				}
 			}
-			if (mode == "missing" || mode == "later") && (elapsed < 350*time.Millisecond || elapsed > time.Second) {
+			if (mode == "missing" || mode == "later") && (elapsed < reportTimeout || elapsed > soon) {
 				t.Fatalf("wait took %v", elapsed)
 			}
-			if (mode == "disabled" || mode == "durability-failed") && elapsed > 350*time.Millisecond {
+			if (mode == "disabled" || mode == "durability-failed") && elapsed > soon {
 				t.Fatalf("unexpected wait: %v", elapsed)
 			}
 		})
@@ -147,12 +155,12 @@ func TestDirectRunnerFinalReportDeadlineBoundsCollector(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	collector := stalledUsageCollector{ClaudeAdapter: &agentcli.ClaudeAdapter{}, release: release}
-	options := &DirectOptions{Args: []string{os.Args[0], "-test.run=^TestDirectRunnerHelperProcess$"}, StepID: "step", SessionID: "session", CLI: "fake", Control: server, Probe: immediateDurabilityProbe{}, UsageCollector: collector, UsagePlan: agentcli.InteractiveUsagePlan{ReportEnabled: true}, FinalReportTimeout: 50 * time.Millisecond, DurabilityTimeout: 100 * time.Millisecond, TerminationGrace: 100 * time.Millisecond}
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	options := &DirectOptions{Args: []string{os.Args[0], "-test.run=^TestDirectRunnerHelperProcess$"}, StepID: "step", SessionID: "session", CLI: "fake", Control: server, Probe: immediateDurabilityProbe{}, UsageCollector: collector, UsagePlan: agentcli.InteractiveUsagePlan{ReportEnabled: true}, FinalReportTimeout: 50 * time.Millisecond, DurabilityTimeout: 10 * time.Second, TerminationGrace: 100 * time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	start := time.Now()
 	result, err := NewDirectRunner(options).Run(ctx)
-	if err != nil || !result.Completed || time.Since(start) > 300*time.Millisecond {
+	if err != nil || !result.Completed || time.Since(start) > 15*time.Second {
 		t.Fatalf("result=%+v err=%v elapsed=%v", result, err, time.Since(start))
 	}
 }

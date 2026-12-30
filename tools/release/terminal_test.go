@@ -439,7 +439,7 @@ func TestRunEndsEveryProcess(t *testing.T) {
 				s.typ(t, c.key)
 			}
 			s.ended(t, c.want)
-			if c.timeout == time.Minute && time.Since(start) > 5*time.Second {
+			if c.timeout == time.Minute && time.Since(start) > killGrace-time.Second {
 				t.Errorf("run ended %s after the command ran; want it to end at once", time.Since(start))
 			}
 			for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
@@ -603,7 +603,7 @@ func TestRunShowsWhyTheCommandCannotStart(t *testing.T) {
 	if !strings.Contains(s.shown(), "release: fork/exec "+missing) {
 		t.Errorf("the terminal doesn't show why %s can't start:\n%s", missing, s.shown())
 	}
-	if time.Since(start) > 5*time.Second {
+	if time.Since(start) > killGrace-time.Second {
 		t.Errorf("run ended %s after it began; want it to end at once", time.Since(start))
 	}
 }

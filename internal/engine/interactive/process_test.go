@@ -117,7 +117,7 @@ func TestSupervisorSurfacesJobControlRecoveryFailure(t *testing.T) {
 		if err := s.Result().err; err == nil || !strings.Contains(err.Error(), "recover child terminal foreground") {
 			t.Fatalf("result = %v, want recovery failure", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("supervisor ignored terminal recovery failure")
 	}
 }
@@ -224,7 +224,7 @@ func TestSupervisorReapsChildAfterRecoveryKillFails(t *testing.T) {
 		if result.err == nil || !strings.Contains(result.err.Error(), "recover child terminal foreground") {
 			t.Fatalf("lost recovery error: %v", result.err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("supervisor did not reap the exited child")
 	}
 }

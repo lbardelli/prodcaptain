@@ -45,7 +45,7 @@ func TestIntakeHandoffStateRetriesClaimAfterPendingInvocationDoesNotLaunch(t *te
 		if !claimed {
 			t.Fatal("competing invocation did not claim the released handoff")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("competing claim remained blocked after the handoff was released")
 	}
 }

@@ -41,7 +41,7 @@ func runShutdownSignalChild() int {
 	select {
 	case <-ctx.Done():
 		return 0
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		fmt.Println("SIGTERM did not cancel the shutdown context")
 		return 1
 	}
