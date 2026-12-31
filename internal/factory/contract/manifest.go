@@ -402,7 +402,8 @@ func FrontmatterEntry(text, key string) (Entry, error) {
 		// One document, read whole: another after it, behind a "...", would
 		// leave its keys unread.
 		var doc, more yaml.Node
-		dec := yaml.NewDecoder(strings.NewReader(strings.Join(lines[1:i+1], "\n")))
+		body := strings.Join(lines[1:i+1], "\n")
+		dec := yaml.NewDecoder(strings.NewReader(body))
 		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
 			return Entry{}, nil
 		} else if err != nil {
@@ -441,7 +442,12 @@ func FrontmatterEntry(text, key string) (Entry, error) {
 		}
 		// The key is plain when it is written unquoted with its colon right
 		// after it, as `key:`; YAML also reads `key :` and `'key':` as the key.
-		line := []rune(lines[keyNode.Line])
+		// The line is found with the line breaks YAML counts, which include a
+		// bare CR, so the key's reported line is the one read here.
+		var line []rune
+		if bodyLines := yamlLines(body); keyNode.Line >= 1 && keyNode.Line <= len(bodyLines) {
+			line = []rune(bodyLines[keyNode.Line-1])
+		}
 		plain := keyNode.Style == 0 && keyNode.Column >= 1 && keyNode.Column-1 <= len(line) &&
 			strings.HasPrefix(string(line[keyNode.Column-1:]), key+":")
 		quoted := value.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0
@@ -511,4 +517,26 @@ func (r *run) requireOnBase(ctx context.Context) (steps.Result, error) {
 	}
 	captures := map[string]string{"base": base, "docs": strconv.Itoa(len(m.Docs))}
 	return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
+}
+
+// yamlLines splits text at every line break YAML reads: LF, CRLF, a bare CR,
+// NEL, LS and PS.
+func yamlLines(text string) []string {
+	var lines []string
+	start := 0
+	rs := []rune(text)
+	for i := 0; i < len(rs); i++ {
+		switch rs[i] {
+		case '\r':
+			lines = append(lines, string(rs[start:i]))
+			if i+1 < len(rs) && rs[i+1] == '\n' {
+				i++
+			}
+			start = i + 1
+		case '\n', 0x85, 0x2028, 0x2029:
+			lines = append(lines, string(rs[start:i]))
+			start = i + 1
+		}
+	}
+	return append(lines, string(rs[start:]))
 }

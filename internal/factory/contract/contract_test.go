@@ -884,6 +884,10 @@ func TestFrontmatterEntryPlain(t *testing.T) {
 		{"single quoted", "---\n'k': v\n---\n", "v", true, false},
 		{"double quoted", "---\n\"k\": v\n---\n", "v", true, false},
 		{"only inside a block scalar", "---\nnote: |\n  k: other/7\n---\n", "", false, false},
+		// A bare CR is a line break to YAML, not to the LF split.
+		{"bare CR before the key", "---\na: 1\rb: 2\rk: v\n---\n", "v", true, true},
+		{"bare CR in a short text", "---\n\r\rk: v\n---", "v", true, true},
+		{"CRLF fences", "---\r\nk: v\r\n---\r\n", "v", true, true},
 		{"after another key", "---\na: 1\nk: v\n---\n", "v", true, true},
 		{"a plain line inside another value", "---\nnote: \"a\n  k: unused\"\n'k': none\n---\n", "none", true, false},
 		{"a plain-looking line in a block scalar", "---\nnote: |\n  k: unused\n'k': none\n---\n", "none", true, false},
