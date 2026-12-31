@@ -1,6 +1,6 @@
 # ProdCaptain user guide
 
-This guide describes ProdCaptain v1.0.2-beta.1, and what the current build does. It describes nothing ProdCaptain doesn't do yet.
+This guide describes ProdCaptain v1.0.2-beta.2, and what the current build does. It describes nothing ProdCaptain doesn't do yet.
 
 ## What ProdCaptain is
 
@@ -27,10 +27,10 @@ You need a Mac on Apple silicon, and `gh` installed and signed in to a GitHub ac
 | --- | --- |
 | `SHA256:HHIhqJp+wTKHHeykdFwBheK2O6SCthyDqx+gHdEgVAA` | every release |
 
-1. Download the release into a new folder. Set `TAG` to the release you install, such as `v1.0.2-beta.1`:
+1. Download the release into a new folder. Set `TAG` to the release you install, such as `v1.0.2-beta.2`:
 
    ```sh
-   TAG=v1.0.2-beta.1
+   TAG=v1.0.2-beta.2
    mkdir -p ~/prodcaptain-$TAG && cd ~/prodcaptain-$TAG
    gh release download $TAG --repo lbardelli/prodcaptain --pattern 'prodcaptain-*.tar.gz' --pattern checksums.txt --pattern checksums.txt.sig
    ```
@@ -77,7 +77,7 @@ You can then remove the download folder, and go on with [Setting up for the firs
 
 `gh` downloads files as they are. A browser marks each file it downloads as coming from the internet, and macOS then refuses to open `prodcaptain`, which Apple hasn't notarized. If you downloaded the release from its page in a browser, put the tarball, `checksums.txt` and `checksums.txt.sig` in one new folder. In that folder:
 
-1. Set `TAG` to the release you downloaded, such as `TAG=v1.0.2-beta.1`. Steps 2 to 5 use it.
+1. Set `TAG` to the release you downloaded, such as `TAG=v1.0.2-beta.2`. Steps 2 to 5 use it.
 2. Run steps 2 to 4 above, and stop at any failure as they say.
 3. Run step 5's `tar` and `mv` commands, then remove the mark from the installed binary:
 
@@ -198,7 +198,7 @@ It never writes over the binary that is running. It writes the new one beside it
 
 - **Interrupted:** run `prodcaptain update` again. It replaces any `prodcaptain.new` and `prodcaptain.prev` left behind.
 - **Roll back:** `mv ~/.local/bin/prodcaptain.prev ~/.local/bin/prodcaptain`, or `prodcaptain update <the earlier tag>`.
-- **A beta** (`vX.Y.Z-beta.N`) or a test release (`vX.Y.Z-test.N`) is installed only when you name it, such as `prodcaptain update v1.0.2-beta.1`. It is signed as every release is, but release acceptance hasn't run on it.
+- **A beta** (`vX.Y.Z-beta.N`) or a test release (`vX.Y.Z-test.N`) is installed only when you name it, such as `prodcaptain update v1.0.2-beta.2`. It is signed as every release is, but release acceptance hasn't run on it.
 
 A source build has no release repository and no release key: `update` refuses it, and you update by pulling the checkout and building again, as above.
 

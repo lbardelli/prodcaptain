@@ -56,6 +56,9 @@ const (
 	// the tool has got Ctrl-C: signal.NotifyContext ends it from a goroutine
 	// of its own, which may run late.
 	parentLate = "RELEASE_TEST_PARENT_LATE"
+	// interruptSeen is the file, in the command's folder, that the tool with
+	// parentLate writes once it has got Ctrl-C.
+	interruptSeen = "interrupt-seen"
 	// leadHold is how long the test binary, as lead, waits once it has been
 	// given the terminal, before it starts the command.
 	leadHold = "RELEASE_TEST_LEAD_HOLD"
@@ -107,6 +110,8 @@ func runUnderTerminal(script string) int {
 		signal.Notify(ints, os.Interrupt)
 		go func() {
 			<-ints
+			// The runtime has the signal now: a script can wait for this file.
+			_ = os.WriteFile(filepath.Join(dir, interruptSeen), nil, 0o600)
 			time.Sleep(d)
 			cancel()
 		}()
@@ -249,9 +254,34 @@ func (s *session) until(t *testing.T, re *regexp.Regexp) []string {
 			return m
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the terminal shows no %s after a minute:\n%s", re, s.shown())
+			t.Fatalf("the terminal shows no %s after a minute:\n%s\n%s", re, s.shown(), s.stuck())
 		}
 	}
+}
+
+// stuck says what the tool's processes are doing, for a failure that shows
+// nothing else: their states, then what the terminal shows once SIGQUIT has
+// made each Go process of the session print its goroutines.
+func (s *session) stuck() string {
+	list := func() string {
+		out, err := exec.Command("/bin/ps", "-A", "-o", "pid=,ppid=,pgid=,tpgid=,stat=,wchan=,command=").CombinedOutput()
+		if err != nil {
+			return "ps: " + err.Error()
+		}
+		tool, lines := strconv.Itoa(s.tool), []string{"pid ppid pgid tpgid stat wchan command:"}
+		for line := range strings.Lines(string(out)) {
+			if f := strings.Fields(line); len(f) > 3 && (f[0] == tool || f[1] == tool || f[3] == tool) {
+				lines = append(lines, strings.TrimRight(line, "\n"))
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	before := list()
+	pgrp, err := unix.IoctlGetInt(int(s.controller.Fd()), unix.TIOCGPGRP)
+	unread, uerr := unix.IoctlGetInt(int(s.controller.Fd()), unix.TIOCOUTQ)
+	_ = unix.Kill(s.tool, unix.SIGQUIT)
+	time.Sleep(time.Second)
+	return fmt.Sprintf("%s\nforeground group %d (%v), unread output %d (%v)\nafter SIGQUIT the terminal shows:\n%s", before, pgrp, err, unread, uerr, s.shown())
 }
 
 // ended waits for the tool to say how the command ended, and checks that it
@@ -439,7 +469,7 @@ func TestRunEndsEveryProcess(t *testing.T) {
 				s.typ(t, c.key)
 			}
 			s.ended(t, c.want)
-			if c.timeout == time.Minute && time.Since(start) > 5*time.Second {
+			if c.timeout == time.Minute && time.Since(start) > killGrace-time.Second {
 				t.Errorf("run ended %s after the command ran; want it to end at once", time.Since(start))
 			}
 			for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
@@ -553,7 +583,9 @@ func TestRunKeepsTheTerminalWhileTheGroupEnds(t *testing.T) {
 // exited 0.
 func TestRunReadsCtrlCTheContextHasNotSeen(t *testing.T) {
 	t.Parallel()
-	s := underTerminal(t, `kill -INT "$`+toolPID+`"; exit 0`, time.Minute, parentLate+"=30s")
+	// The command ends once the signal has reached the tool: kill returns
+	// before that.
+	s := underTerminal(t, `kill -INT "$`+toolPID+`"; until [ -e `+interruptSeen+` ]; do sleep 0.02; done; exit 0`, time.Minute, parentLate+"=30s")
 	s.ended(t, errInterrupted.Error())
 }
 
@@ -603,7 +635,7 @@ func TestRunShowsWhyTheCommandCannotStart(t *testing.T) {
 	if !strings.Contains(s.shown(), "release: fork/exec "+missing) {
 		t.Errorf("the terminal doesn't show why %s can't start:\n%s", missing, s.shown())
 	}
-	if time.Since(start) > 5*time.Second {
+	if time.Since(start) > killGrace-time.Second {
 		t.Errorf("run ended %s after it began; want it to end at once", time.Since(start))
 	}
 }

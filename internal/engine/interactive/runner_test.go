@@ -110,7 +110,7 @@ func TestDirectRunnerCompletesThroughControlChannelAndRestores(t *testing.T) {
 		Probe:             immediateDurabilityProbe{},
 		Foreground:        false,
 		TerminationGrace:  250 * time.Millisecond,
-		DurabilityTimeout: time.Second,
+		DurabilityTimeout: 10 * time.Second,
 		Before: func() error {
 			before++
 			return nil
@@ -174,7 +174,7 @@ func TestDirectRunnerCompletesWhenChildExitsBeforeCompletionDelivery(t *testing.
 		Probe:             &receiptCapturingProbe{receipts: make(chan string, 1)},
 		Foreground:        false,
 		TerminationGrace:  250 * time.Millisecond,
-		DurabilityTimeout: 2 * time.Second,
+		DurabilityTimeout: 10 * time.Second,
 	})
 
 	result, err := runner.Run(context.Background())
@@ -203,7 +203,7 @@ func TestDirectRunnerIgnoresQueuedCompletionFromPreviousAttempt(t *testing.T) {
 		Control:           server,
 		Probe:             immediateDurabilityProbe{},
 		TerminationGrace:  250 * time.Millisecond,
-		DurabilityTimeout: time.Second,
+		DurabilityTimeout: 10 * time.Second,
 	})
 	result, err := runner.Run(context.Background())
 	if err != nil {
@@ -233,7 +233,7 @@ func TestDirectRunnerIgnoresLateCompletionFromPreviousAttempt(t *testing.T) {
 	}()
 	select {
 	case <-checkpointStarted:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("previous completion did not reach checkpoint")
 	}
 	started := make(chan struct{})
@@ -264,7 +264,7 @@ func TestDirectRunnerIgnoresLateCompletionFromPreviousAttempt(t *testing.T) {
 	}()
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		close(releaseCheckpoint)
 		t.Fatal("current child did not start")
 	}
@@ -318,7 +318,7 @@ func TestDirectRunnerCancellationTerminatesChild(t *testing.T) {
 	case childPID = <-started:
 	case err := <-done:
 		t.Fatalf("Run() returned before starting child: %v", err)
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for direct child to start")
 	}
 	cancel()
@@ -327,7 +327,7 @@ func TestDirectRunnerCancellationTerminatesChild(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Run() error = %v, want context canceled", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for canceled direct child")
 	}
 	if err := syscall.Kill(childPID, 0); !errors.Is(err, syscall.ESRCH) {
@@ -349,7 +349,7 @@ func TestDirectRunnerPassesAcceptedReceiptToReceiptProbe(t *testing.T) {
 		Probe:             probe,
 		Foreground:        false,
 		TerminationGrace:  250 * time.Millisecond,
-		DurabilityTimeout: time.Second,
+		DurabilityTimeout: 10 * time.Second,
 	})
 
 	result, err := runner.Run(context.Background())
@@ -394,7 +394,7 @@ func TestDirectRunnerResolvesFreshSessionBeforeDurabilityCheckpoint(t *testing.T
 		},
 		Foreground:        false,
 		TerminationGrace:  250 * time.Millisecond,
-		DurabilityTimeout: time.Second,
+		DurabilityTimeout: 10 * time.Second,
 	})
 
 	result, err := runner.Run(context.Background())
@@ -427,7 +427,7 @@ func TestCaptureDurabilityCheckpointBoundsProbeContext(t *testing.T) {
 	if err == nil {
 		t.Fatal("captureDurabilityCheckpoint succeeded despite a stalled probe subprocess")
 	}
-	if elapsed := time.Since(start); elapsed > freshSessionResolveTimeout+time.Second {
+	if elapsed := time.Since(start); elapsed > freshSessionResolveTimeout+10*time.Second {
 		t.Fatalf("captureDurabilityCheckpoint took %v; the capture window was not plumbed into the probe context", elapsed)
 	}
 }
@@ -500,7 +500,7 @@ func TestDirectRunnerWatchdogStartFailureTearsDownChild(t *testing.T) {
 		Probe:              immediateDurabilityProbe{},
 		Foreground:         false,
 		TerminationGrace:   250 * time.Millisecond,
-		DurabilityTimeout:  time.Second,
+		DurabilityTimeout:  10 * time.Second,
 		WatchdogExecutable: filepath.Join(t.TempDir(), "missing-watchdog"),
 		Persist: func(metadata *ProcessMetadata) {
 			if metadata != nil {

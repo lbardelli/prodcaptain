@@ -5,7 +5,7 @@
 ProdCaptain takes a software project from its first idea to a reviewed pull request, using Claude Code and Codex as workers and your approved documents as the rules they follow. You decide what the product should do and approve it. ProdCaptain runs the steps, keeps the evidence, and stops when it needs you.
 
 > [!NOTE]
-> These pages describe **v1.0.2-beta.1**. [Known Limitations](Known-Limitations.md) lists what it can't do yet, and what has had little practical use.
+> These pages describe **v1.0.2-beta.2**. [Known Limitations](Known-Limitations.md) lists what it can't do yet, and what has had little practical use.
 
 <img src="images/life-cycle.png" alt="The life cycle: map the journeys with you, design the system with you, approve the contracts (you), plan and review the plan, publish GitHub issues, build and check, review, challenge and fix, merge (you), release (you)." width="880">
 
