@@ -190,7 +190,11 @@ prodcaptain update v1.2.0    # a release you name
 It downloads the release with `gh`, so `gh` must be signed in to an account that can read `lbardelli/prodcaptain` (any account). Before it changes anything, it checks two things:
 
 - `checksums.txt` is signed by the release key built into the binary, checked with `/usr/bin/ssh-keygen`;
-- the tarball has exactly the sha256 that `checksums.txt` gives for it, under its own tag's name.
+- the tarball has exactly the sha256 that `checksums.txt` gives for it, under its own tag's name. `checksums.txt` may list the archives of several platforms, one `<sha256>  <name>` line each; `update` installs only the archive of its own platform, and refuses when a line is malformed or when it has no line, or more than one, for that archive.
+
+After extracting the binary, `update` reads its Go build info, and refuses unless it shows the platform `update` runs on and `CGO_ENABLED=0`.
+
+**A binary older than the bridge release must update to it before the first Linux release.** Only the bridge release (the first one that reads a several-line `checksums.txt`) and later releases can read the Linux release's `checksums.txt`. Run `prodcaptain update` to the bridge release first, then to later ones.
 
 When either check fails, `update` refuses, with the kind `update_refused`, and changes nothing: tell whoever publishes the releases, and run `update` again once the release is right. When the release is the one already running, it does nothing.
 

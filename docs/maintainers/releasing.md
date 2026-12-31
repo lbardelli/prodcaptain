@@ -106,6 +106,8 @@ A test checks that every release's workflows still work with the current build, 
 
    `-key <path>` names a key other than `~/.ssh/prodcaptain_release`.
 
+   The bridge release is built this way, darwin only, with a one-line `checksums.txt`. It is the first release whose `prodcaptain update` reads a several-line `checksums.txt` and installs only its own platform's archive. A binary older than it can't read the Linux release's `checksums.txt`, so the bridge release's notes must say that it is the step before the first Linux release: update to it, then to the Linux release.
+
    Each check and build command gets the terminal while it runs, as in a shell, so one that reads the terminal or changes its settings runs to its end. Ctrl-C stops the command that runs and every process it started, whatever the command does with it, and build refuses, after an optional check too: run it again. Ctrl-Z does the same: it doesn't suspend build. The terminal keeps the settings it had before the command.
 3. Run acceptance with the binary you just built, from the checkout (see [Release acceptance](#release-acceptance)):
 

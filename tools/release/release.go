@@ -83,7 +83,7 @@ func parseTag(s string) (Tag, error) {
 }
 
 // tarballName is the release's archive, which holds the binary.
-func tarballName(tag string) string { return update.TarballName(tag) }
+func tarballName(tag string) string { return update.TarballName(tag, "darwin", "arm64") }
 
 // Refusal is a command that stops before it is done. Next is what the operator
 // does about it.
