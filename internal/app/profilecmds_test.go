@@ -222,6 +222,9 @@ func TestProfileSet(t *testing.T) {
 	if got := text("profile", "set", "github.project.status", ""); !strings.Contains(got, "Project 7 of my-org stays, and its Status defaults to Backlog") {
 		t.Errorf("clearing the Status said %q; want the Project to stay with Backlog", got)
 	}
+	if got := text("profile", "set", "github.project.status", "Todo"); !strings.Contains(got, "go to Project 7 of my-org with Status Todo, for each plan that names no Project of its own") {
+		t.Errorf("setting the Status said %q; want the profile's Project as the default for plans that name none", got)
+	}
 	if got := text("profile", "set", "github.project", ""); !strings.Contains(got, "places no issue on a Project") {
 		t.Errorf("removing the Project said %q", got)
 	}

@@ -349,7 +349,7 @@ func (a *app) profileSet(args []string) (any, error) {
 		case own == nil:
 			a.text("%s is not set in %s: the Project %d of %s stays, and its Status defaults to %s", key, p.Path, number, owner, publish.DefaultStatus)
 		default:
-			a.text("%s = %v in %s: the next publication of %s places its issues on Project %d of %s with Status %s", key, own, p.Path, p.ID, number, owner, cmp.Or(status, publish.DefaultStatus))
+			a.text("%s = %v in %s: the issues of %s go to Project %d of %s with Status %s, for each plan that names no Project of its own", key, own, p.Path, p.ID, number, owner, cmp.Or(status, publish.DefaultStatus))
 		}
 		return out, nil
 	}

@@ -528,7 +528,8 @@ func TestRefusedDraftsDraftedAgain(t *testing.T) {
 func TestStructureChosenProject(t *testing.T) {
 	t.Parallel()
 	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
-	const query = "api --include graphql -f query=query($id: ID!) { node(id: $id) { ... on ProjectV2 { field(name: \"Status\")"
+	// Both Status reads must name the chosen Project's node, P7.
+	query := "api --include graphql -f query=" + statusFieldQuery + " -f id=P7"
 	options := func(backlog bool) string {
 		o := `{"id":"O1","name":"Todo","color":"GREEN","description":""}`
 		if backlog {
@@ -562,4 +563,43 @@ func TestStructureChosenProject(t *testing.T) {
 	if got := f.recorded(t); !slices.Contains(got, `Status option "Backlog" in Project 7 of other`) {
 		t.Errorf("%s records %q; want the Status option in Project 7 of other", StructureFile, got)
 	}
+}
+
+// #65: a plan revised after publish.structure to name another Project is
+// refused by publish.issues before any issue is created, naming both
+// Projects and the way back to the setup, and the setup clears the refusal.
+func TestIssuesRefuseProjectNotPrepared(t *testing.T) {
+	t.Parallel()
+	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
+	status := `{"data":{"node":{"field":{"id":"F7","options":[{"id":"O1","name":"Todo","color":"GREEN","description":""},{"id":"O3","name":"Backlog","color":"GRAY","description":""}]}}}}`
+	f := structuredAfter(t, "", func(gh *ghtest.Stub) {
+		for _, n := range []string{"7", "8"} {
+			gh.On(t, "project view "+n+" --owner other", ghtest.Reply{Stdout: `{"id":"P` + n + `"}`})
+			gh.On(t, "api --include graphql -f query="+statusFieldQuery+" -f id=P"+n, page(status))
+			gh.On(t, "api --include graphql -f query="+viewerCanUpdateQuery+" -f id=P"+n, page(`{"data":{"node":{"viewerCanUpdate":true}}}`))
+		}
+	})
+	f.writePlan(t, chosenPlan, "pass")
+	f.ok(t, StructureName)
+	// The plan is revised to another Project and reviewed again.
+	f.writePlan(t, strings.Replace(chosenPlan, "other/7", "other/8", 1), "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	f.listings(t, 3)
+	f.creates(t, 101, 3)
+	res := f.run(t, IssuesName)
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "prepared Project 7 of other (Status Backlog)") ||
+		!strings.Contains(res.Outcome.Reason, "targets Project 8 of other (Status Backlog)") || !strings.Contains(res.Outcome.Next, "--from structure") {
+		t.Fatalf("issues after the plan changed Project: %+v; want a refusal naming both Projects and the way back", res.Outcome)
+	}
+	for _, c := range f.gh.Calls(t) {
+		if len(c.Args) > 1 && c.Args[0] == "issue" && c.Args[1] == "create" {
+			t.Errorf("gh %q created an issue on an unprepared Project", c.Args)
+		}
+	}
+	// The recovery, the setup again, prepares Project 8, and issues goes on.
+	f.ok(t, StructureName)
+	f.ok(t, IssuesName)
 }

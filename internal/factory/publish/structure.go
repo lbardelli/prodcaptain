@@ -268,7 +268,12 @@ func (p *publication) structure(ctx context.Context) (res steps.Result, err erro
 	// Doc triage and the test audit place no issue on the Project (J6,
 	// J10): their publication needs no Status option.
 	if kind != KindDocs && kind != KindTestAudit {
-		if err := p.statusOption(ctx, p.projectFor(bound), record); err != nil {
+		target := p.projectFor(bound)
+		if err := p.statusOption(ctx, target, record); err != nil {
+			return steps.Result{}, err
+		}
+		// publish.issues creates issues only on the Project prepared here (#65).
+		if err := p.recordPrepared(target); err != nil {
 			return steps.Result{}, err
 		}
 	}
@@ -314,11 +319,60 @@ func (p *publication) cannot(item, where, fix string, err error) error {
 		"GitHub refused to create %s in %s, so no issue was created: %v", item, where, err)
 }
 
+// preparedProject is the Project, and the Status option, publish.structure
+// prepared; zero when it prepared none because the run names no Project.
+type preparedProject struct {
+	Owner  string `json:"owner"`
+	Number int    `json:"number"`
+	Status string `json:"status"`
+}
+
+// preparedOf is the Project a publication targets, as preparedProject.
+func preparedOf(c *projectConfig) preparedProject {
+	if c == nil || c.Owner == "" || c.Number < 1 {
+		return preparedProject{}
+	}
+	status := c.Status
+	if status == "" {
+		status = DefaultStatus
+	}
+	return preparedProject{Owner: c.Owner, Number: c.Number, Status: status}
+}
+
+func (c preparedProject) String() string {
+	if c.Owner == "" {
+		return "no Project"
+	}
+	return fmt.Sprintf("Project %d of %s (Status %s)", c.Number, c.Owner, c.Status)
+}
+
+// recordPrepared records in StructureFile the Project publish.structure
+// prepared, keeping what the file already holds.
+func (p *publication) recordPrepared(c *projectConfig) error {
+	var rec map[string]json.RawMessage
+	if err := readJSON(p.path(StructureFile), &rec); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if rec == nil {
+		rec = map[string]json.RawMessage{}
+	}
+	prepared, err := json.Marshal(preparedOf(c))
+	if err != nil {
+		return err
+	}
+	rec["project"] = prepared
+	if _, ok := rec["created"]; !ok {
+		rec["created"] = json.RawMessage("[]")
+	}
+	return stateio.WriteJSONDurable(p.path(StructureFile), rec)
+}
+
 // recordCreated adds created to StructureFile, which keeps what every
 // attempt of the step created, and returns the whole record.
 func (p *publication) recordCreated(created []string) ([]string, error) {
 	var rec struct {
-		Created []string `json:"created"`
+		Created []string         `json:"created"`
+		Project *preparedProject `json:"project,omitempty"`
 	}
 	if err := readJSON(p.path(StructureFile), &rec); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err

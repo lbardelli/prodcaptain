@@ -1375,10 +1375,20 @@ func TestPlaceChosenProject(t *testing.T) {
 	if got := f.ok(t, PlaceName); got["added"] != "3" || got["result"] != "placed" {
 		t.Errorf("captures = %v; want the three issues added", got)
 	}
+	edits := 0
 	for _, c := range f.gh.Calls(t) {
 		if slices.Contains(c.Args, "3") && c.Args[0] == "project" {
 			t.Errorf("gh %q reads the profile's Project 3; want only the chosen one", c.Args)
 		}
+		if len(c.Args) > 1 && c.Args[0] == "project" && c.Args[1] == "item-edit" {
+			edits++
+			if i := slices.Index(c.Args, "--project-id"); i < 0 || c.Args[i+1] != "P7" {
+				t.Errorf("gh %q edits an item of another Project; want --project-id P7", c.Args)
+			}
+		}
+	}
+	if edits != 3 {
+		t.Errorf("%d item-edit calls; want one for each of the three issues", edits)
 	}
 	res, _, _ := ReadResult(f.runDir)
 	if res.Project == nil || res.Project.Owner != "other" || res.Project.Number != 7 || res.Placed != "placed" {
@@ -1450,7 +1460,7 @@ func TestChosenProjectRefusesBeforeIssues(t *testing.T) {
 func TestChosenProjectMalformed(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
-	for _, v := range []string{"not a project", "other/999999999999999999999999"} {
+	for _, v := range []string{"not a project", "other/999999999999999999999999", ""} {
 		f.writePlan(t, "---\ngithub_project: "+v+"\n---\n\n"+plan, "pass")
 		f.issues(t)
 		f.stops(t, PrefetchName, steps.StatusBlocked, "github_project")

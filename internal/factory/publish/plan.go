@@ -119,7 +119,7 @@ func (p *publication) bindProject(b binding) (*projectChoice, error) {
 	if err != nil {
 		return nil, &parked{p.blocked(fmt.Sprintf("the plan %s: %v", b.Plan, err), "fix its frontmatter, then review it again")}
 	}
-	if v == "" || v == "none" {
+	if v == "none" || (v == "" && !frontmatterHas(b.text, "github_project")) {
 		return nil, nil
 	}
 	m := projectRef.FindStringSubmatch(v)
@@ -248,3 +248,21 @@ func section(text, title string) []string {
 }
 
 func short(sum string) string { return sum[:min(len(sum), 7)] }
+
+// frontmatterHas says whether the frontmatter of text, between its first two
+// --- lines, has a line for key, however blank its value.
+func frontmatterHas(text, key string) bool {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	if len(lines) == 0 || lines[0] != "---" {
+		return false
+	}
+	for _, l := range lines[1:] {
+		if l == "---" {
+			return false
+		}
+		if strings.HasPrefix(l, key+":") {
+			return true
+		}
+	}
+	return false
+}

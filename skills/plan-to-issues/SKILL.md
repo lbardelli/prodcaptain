@@ -79,7 +79,7 @@ When the plan frontmatter has `contract_manifest: <path>@<sha256>`, read that ma
 
 The default issue repo is `github.repo`. For work that belongs elsewhere, pick the `github.repos[]` entry whose `purpose` matches. If no entry clearly matches, or there is no profile, ask. Always pass `--repo` explicitly; do not assume the current checkout's remote is the target.
 
-If `github.project` is set, add issues to that Project. If project commands fail, create the issues and report that project placement needs manual follow-up.
+The target Project is the plan's `github_project: <owner>/<number>` frontmatter line when it has one, else `github.project`. When the plan names a Project, check before creating anything that it exists and that the account can update it (`gh project view <number> --owner <owner>`, and `viewerCanUpdate` on its node); if not, stop and create no issue, never falling back to the profile's Project. When the target is the profile's `github.project` and project commands fail, create the issues and report that project placement needs manual follow-up.
 
 ### 2. Extract Work Items
 

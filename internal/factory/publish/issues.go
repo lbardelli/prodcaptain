@@ -182,6 +182,11 @@ func (p *publication) issues(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	if kind != KindDocs {
+		if err := p.preparedMatches(rec); err != nil {
+			return steps.Result{}, err
+		}
+	}
 	if rec.Binding != nil && rec.Binding.Project != nil {
 		if err := p.chosenProjectWritable(ctx, p.projectFor(rec.Binding)); err != nil {
 			return steps.Result{}, err
@@ -694,4 +699,25 @@ func (p *publication) chosenProjectWritable(ctx context.Context, c *projectConfi
 			"the account can't add items to Project %s of %s, which the plan chose, so no issue was created", number, c.Owner)
 	}
 	return nil
+}
+
+// preparedMatches refuses to create issues on a Project other than the one
+// publish.structure prepared in this run, as when the plan was revised to
+// name another Project (or none) after it. A structure record without the
+// Project, as an earlier run wrote, or no record, prepared nothing to compare.
+func (p *publication) preparedMatches(rec record) error {
+	var got struct {
+		Project *preparedProject `json:"project"`
+	}
+	if err := readJSON(p.path(StructureFile), &got); err != nil || got.Project == nil {
+		return nil
+	}
+	want := preparedOf(p.projectFor(rec.Binding))
+	if *got.Project == want {
+		return nil
+	}
+	return &refusal{
+		reason: fmt.Sprintf("publish.structure prepared %s, and the validated plan targets %s, so no issue was created", *got.Project, want),
+		next:   "go back to the setup with `prodcaptain resume " + p.in.RunID() + " --from structure`",
+	}
 }
