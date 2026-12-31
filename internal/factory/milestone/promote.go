@@ -39,6 +39,17 @@ func PromoteCommand(run string) string {
 	return "prodcaptain run " + PromoteWorkflow + " run=" + run
 }
 
+// delivered reports whether an issue was merged into the release-candidate
+// branch by this run.
+func (l Ledger) delivered() bool {
+	for _, it := range l.Items {
+		if it.State == StateMerged {
+			return true
+		}
+	}
+	return false
+}
+
 // PromoteLabel is the label of the action that promotes a release-candidate
 // branch to base.
 func PromoteLabel(base string) string { return "Promote RC to " + base }
@@ -54,6 +65,8 @@ func Promotable(info runs.Info, led Ledger) string {
 		return "run " + info.ID + " records no release-candidate branch: it delivered to the base branch"
 	case info.Status != runs.Completed && info.Status != runs.Failed && info.Status != runs.Abandoned:
 		return "run " + info.ID + " has not ended: it is " + info.Status
+	case !led.delivered():
+		return "run " + info.ID + " delivered nothing to " + led.RC.Branch + ", so there is nothing to promote"
 	case led.Promotion != nil && led.Promotion.State == PromotionMerged:
 		return fmt.Sprintf("%s was promoted to %s already, in pull request #%d", led.RC.Branch, led.RC.Base, led.Promotion.PR.Number)
 	}

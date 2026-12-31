@@ -261,6 +261,11 @@ func TestPromote(t *testing.T) {
 	if why := Promotable(info, led); !strings.Contains(why, "promoted to main already") {
 		t.Errorf("Promotable = %q, want refused once promoted", why)
 	}
+	// A run that merged nothing offers no promotion (#69).
+	empty := Ledger{RC: led.RC}
+	if why := Promotable(info, empty); !strings.Contains(why, "delivered nothing") {
+		t.Errorf("Promotable with no merged issue = %q, want refused: nothing to promote", why)
+	}
 }
 
 // onMain runs git commands on a detached checkout of origin's main, pushes

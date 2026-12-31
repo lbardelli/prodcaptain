@@ -330,13 +330,6 @@ func (m *milestoneRun) waits(ctx context.Context, i issue, round Round, statuses
 	if reason := m.outOfRun(i, statuses, earlier); reason != "" {
 		return reason, nil
 	}
-	if notYet := round.NotYet(i.Number); len(notYet) > 0 {
-		what := make([]string, len(notYet))
-		for k, b := range notYet {
-			what[k] = b.Kind + " by hand: " + b.What
-		}
-		return "not done yet, as you answered in the round: " + strings.Join(what, "; ") + "; once it is done, a new run delivers #" + strconv.Itoa(i.Number), nil
-	}
 	var open []string
 	for _, b := range Blockers(i.Body, m.ledger.Repo) {
 		key := b.Repo + "#" + strconv.Itoa(b.Number)

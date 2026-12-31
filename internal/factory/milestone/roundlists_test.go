@@ -140,12 +140,13 @@ func TestRoundLists(t *testing.T) {
 		r.Approved = true
 		f.setRound(t, r)
 		res, err = f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
-		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["issue"] != "4" {
-			t.Fatalf("next = %+v %v, %v; want #4 picked, #3 waiting", res.Outcome, res.Captures, err)
+		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["issue"] != "3" {
+			t.Fatalf("next = %+v %v, %v; want #3 picked, not held by a manual step (#69)", res.Outcome, res.Captures, err)
 		}
-		got := waitReasons(f.ledger(t))
-		if len(got) == 0 || !strings.HasPrefix(got[0], "#3: not done yet, as you answered in the round: proof by hand: Run ADR-023's proof on a real Mac.") {
-			t.Errorf("waiting = %q, want #3 waiting for its proof by hand", got)
+		for _, w := range waitReasons(f.ledger(t)) {
+			if strings.Contains(w, "by hand") {
+				t.Errorf("waiting = %q, want no issue held by a manual step", w)
+			}
 		}
 	})
 
