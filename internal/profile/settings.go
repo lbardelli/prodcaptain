@@ -94,6 +94,9 @@ func SetProject(home string, p *Profile, key, value string) error {
 	if field, ok := strings.CutPrefix(key, GitHubProjectKey+"."); ok {
 		return setGitHubProject(home, p, key, field, value)
 	}
+	if key == GitHubProjectKey {
+		return setGitHubProject(home, p, key, "", value)
+	}
 	if _, _, _, ok := modelKey(key); ok {
 		return fmt.Errorf("%s: a project's own model lists are not changed here: edit them in %s, or list the model in your settings with prodcaptain config set", key, p.Path)
 	}
@@ -246,7 +249,19 @@ const GitHubProjectKey = "github.project"
 // number removes the Project, which names nothing without either. The number is a whole number from 1. Every
 // other key of the profile keeps its value, and the file its permissions.
 func setGitHubProject(home string, p *Profile, key, field, value string) error {
+	owner, num, whole := "", 0, field == ""
 	switch field {
+	case "":
+		// github.project <owner>/<number>: the whole Project at once, which
+		// is the way to set one on a profile that has none (#65).
+		if value != "" {
+			o, n, ok := strings.Cut(value, "/")
+			v, err := strconv.Atoi(n)
+			if !ok || o == "" || strings.TrimSpace(o) != o || strings.ContainsAny(o, "\r\n/") || err != nil || v < 1 || strconv.Itoa(v) != n {
+				return fmt.Errorf("%s: %q is not <owner>/<number>, as the Project's link gives them", key, value)
+			}
+			owner, num = o, v
+		}
 	case "owner", "status":
 		if value != strings.TrimSpace(value) || strings.ContainsAny(value, "\r\n/") {
 			return fmt.Errorf("%s: give the name as it is, without spaces around it or a slash", key)
@@ -285,6 +300,10 @@ func setGitHubProject(home string, p *Profile, key, field, value string) error {
 			proj = map[string]any{}
 		}
 		switch {
+		case whole && value == "":
+			proj = nil
+		case whole:
+			proj["owner"], proj["number"] = owner, json.Number(strconv.Itoa(num))
 		case value == "" && field != "status":
 			// Without its owner or number a Project names nothing.
 			proj = nil

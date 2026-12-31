@@ -1357,14 +1357,14 @@ func TestPlaceChosenProject(t *testing.T) {
 	f.ok(t, PrefetchName)
 	f.drafts(t, good()...)
 	f.ok(t, ValidateName)
-	if b := f.record(t).Binding; b == nil || b.Project == nil || *b.Project != (projectChoice{Owner: "other", Number: 7}) {
+	if b := f.record(t).Binding; b == nil || b.Project == nil || *b.Project != (projectChoice{Owner: "other", Number: 7, Status: "Backlog"}) {
 		t.Fatalf("binding %+v; want the plan's Project other/7 recorded", b)
 	}
 	f.listings(t, 3)
 	f.creates(t, 101, 3)
-	f.gh.On(t, "project view 7 --owner other", ghtest.Reply{Stdout: `{"id":"P7","url":"https://github.com/orgs/other/projects/7"}`})
+	f.chosenProject(t, true)
 	f.ok(t, IssuesName)
-	if res, ok, err := ReadResult(f.runDir); err != nil || !ok || res.Project == nil || res.Project.Owner != "other" || res.Project.Number != 7 {
+	if res, ok, err := ReadResult(f.runDir); err != nil || !ok || res.Project == nil || res.Project.Owner != "other" || res.Project.Number != 7 || res.Project.Status != "Backlog" {
 		t.Errorf("before placement the result shows %+v (%v, %v); want Project 7 of other", res.Project, ok, err)
 	}
 	f.gh.On(t, "project item-list 7 --owner other", ghtest.Reply{Stdout: `{"items":[]}`})
@@ -1386,23 +1386,63 @@ func TestPlaceChosenProject(t *testing.T) {
 	}
 }
 
-// #65: a chosen Project gh can't read stops publication before any issue is
-// created, and never falls back to the profile's.
-func TestChosenProjectMissingRefusesBeforeIssues(t *testing.T) {
+// chosenProject stubs Project 7 of other as the chosen Project, writable or not.
+func (f fixture) chosenProject(t *testing.T, writable bool) {
+	t.Helper()
+	f.gh.On(t, "project view 7 --owner other", ghtest.Reply{Stdout: `{"id":"P7","url":"https://github.com/orgs/other/projects/7"}`})
+	f.gh.On(t, "api --include graphql -f query=query($id: ID!) { node(id: $id) { ... on ProjectV2 { viewerCanUpdate } } } -f id=P7",
+		ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: fmt.Sprintf(`{"data":{"node":{"viewerCanUpdate":%v}}}`, writable)})
+}
+
+// #65: a chosen Project that can't be read, or that the account can't write
+// to, stops publication before any issue is created, naming the Project,
+// and never falls back to the profile's. Each case lists the repository
+// and stubs the creates as a normal run does, so only the guard stops it.
+func TestChosenProjectRefusesBeforeIssues(t *testing.T) {
 	t.Parallel()
-	f := setup(t)
-	f.writePlan(t, chosenPlan, "pass")
-	f.issues(t)
-	f.ok(t, PrefetchName)
-	f.drafts(t, good()...)
-	f.ok(t, ValidateName)
-	f.gh.On(t, "project view 7 --owner other", ghtest.Reply{Stderr: "could not resolve to a ProjectV2", Code: 1})
-	res, err := f.p.builtins()[IssuesName](context.Background(), f.input())
-	if err == nil && res.Outcome.Status == steps.StatusOK {
-		t.Fatalf("issues: %+v; want a refusal", res.Outcome)
-	}
-	if got := f.created(t); len(got) != 0 {
-		t.Errorf("created %q; want no issue before the Project is readable", got)
+	for _, c := range []struct {
+		name  string
+		stub  func(f fixture, t *testing.T)
+		wants string
+	}{
+		{"unreadable", func(f fixture, t *testing.T) {
+			f.gh.Once(t, "project view 7 --owner other", ghtest.Reply{Stderr: "could not resolve to a ProjectV2", Code: 1})
+		}, "could not resolve to a ProjectV2"},
+		{"read only", func(f fixture, t *testing.T) {
+			f.gh.On(t, "project view 7 --owner other", ghtest.Reply{Stdout: `{"id":"P7"}`})
+			f.gh.Once(t, "api --include graphql -f query=query($id: ID!) { node(id: $id) { ... on ProjectV2 { viewerCanUpdate } } } -f id=P7",
+				ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `{"data":{"node":{"viewerCanUpdate":false}}}`})
+		}, "can't add items to Project 7 of other"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			f.writePlan(t, chosenPlan, "pass")
+			f.issues(t)
+			f.ok(t, PrefetchName)
+			f.drafts(t, good()...)
+			f.ok(t, ValidateName)
+			f.listings(t, 3)
+			f.creates(t, 101, 3)
+			c.stub(f, t)
+			res, err := f.p.builtins()[IssuesName](context.Background(), f.input())
+			got := fmt.Sprintf("%v %+v", err, res.Outcome)
+			if (err == nil && res.Outcome.Status == steps.StatusOK) || !strings.Contains(got, c.wants) {
+				t.Fatalf("issues: %s; want a refusal that says %q", got, c.wants)
+			}
+			if got := f.created(t); len(got) != 0 {
+				t.Errorf("created %q; want no issue before the Project can be written", got)
+			}
+			for _, call := range f.gh.Calls(t) {
+				if len(call.Args) > 1 && call.Args[0] == "issue" && call.Args[1] == "create" {
+					t.Errorf("gh %q created an issue", call.Args)
+				}
+			}
+			f.gh.On(t, "project view 7 --owner other", ghtest.Reply{Stdout: `{"id":"P7"}`})
+			f.gh.On(t, "api --include graphql -f query=query($id: ID!) { node(id: $id) { ... on ProjectV2 { viewerCanUpdate } } } -f id=P7",
+				ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `{"data":{"node":{"viewerCanUpdate":true}}}`})
+			f.ok(t, IssuesName) // the recovery clears the refusal
+		})
 	}
 }
 
@@ -1410,7 +1450,9 @@ func TestChosenProjectMissingRefusesBeforeIssues(t *testing.T) {
 func TestChosenProjectMalformed(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
-	f.writePlan(t, "---\ngithub_project: not a project\n---\n\n"+plan, "pass")
-	f.issues(t)
-	f.stops(t, PrefetchName, steps.StatusBlocked, "github_project")
+	for _, v := range []string{"not a project", "other/999999999999999999999999"} {
+		f.writePlan(t, "---\ngithub_project: "+v+"\n---\n\n"+plan, "pass")
+		f.issues(t)
+		f.stops(t, PrefetchName, steps.StatusBlocked, "github_project")
+	}
 }

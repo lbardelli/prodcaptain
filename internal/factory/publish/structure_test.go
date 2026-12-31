@@ -522,19 +522,44 @@ func TestRefusedDraftsDraftedAgain(t *testing.T) {
 	}
 }
 
-// #65: the Status option check reads the Project the plan chose, never the
-// profile's, and adds the option there.
+// #65: the Status option check reads and changes the Project the plan chose,
+// never the profile's: its queries match on the chosen Project's node ID, and
+// the mutation must name that Project's Status field.
 func TestStructureChosenProject(t *testing.T) {
 	t.Parallel()
-	f := structured(t)
-	f.writePlan(t, chosenPlan, "pass")
 	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
-	f.gh.On(t, "project view 7 --owner other", ghtest.Reply{Stdout: `{"id":"P7"}`})
-	f.gh.On(t, "api --include graphql -f query=query", page(`{"data":{"node":{"field":{"id":"F7","options":[{"id":"O1","name":"Todo","color":"GREEN","description":""},{"id":"O3","name":"Backlog","color":"GRAY","description":""}]}}}}`))
-	f.ok(t, StructureName)
+	const query = "api --include graphql -f query=query($id: ID!) { node(id: $id) { ... on ProjectV2 { field(name: \"Status\")"
+	options := func(backlog bool) string {
+		o := `{"id":"O1","name":"Todo","color":"GREEN","description":""}`
+		if backlog {
+			o += `,{"id":"O3","name":"Backlog","color":"GRAY","description":""}`
+		}
+		return `{"data":{"node":{"field":{"id":"F7","options":[` + o + `]}}}}`
+	}
+	f := structuredAfter(t, "", func(gh *ghtest.Stub) {
+		gh.On(t, "project view 7 --owner other", ghtest.Reply{Stdout: `{"id":"P7"}`})
+		gh.Once(t, query, page(options(false)))
+		gh.On(t, query, page(options(true)))
+	})
+	f.writePlan(t, chosenPlan, "pass")
+	_ = f.ok(t, StructureName)
+	var mutations int
 	for _, c := range f.gh.Calls(t) {
-		if line := strings.Join(c.Args, " "); strings.HasPrefix(line, "project view 3") {
+		line := strings.Join(c.Args, " ")
+		if strings.HasPrefix(line, "project view 3") || strings.Contains(line, "id=P1") {
 			t.Errorf("gh %q reads the profile's Project; want Project 7 of other", line)
 		}
+		if strings.HasPrefix(line, "api --include graphql --input") {
+			mutations++
+			if !strings.Contains(c.Stdin, `"field":"F7"`) {
+				t.Errorf("the Status mutation %s; want it to target the chosen Project's field F7", c.Stdin)
+			}
+		}
+	}
+	if mutations != 1 {
+		t.Errorf("%d Status mutations; want 1", mutations)
+	}
+	if got := f.recorded(t); !slices.Contains(got, `Status option "Backlog" in Project 7 of other`) {
+		t.Errorf("%s records %q; want the Status option in Project 7 of other", StructureFile, got)
 	}
 }

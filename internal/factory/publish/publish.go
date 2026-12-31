@@ -188,17 +188,14 @@ type projectConfig struct {
 }
 
 // projectFor is the Project a publication places on: the one the plan's
-// binding names, else the profile's. The Status is the profile's either way.
+// binding names, else the profile's. A chosen Project carries the Status
+// recorded when the plan was bound.
 // It never falls back from a chosen Project to the profile's (#65).
 func (p *publication) projectFor(b *binding) *projectConfig {
 	if b == nil || b.Project == nil {
 		return p.github.Project
 	}
-	c := &projectConfig{Owner: b.Project.Owner, Number: b.Project.Number}
-	if p.github.Project != nil {
-		c.Status = p.github.Project.Status
-	}
-	return c
+	return &projectConfig{Owner: b.Project.Owner, Number: b.Project.Number, Status: b.Project.Status}
 }
 
 // refusal stops the step for a person: it fails, and a resume tries again.

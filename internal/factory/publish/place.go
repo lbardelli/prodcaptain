@@ -50,7 +50,7 @@ func (p *publication) place(ctx context.Context) (steps.Result, error) {
 	}
 	status := c.Status
 	if status == "" {
-		status = "Backlog"
+		status = DefaultStatus
 	}
 	number := strconv.Itoa(c.Number)
 	out, err := p.gh.Read(ctx, "project", "view", number, "--owner", c.Owner, "--format", "json")

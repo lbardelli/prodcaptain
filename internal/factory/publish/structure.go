@@ -366,7 +366,7 @@ func (p *publication) statusOption(ctx context.Context, c *projectConfig, record
 	}
 	status := c.Status
 	if status == "" {
-		status = "Backlog"
+		status = DefaultStatus
 	}
 	number := strconv.Itoa(c.Number)
 	project := "Project " + number + " of " + c.Owner

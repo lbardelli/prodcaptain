@@ -149,6 +149,16 @@ func TestProfileSet(t *testing.T) {
 		{"profile set roles.nobody.cli codex", repo, KindInvalidInput, []string{"unknown setting"}},
 		{"profile set roles.reviewer.cli gemini", repo, KindInvalidInput, []string{"$.roles.reviewer.cli"}},
 		{"profile set models.codex.gpt-x.label X", repo, KindInvalidInput, []string{"model lists are not changed here"}},
+		// #65: the GitHub Project, whole on a profile with none, then field
+		// by field, and removed.
+		{"profile set github.project my-org/7", repo, "", []string{`"key":"github.project","own":"my-org/7","value":"my-org/7","source":"project"`}},
+		{"profile set github.project.status Todo", repo, "", []string{`"key":"github.project.status","own":"Todo"`}},
+		{"profile set github.project.number 8", repo, "", []string{`"key":"github.project.number","own":8`}},
+		{"profile set github.project.number 0", repo, KindInvalidInput, []string{"is not a Project number"}},
+		{"profile set github.project my-org", repo, KindInvalidInput, []string{"is not <owner>/<number>"}},
+		{"profile set github.project.status -- ''", repo, "", []string{`"key":"github.project.status","own":null`}},
+		{"profile set github.project -- ''", repo, "", []string{`"key":"github.project","own":null`}},
+		{"profile set github.project.number 3", repo, KindInvalidInput, []string{"owner"}},
 		// Every refusal appends the usage line, so each step asserts the
 		// text only its own reason gives.
 		{"profile set roles.reviewer.cli codex", home, KindInvalidInput, []string{"the current folder is not in a git checkout: name the profile with --profile=<id>"}},
@@ -201,6 +211,19 @@ func TestProfileSet(t *testing.T) {
 		if after, err := os.ReadFile(profilePath); kind != "" && (err != nil || string(after) != string(before)) {
 			t.Errorf("%s was refused, yet the profile changed from %s to %s (%v)", step.args, before, after, err)
 		}
+	}
+	// #65: what the message says the next publication does with the stored
+	// values, in the text a person reads.
+	text := func(args ...string) string {
+		_, out, _ := invoke(t, "darwin", "arm64", vars, repo, args...)
+		return out
+	}
+	text("profile", "set", "github.project", "my-org/7")
+	if got := text("profile", "set", "github.project.status", ""); !strings.Contains(got, "Project 7 of my-org stays, and its Status defaults to Backlog") {
+		t.Errorf("clearing the Status said %q; want the Project to stay with Backlog", got)
+	}
+	if got := text("profile", "set", "github.project", ""); !strings.Contains(got, "places no issue on a Project") {
+		t.Errorf("removing the Project said %q", got)
 	}
 	// The writes kept the profile's other keys.
 	written, err := os.ReadFile(profilePath)

@@ -100,7 +100,15 @@ func (p *publication) bind() (binding, error) {
 type projectChoice struct {
 	Owner  string `json:"owner"`
 	Number int    `json:"number"`
+	// Status is the Status option the issues get: the profile's
+	// github.project.status when the plan was bound, Backlog by default.
+	// Every step and the Output tab read it from here, so they agree.
+	Status string `json:"status"`
 }
+
+// DefaultStatus is the Status publish.place gives an item with none, when
+// the profile names none.
+const DefaultStatus = "Backlog"
 
 var projectRef = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]*)/([1-9][0-9]*)$`)
 
@@ -119,8 +127,16 @@ func (p *publication) bindProject(b binding) (*projectChoice, error) {
 		return nil, &parked{p.blocked(fmt.Sprintf("the plan's github_project %q is not <owner>/<number> or none", v),
 			"write github_project: <owner>/<number> in the frontmatter of "+b.Plan+", then review it again with implementation-plan-review in a fresh session and save the review to "+b.Review)}
 	}
-	n, _ := strconv.Atoi(m[2])
-	return &projectChoice{Owner: m[1], Number: n}, nil
+	n, err := strconv.Atoi(m[2])
+	if err != nil {
+		return nil, &parked{p.blocked(fmt.Sprintf("the plan's github_project %q has a number that is not a whole number from 1 that fits", v),
+			"write github_project: <owner>/<number> with the Project's number in the frontmatter of "+b.Plan+", then review it again with implementation-plan-review in a fresh session and save the review to "+b.Review)}
+	}
+	status := DefaultStatus
+	if p.github.Project != nil && p.github.Project.Status != "" {
+		status = p.github.Project.Status
+	}
+	return &projectChoice{Owner: m[1], Number: n, Status: status}, nil
 }
 
 // bindNumbered is bind, for the steps before the drafter: it also refuses a

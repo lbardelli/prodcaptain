@@ -1070,7 +1070,7 @@ func TestSetProjectGitHubProject(t *testing.T) {
 	if owner, n, status, ok := p.GitHubProject(); !ok || owner != "other" || n != 7 || status != "Todo" {
 		t.Errorf("project = %q %d %q (%v); want other 7 Todo", owner, n, status, ok)
 	}
-	for _, kv := range [][2]string{{"github.project.number", "0"}, {"github.project.number", "x"}, {"github.project.number", "07"}, {"github.project.owner", "a/b"}, {"github.project.url", "x"}} {
+	for _, kv := range [][2]string{{"github.project.number", "0"}, {"github.project.number", "x"}, {"github.project.number", "07"}, {"github.project.number", "99999999999999999999999"}, {"github.project", "other/99999999999999999999999"}, {"github.project", "other"}, {"github.project", "/7"}, {"github.project.owner", "a/b"}, {"github.project.url", "x"}} {
 		if err := SetProject(home, p, kv[0], kv[1]); err == nil {
 			t.Errorf("set %s %q: want a refusal", kv[0], kv[1])
 		}
@@ -1089,6 +1089,16 @@ func TestSetProjectGitHubProject(t *testing.T) {
 	}
 	if owner, n, status, _ := p.GitHubProject(); owner != "other" || n != 7 || status != "" {
 		t.Errorf("project = %q %d %q after removing its status; want other 7", owner, n, status)
+	}
+	// From a profile with no Project, the whole key sets it at once.
+	if err := SetProject(home, p, "github.project", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetProject(home, p, "github.project", "my-org/12"); err != nil {
+		t.Fatal(err)
+	}
+	if owner, n, _, ok := p.GitHubProject(); !ok || owner != "my-org" || n != 12 {
+		t.Errorf("project = %q %d (%v); want my-org 12", owner, n, ok)
 	}
 	if err := SetProject(home, p, "github.project.owner", ""); err != nil {
 		t.Fatal(err)

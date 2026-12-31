@@ -182,18 +182,9 @@ func (p *publication) issues(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	if c := p.projectFor(rec.Binding); rec.Binding != nil && rec.Binding.Project != nil {
-		// The operator chose this Project: if it can't be read, stop before
-		// any issue is created, and never place on the profile's (#65).
-		out, err := p.gh.Read(ctx, "project", "view", strconv.Itoa(c.Number), "--owner", c.Owner, "--format", "json")
-		if err != nil {
+	if rec.Binding != nil && rec.Binding.Project != nil {
+		if err := p.chosenProjectWritable(ctx, p.projectFor(rec.Binding)); err != nil {
 			return steps.Result{}, err
-		}
-		var proj struct {
-			ID string `json:"id"`
-		}
-		if json.Unmarshal(out, &proj) != nil || proj.ID == "" {
-			return steps.Result{}, p.refuse("check `gh project view "+strconv.Itoa(c.Number)+" --owner "+c.Owner+"`", "gh printed no Project ID for the Project the plan chose, so no issue was created")
 		}
 	}
 	var old Ledger
@@ -663,4 +654,44 @@ func followUp(issues []issue, id, source, sha7 string) (n, closed int) {
 			return n, closed
 		}
 	}
+}
+
+// viewerCanUpdateQuery reads whether the authenticated account can change a
+// Project, which adding an item needs.
+const viewerCanUpdateQuery = `query($id: ID!) { node(id: $id) { ... on ProjectV2 { viewerCanUpdate } } }`
+
+// chosenProjectWritable stops publication before any issue is created unless
+// the Project the plan chose exists and the account can add items to it. It
+// never falls back to the profile's Project (#65).
+func (p *publication) chosenProjectWritable(ctx context.Context, c *projectConfig) error {
+	number := strconv.Itoa(c.Number)
+	out, err := p.gh.Read(ctx, "project", "view", number, "--owner", c.Owner, "--format", "json")
+	if err != nil {
+		return err
+	}
+	var proj struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(out, &proj) != nil || proj.ID == "" {
+		return p.refuse("check `gh project view "+number+" --owner "+c.Owner+"`", "gh printed no Project ID for Project %s of %s, which the plan chose, so no issue was created", number, c.Owner)
+	}
+	out, err = p.gh.Read(ctx, "api", "graphql", "-f", "query="+viewerCanUpdateQuery, "-f", "id="+proj.ID)
+	if err != nil {
+		return err
+	}
+	var resp struct {
+		Data struct {
+			Node struct {
+				CanUpdate *bool `json:"viewerCanUpdate"`
+			} `json:"node"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil || resp.Data.Node.CanUpdate == nil {
+		return p.refuse("check `gh api graphql` access to Project "+number+" of "+c.Owner, "gh printed no write access for Project %s of %s, which the plan chose, so no issue was created", number, c.Owner)
+	}
+	if !*resp.Data.Node.CanUpdate {
+		return p.refuse("give gh's account write access to Project "+number+" of "+c.Owner+", or name another Project in the plan",
+			"the account can't add items to Project %s of %s, which the plan chose, so no issue was created", number, c.Owner)
+	}
+	return nil
 }
