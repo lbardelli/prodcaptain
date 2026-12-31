@@ -704,7 +704,7 @@ func (p *publication) chosenProjectWritable(ctx context.Context, c *projectConfi
 	if scopes, listed := oauthScopes(out); listed && !slices.Contains(scopes, "project") {
 		return &refusal{
 			reason: fmt.Sprintf("gh's token lacks the project scope, which placing issues on Project %s of %s, which the plan chose, needs, so no issue was created", number, c.Owner),
-			next:   scopeNext(p.in.RunID()),
+			next:   scopeNext(p.in.RunID(), p.gh.TokenVariable()),
 		}
 	}
 	if !*resp.Data.Node.CanUpdate {
@@ -771,8 +771,8 @@ func oauthScopes(out []byte) (scopes []string, listed bool) {
 // scopeNext is the way to add the project scope: a stored credential is
 // refreshed, but GH_TOKEN and GITHUB_TOKEN override it, so refreshing leaves
 // the next resume reading the same token.
-func scopeNext(run string) string {
-	if v := ghx.TokenVariable(os.Getenv); v != "" {
+func scopeNext(run, v string) string {
+	if v != "" {
 		return "replace " + v + " with a token that has the project scope, then `prodcaptain resume " + run + "`"
 	}
 	return "add it with `gh auth refresh -s project`, then `prodcaptain resume " + run + "`"

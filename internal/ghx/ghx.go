@@ -282,7 +282,7 @@ func (c *Client) Do(ctx context.Context, r Request) ([]byte, error) {
 		kind, retryAfter, given := classify(ce.header, ce.Stderr, clock.Now())
 		switch kind {
 		case permission:
-			return nil, &PermissionError{Args: r.Args, Message: ce.Message(), Next: permissionNext(r.Args, ce.Output())}
+			return nil, &PermissionError{Args: r.Args, Message: ce.Message(), Next: permissionNext(r.Args, ce.Output(), c.TokenVariable())}
 		case rateLimited:
 			wait := max(retryAfter, MinWait)
 			if !given {
@@ -791,12 +791,13 @@ func parseRetryAfter(v string, now time.Time) (time.Duration, bool) {
 
 // TokenVariable is the environment variable whose token gh uses for the host
 // in use, which overrides the credentials gh stores, or "" when none is set:
-// GH_TOKEN and GITHUB_TOKEN for github.com, GH_ENTERPRISE_TOKEN and
-// GITHUB_ENTERPRISE_TOKEN for another host GH_HOST names. Refreshing the
-// stored credentials changes nothing while one is set.
+// GH_TOKEN and GITHUB_TOKEN for github.com, *.ghe.com and github.localhost,
+// GH_ENTERPRISE_TOKEN and GITHUB_ENTERPRISE_TOKEN for any other host GH_HOST
+// names. Refreshing the stored credentials changes nothing while one is set.
 func TokenVariable(getenv func(string) string) string {
 	names := []string{"GH_TOKEN", "GITHUB_TOKEN"}
-	if host := getenv("GH_HOST"); host != "" && host != "github.com" {
+	if host := strings.ToLower(getenv("GH_HOST")); host != "" && host != "github.com" && host != "github.localhost" &&
+		!strings.HasSuffix(host, ".ghe.com") && !strings.HasSuffix(host, ".github.localhost") {
 		names = []string{"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
 	}
 	for _, n := range names {
@@ -807,8 +808,12 @@ func TokenVariable(getenv func(string) string) string {
 	return ""
 }
 
+// TokenVariable is the token variable of the environment this client runs gh
+// with.
+func (c *Client) TokenVariable() string { return TokenVariable(c.getenv) }
+
 // permissionNext names the scope to add when gh or the command names one.
-func permissionNext(args []string, output string) string {
+func permissionNext(args []string, output, tokenVar string) string {
 	scope := ""
 	if m := scopesRE.FindStringSubmatch(output); m != nil {
 		scopes := strings.FieldsFunc(m[1]+m[2], func(r rune) bool { return r == ',' || r == ' ' || r == '\'' || r == '"' })
@@ -816,7 +821,7 @@ func permissionNext(args []string, output string) string {
 	} else if len(args) > 0 && args[0] == "project" {
 		scope = "project"
 	}
-	if v := TokenVariable(os.Getenv); v != "" {
+	if v := tokenVar; v != "" {
 		if scope == "" {
 			scope = "<scope>"
 		}
