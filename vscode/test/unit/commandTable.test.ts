@@ -50,7 +50,9 @@ describe('command table', () => {
         const flags =
           p.kind === 'literal' && p.value.startsWith('-') ? [p.value] : p.kind === 'value' ? [p.flag] : p.kind === 'options' ? p.names.map((n) => `--${n}`) : [];
         for (const flag of flags) {
-          assert.ok(new RegExp(`prodcaptain [^\\n]*\\b${command}\\b[^\\n]*${flag}\\b`).test(usage), `${spec.id}: ${command} takes no ${flag}`);
+          // The usage names a permission's flag once, as --allow=<permission>.
+          const named = flag.startsWith('--allow=') ? '--allow=<permission>' : `${flag}\\b`;
+          assert.ok(new RegExp(`prodcaptain [^\\n]*\\b${command}\\b[^\\n]*${named}`).test(usage), `${spec.id}: ${command} takes no ${flag}`);
         }
       }
     }
@@ -159,7 +161,7 @@ describe('command table', () => {
   });
 
   // Issue 350 (J1.7): the setup view reads `setup --review`, and its buttons
-  // run Diagnose, Stop and the answer Allow downloads with its fix; no other
+  // run Diagnose, Stop and the answer Allow <permission> with its fix; no other
   // form of setup is the extension's.
   it("sends the setup view's buttons, and refuses any other form of setup", () => {
     assert.deepEqual(toArgv(request('setup-review')), ['setup', '--review', '--json']);
@@ -167,6 +169,10 @@ describe('command table', () => {
     assert.deepEqual(toArgv(match(['setup', '--stop'])), ['setup', '--stop', '--json']);
     assert.deepEqual(toArgv(match(['setup', '--allow=downloads', '--fix'], { for: 'r1' })), ['setup', '--allow=downloads', '--fix', '--for=r1', '--json']);
     assert.deepEqual(toArgv(match(['setup', '--allow=downloads', '--fix'])), ['setup', '--allow=downloads', '--fix', '--json']);
+    for (const p of ['runtime', 'hosted_ci', 'android.simulator', 'ios.person']) {
+      assert.deepEqual(toArgv(match(['setup', `--allow=${p}`, '--fix'])), ['setup', `--allow=${p}`, '--fix', '--json']);
+    }
+    assert.throws(() => match(['setup', '--allow=windows.simulator', '--fix']), Refusal);
     for (const argv of [
       ['setup', '--allow=downloads'],
       ['setup', '--deny=downloads'],

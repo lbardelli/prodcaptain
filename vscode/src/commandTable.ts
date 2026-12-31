@@ -35,6 +35,15 @@ export interface CommandSpec {
 const lit = (value: string): Part => ({ kind: 'literal', value });
 const word = (name: string, choices?: readonly string[]): Part => ({ kind: 'word', name, choices });
 
+// Every permission ID `prodcaptain setup --allow` takes, as Go's
+// profile.PermissionIDs lists them.
+const PERMISSIONS: readonly string[] = [
+  'downloads',
+  'runtime',
+  'hosted_ci',
+  ...['ios', 'android'].flatMap((platform) => ['simulator', 'device', 'hosted_ci', 'person'].map((source) => `${platform}.${source}`)),
+];
+
 /**
  * The table. Each entry is a CLI command, as `prodcaptain <argv> --json`; the
  * runner adds --json. It holds the reads and actions of the architecture's
@@ -89,11 +98,11 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'profile-add-check', parts: [lit('profile'), lit('add-check'), word('id'), { kind: 'options', names: ['command', 'timeout', 'optional', 'network', 'for'] }] },
   // Fix setup: diagnose a blocked run's own files, repair what ProdCaptain may, and continue the run (J1.7, issue 357).
   { id: 'setup-fix', parts: [lit('setup'), lit('--fix'), { kind: 'options', names: ['for'] }] },
-  // The setup view's buttons (J1.7, issue 350): Diagnose, Stop, and the answer Allow downloads, then the fix
+  // The setup view's buttons (J1.7, issue 350): Diagnose, Stop, and the answer Allow <permission>, then the fix
   // that continues the deliveries waiting for it.
   { id: 'setup-diagnose', parts: [lit('setup'), lit('--diagnose')] },
   { id: 'setup-stop', parts: [lit('setup'), lit('--stop')] },
-  { id: 'setup-allow-downloads-fix', parts: [lit('setup'), lit('--allow=downloads'), lit('--fix'), { kind: 'options', names: ['for'] }] },
+  ...PERMISSIONS.map((p): CommandSpec => ({ id: `setup-allow-${p}-fix`, parts: [lit('setup'), lit(`--allow=${p}`), lit('--fix'), { kind: 'options', names: ['for'] }] })),
   // Home stops showing the newer-release warning Go names by key, until its words change (SEC-2).
   { id: 'dismiss-newer-release', parts: [lit('dismiss'), lit('newer-release'), word('key')] },
   { id: 'config-set', parts: [lit('config'), lit('set'), word('key'), { kind: 'rest', name: 'value' }] },
