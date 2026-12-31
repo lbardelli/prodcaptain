@@ -23,6 +23,8 @@ supersedes: null
 
 [ADR-028](ADR-028-milestone-release-candidate-branch.md) (#324): between issues, the worktree is put at the milestone's release-candidate branch, not at `origin/<base>`.
 
+**Superseded in part** by [ADR-035](ADR-035-keeping-a-linux-machine-awake.md): on Linux, the run keeps the machine awake with `systemd-inhibit`, and reads the battery from `/sys/class/power_supply`. `caffeinate` and `pmset` stay the tools on macOS.
+
 ## Context
 
 - **One issue stopped the milestone** (#205). Any child run that failed, blocked or asked a question stopped the milestone run with it. Overnight, every later issue waited until morning.

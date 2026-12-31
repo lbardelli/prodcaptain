@@ -21,6 +21,8 @@ supersedes: ADR-010 (in part)
 
 **Superseded in part** by [ADR-028](ADR-028-milestone-release-candidate-branch.md) (#324): a pull request into a milestone's release-candidate branch from the repository's own branches runs none of the macOS jobs.
 
+**Superseded in part** by [ADR-031](ADR-031-linux-platform-support.md) and [ADR-033](ADR-033-linux-container-suite.md): ProdCaptain builds for Linux too, so its tests no longer need only a macOS runner. A `linux` job matrix runs the Linux container suite on `ubuntu-24.04` and `ubuntu-24.04-arm`, and the Linux analysis covers the Linux targets as well as darwin.
+
 ## Context
 
 - **The repository will be public.** Pull requests can then come from people the operator doesn't know, whose code no factory run has checked.

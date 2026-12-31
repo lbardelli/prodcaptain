@@ -1,0 +1,493 @@
+{
+  "acceptance": [
+    "The `prodcaptain` binary builds with `CGO_ENABLED=0` for linux/amd64 and linux/arm64 as well as darwin/arm64, and `go vet ./...` passes for each of the three targets.",
+    "The platform guard accepts darwin/arm64, linux/amd64 and linux/arm64 and refuses every other platform, naming the platform it found.",
+    "On Ubuntu 24.04 and Fedora 44, on amd64 and arm64, as a non-root user: a detached run completes after the parent's process group is killed; `prodcaptain stop` sends SIGTERM, then SIGKILL after 3 s, to the agent's process group and leaves zero of the run's agent processes alive; `resume` kills an orphaned group only when its recorded start time matches; and `resume --attach` runs an interactive step in a terminal and restores the terminal's modes when it ends.",
+    "On Ubuntu 24.04 and Fedora 44, on amd64 and arm64, the Linux check sandbox enforces the seatbelt's boundaries for agent checks and certification checks alike: zero successful writes outside the worktree or to `.git`; zero successful reads of `~/.ssh`, `~/.config/gh`, `~/.claude/.credentials.json`, any account's sign-in folder or other files in the home folder; zero successful connections to the Secret Service on the D-Bus session bus; zero network connections unless the check has `network: true`; and no environment variable outside the documented list.",
+    "On Linux, `doctor` runs the sandbox self-test and reports a failed probe as a problem with one fix action, and every editing run refuses to start with a next action when isolation can't be enforced; no check ever runs outside the sandbox as a fallback.",
+    "A representative workflow, run as a non-root user in the Ubuntu 24.04 and Fedora 44 containers on amd64 and arm64 with a disposable repository, agent fixtures and the recording `gh` stub, completes after a failed check is repaired and the run is stopped and resumed; it leaves zero run processes alive and repeats zero commits, pushes, pull requests, comments or issues.",
+    "The same container suite (the Go tests, installation, `doctor` and the representative workflow) runs locally and in one GitHub Actions matrix of the Ubuntu 24.04 and Fedora 44 containers on `ubuntu-24.04` (amd64) and `ubuntu-24.04-arm` (arm64), with no secret, a read-only token, `pull_request` only, every action pinned by commit, and no paid service.",
+    "`prodcaptain install-cli` on Linux installs only the pinned Linux builds of Claude Code and Codex for the machine's architecture: zero installed or executed files whose sha256 differs from the pin or the vendor's checksum, and zero writes outside `~/.prodcaptain/cli/` and `~/.prodcaptain/tmp/`.",
+    "The release tool builds signed `linux-amd64` and `linux-arm64` archives beside the `darwin-arm64` one, each listed in the signed `checksums.txt` with the VSIX embedded in its binary; `prodcaptain update` installs only the archive for the platform it runs on, and refuses another platform's archive, a tampered archive or a bad signature, leaving the current binary in place.",
+    "The module graphs of the binary and the tests for linux/amd64 and linux/arm64 hold no module outside the dependency allowlist.",
+    "`govulncheck` reports zero reachable vulnerabilities for linux/amd64 and linux/arm64, as for darwin/arm64.",
+    "In VS Code on Ubuntu 24.04 and Fedora 44, the extension installed with `prodcaptain extension install` finds the Linux binary through `prodcaptain.path`, `PATH` or `~/.local/bin`, shows run updates from `prodcaptain watch --json`, answers an interactive step's questions in the box, and opens a sign-in terminal from the Go-supplied terminal spec.",
+    "On macOS arm64, every existing required check still passes and behaviour is unchanged, iOS Simulator support included; on Linux, `doctor` reports a profile's runtime or mobile check as not available on Linux in this release, with its reason, and no run starts `limactl`, `xcrun`, `emulator` or `adb`.",
+    "No package under `internal/engine` imports `internal/app`, so a later desktop interface can reuse the engine; OS-specific code is limited to process identity, terminal control, power management and check isolation, behind build constraints.",
+    "The leak check reports zero matches, the Linux container suite, its fixtures and the CI workflow included.",
+    "For release acceptance, the operator verifies sandbox enforcement directly on an Ubuntu 24.04 VM and a Fedora 44 host or VM, and the VS Code extension on Linux with real Claude Code, Codex and GitHub sign-ins on a disposable project, against the exact archives the release tool built; a release whose Linux archives lack that record is not published.",
+    "The deployment model is unchanged on Linux: one ProdCaptain binary per platform and architecture, with no new required daemon, database or language runtime, and no recurring cost.",
+    "The brief's platform scope (Non-goals and the Deployment and configuration constraint), the architecture's Platform constraint, P1 and Technology set, the README roadmap and the user guide's installation and setup steps name Ubuntu 24.04 and Fedora 44 on amd64 and arm64, with the differences between the two distributions kept to test setup and installation instructions."
+  ],
+  "architecture_areas": [
+    {
+      "description": "The Platform constraint (macOS 15 or later on Apple silicon only) widens to Ubuntu 24.04 and Fedora 44 on amd64 and arm64. The brief's Non-goals and its Deployment and configuration constraint, which record the operator's 2026-12-14 decision against Linux, change with it.",
+      "new_boundary": false,
+      "path": "docs/architecture.md",
+      "section": "Constraints"
+    },
+    {
+      "description": "The platform guard accepts linux/amd64 and linux/arm64 beside darwin/arm64, and still refuses every other platform, naming the one it found.",
+      "new_boundary": false,
+      "path": "docs/architecture.md",
+      "section": "CLI (internal/app)"
+    },
+    {
+      "description": "The detached driver (Setsid, flock run lock), SIGTERM then SIGKILL after 3 s to the agent's process group, and orphan detection by process group and start time get Linux implementations of process identity and wait-status handling. The behaviour is unchanged.",
+      "new_boundary": false,
+      "path": "docs/architecture.md",
+      "section": "Runtime model"
+    },
+    {
+      "description": "The interactive engine depends on Darwin implementations of process identity, terminal modes and wait status. The Cut table removed the absorbed Linux files in `interactive`, `runlock`, `stateio`, `audit`, `control` and `exec`. Linux implementations come back behind build constraints, and the engine stays independent of `internal/app` and `vscode/` so a later desktop interface can reuse it.",
+      "new_boundary": false,
+      "path": "docs/architecture.md",
+      "section": "Engine (internal/engine)"
+    },
+    {
+      "description": "The check sandbox (ADR-014) uses macOS Seatbelt, which doesn't exist on Linux. A Linux check isolation mechanism, Linux kernel isolation (Landlock, seccomp and namespaces) or bubblewrap, must enforce the same boundaries for `prodcaptain check`, `task` and certification checks: writes outside the worktree and to `.git`, credential and home reads, network unless `network: true`, and the Keychain boundary's Linux counterpart (the Secret Service on the D-Bus session bus). Neither mechanism is in the technology set, and it must work without cgo (`CGO_ENABLED=0`) and without a new required daemon or runtime.",
+      "new_boundary": true,
+      "path": "docs/architecture.md",
+      "section": "Built-in steps (internal/steps)"
+    },
+    {
+      "description": "A new Linux credential trust boundary. Claude Code on Linux keeps its sign-in in `.credentials.json` in its config folder, and `gh` uses the Secret Service keyring or `hosts.yml`. The path guard, the credential deny lists of the read-only and edit permission profiles, and the sandbox must cover these Linux stores. The check service's reach from Codex was proven on macOS only (ADR-024 proof, `/private/tmp` socket path). On Linux, Codex's own Linux sandbox must pass the same probe before a Codex edit step is given the service, and ADR-008's account separation must be qualified for the Linux builds.",
+      "new_boundary": true,
+      "path": "docs/architecture.md",
+      "section": "Agents, roles and accounts"
+    },
+    {
+      "description": "Pins and downloads for the Linux artifacts of Claude Code (the release bucket's Linux platforms) and Codex (the Linux packages on `openai/codex` releases), for amd64 and arm64, with the same sha256, size-cap, host, extraction and version-probe rules. The vendors and hosts stay the same.",
+      "new_boundary": false,
+      "path": "docs/architecture.md",
+      "section": "CLI installer (internal/install)"
+    },
+    {
+      "description": "Linux sandbox self-test probes; Linux fix actions for git and `gh` that install nothing; runtime and mobile-check tools reported as not available on Linux; Linux-specific environment and secret-store checks.",
+      "new_boundary": false,
+      "path": "docs/architecture.md",
+      "section": "Doctor and leak check (internal/doctor)"
+    },
+    {
+      "description": "`prodcaptain update` selects the release archive for the running OS and architecture, and refuses any other. Signature verification uses the Linux system's `ssh-keygen`. `extension install` runs the Linux `code` command.",
+      "new_boundary": false,
+      "path": "docs/architecture.md",
+      "section": "Update and extension install (internal/update, internal/extension)"
+    },
+    {
+      "description": "The release tool builds `linux-amd64` and `linux-arm64` archives beside `darwin-arm64` (`CGO_ENABLED=0`, VSIX embedded), lists all three in the signed `checksums.txt`, and runs the Linux checks it can't run on the Mac through the Linux suite.",
+      "new_boundary": false,
+      "path": "docs/architecture.md",
+      "section": "Release tool (tools/release)"
+    },
+    {
+      "description": "Release acceptance on Linux: sandbox enforcement verified directly on Ubuntu 24.04 and Fedora 44 virtual machines for release acceptance, a Ubuntu VM and a Fedora 44 host or VM, and the extension verified with real Claude Code, Codex and GitHub sign-ins against the exact archives built. The hypervisor or host for those machines is outside the technology set (Lima is adopted only as a project's optional runtime). The first-install steps gain the Linux checksum command, and `verify-release.yml` checks the Linux archives too.",
+      "new_boundary": true,
+      "path": "docs/architecture.md",
+      "section": "Release, signing and acceptance"
+    },
+    {
+      "description": "A shared Linux container suite: the Go tests, installation, `doctor` and a representative workflow, run locally and in one GitHub Actions matrix of Ubuntu 24.04 and Fedora 44 container jobs on `ubuntu-24.04` (amd64) and `ubuntu-24.04-arm` (arm64). It needs a container runtime (Docker Engine or Podman) with Ubuntu 24.04 and Fedora 44 container images, and Xvfb to run VS Code's Electron headless in those containers. Both are outside the technology set for ProdCaptain's own checks: Docker Engine is adopted only inside a project's Lima VM, and the brief excludes the operator's Docker. The current Ubuntu CI job analyzes the macOS target and gains Linux targets. The suite's driver must be Go (D11).",
+      "new_boundary": true,
+      "path": "docs/architecture.md",
+      "section": "Checks"
+    },
+    {
+      "description": "On Linux: CLI discovery (`prodcaptain.path`, `PATH`, `~/.local/bin`), terminal specs with a Linux shell, `watch`, and questions answered in the box. The extension keeps its TypeScript stack and CLI interface.",
+      "new_boundary": false,
+      "path": "docs/architecture.md",
+      "section": "VS Code extension (vscode/)"
+    },
+    {
+      "description": "On Linux, the Lima runtime and the iOS and Android test devices aren't available in this stage. Profiles that configure them get a stated reason, and no Linux run starts `limactl`, `xcrun`, `emulator` or `adb`.",
+      "new_boundary": false,
+      "path": "docs/architecture.md",
+      "section": "Project runtime and test devices"
+    },
+    {
+      "description": "`milestone.awake` uses `/usr/bin/caffeinate` and `/usr/bin/pmset`, which are macOS-only. On Linux, milestone runs need either a Linux equivalent or the existing warning when the machine can't be kept awake.",
+      "new_boundary": false,
+      "path": "docs/architecture.md",
+      "section": "Factory core (internal/factory)"
+    },
+    {
+      "description": "OS-specific files behind build constraints, limited to process identity, terminal control, power management and check isolation. The dependency allowlist is checked for the Linux module graphs too.",
+      "new_boundary": false,
+      "path": "docs/architecture.md",
+      "section": "Repository and package layout"
+    },
+    {
+      "description": "New members, each with an ADR: the Linux check isolation mechanism, Linux kernel isolation (Landlock, seccomp and namespaces) or bubblewrap, replacing macOS Seatbelt on Linux; a container runtime (Docker Engine or Podman) with Ubuntu 24.04 and Fedora 44 container images for ProdCaptain's own test suite; Xvfb for the Linux extension tests; and the Ubuntu 24.04 and Fedora 44 virtual machines for release acceptance. Linux's `ssh-keygen` and the Linux builds of the pinned CLIs extend existing members to Linux.",
+      "new_boundary": true,
+      "path": "docs/architecture.md",
+      "section": "Technology set"
+    },
+    {
+      "description": "P1 (macOS arm64 only), P2 (one signed binary per platform), P8 (sandbox boundaries and their probe on Linux), P22 (Go only, `CGO_ENABLED=0`, no new daemon or runtime), P25 (Linux release acceptance), P27 (Linux artifacts of `install-cli`) and P5 (Linux credential stores) change their scope or verification.",
+      "new_boundary": false,
+      "path": "docs/architecture.md",
+      "section": "Production requirements"
+    }
+  ],
+  "check_plan": [
+    {
+      "check": "go-vet-linux",
+      "criterion": "The `prodcaptain` binary builds with `CGO_ENABLED=0` for linux/amd64 and linux/arm64 as well as darwin/arm64, and `go vet ./...` passes for each of the three targets.",
+      "id": "T1",
+      "outstanding": [
+        "the check `go-vet-linux` is not in the profile: add it with `prodcaptain profile add-check go-vet-linux --command=<command>` before this issue's delivery, which runs it"
+      ],
+      "test_plan": {
+        "access": null,
+        "data": "none",
+        "data_source": "none",
+        "runner": "A new check that cross-builds `./cmd/prodcaptain` with `CGO_ENABLED=0` and runs `go vet ./...` with `GOOS=linux` for `GOARCH=amd64` and `arm64`, in the check sandbox on the operator's Mac, with no network.",
+        "setup": "none: the `deps` check has already downloaded the modules into the shared module cache",
+        "technology": null
+      }
+    },
+    {
+      "check": "go-test",
+      "criterion": "The platform guard accepts darwin/arm64, linux/amd64 and linux/arm64 and refuses every other platform, naming the platform it found.",
+      "id": "T2",
+      "outstanding": [],
+      "test_plan": {
+        "access": null,
+        "data": "A table of GOOS/GOARCH pairs passed to the guard (darwin/arm64, linux/amd64, linux/arm64, darwin/amd64, windows/amd64, linux/386, freebsd/arm64), with the expected accept or refusal message",
+        "data_source": "fixture",
+        "runner": "A Go unit test of the platform guard, run by `go test` in the check sandbox on the operator's Mac",
+        "setup": "none",
+        "technology": null
+      }
+    },
+    {
+      "check": "linux-suite",
+      "criterion": "On Ubuntu 24.04 and Fedora 44, on amd64 and arm64, as a non-root user: a detached run completes after the parent's process group is killed; `prodcaptain stop` sends SIGTERM, then SIGKILL after 3 s, to the agent's process group and leaves zero of the run's agent processes alive; `resume` kills an orphaned group only when its recorded start time matches; and `resume --attach` runs an interactive step in a terminal and restores the terminal's modes when it ends.",
+      "id": "T3",
+      "outstanding": [
+        "No container runtime is available to ProdCaptain's checks: the check sandbox can't start containers, and the ProdCaptain profile configures no runtime.",
+        "The operator hasn't given permission to download the Ubuntu 24.04 and Fedora 44 images and the Linux Go toolchain into the suite's environment; the profile records no `permissions`.",
+        "Running the amd64 containers locally needs an amd64 Linux host or emulation, which the operator's arm64 Mac doesn't provide natively.",
+        "the check `linux-suite` is not in the profile: add it with `prodcaptain profile add-check linux-suite --command=<command>` before this issue's delivery, which runs it"
+      ],
+      "test_plan": {
+        "access": null,
+        "data": "A disposable git repository, fixture agent CLIs that sleep, ignore SIGTERM or ask a question, and a recorded run state with an orphaned group whose start time matches and one whose start time doesn't",
+        "data_source": "fixture",
+        "runner": "The shared Linux container suite, driven by a Go tool in the repository (no shell script, D11), which runs the Linux build's Go tests in the Ubuntu 24.04 and Fedora 44 containers as a non-root user, locally and in the GitHub Actions matrix; not the check sandbox, which can't start containers",
+        "setup": "Ubuntu 24.04 and Fedora 44 container images with git and the pinned Go toolchain (go1.27.5), a non-root user, and a pseudo-terminal for the attach test",
+        "technology": "a container runtime (Docker Engine or Podman) with Ubuntu 24.04 and Fedora 44 container images"
+      }
+    },
+    {
+      "check": "linux-suite",
+      "criterion": "On Ubuntu 24.04 and Fedora 44, on amd64 and arm64, the Linux check sandbox enforces the seatbelt's boundaries for agent checks and certification checks alike: zero successful writes outside the worktree or to `.git`; zero successful reads of `~/.ssh`, `~/.config/gh`, `~/.claude/.credentials.json`, any account's sign-in folder or other files in the home folder; zero successful connections to the Secret Service on the D-Bus session bus; zero network connections unless the check has `network: true`; and no environment variable outside the documented list.",
+      "id": "T4",
+      "outstanding": [
+        "No container runtime is available to ProdCaptain's checks: the check sandbox can't start containers, and the ProdCaptain profile configures no runtime.",
+        "The operator hasn't given permission to download the Ubuntu 24.04 and Fedora 44 images into the suite's environment; the profile records no `permissions`.",
+        "The container settings the Linux isolation mechanism needs (for example user namespaces or seccomp under the container runtime's default profile, and Ubuntu 24.04's AppArmor restriction on unprivileged user namespaces on the runner host) are undecided until the architecture chooses the mechanism.",
+        "the check `linux-suite` is not in the profile: add it with `prodcaptain profile add-check linux-suite --command=<command>` before this issue's delivery, which runs it"
+      ],
+      "test_plan": {
+        "access": null,
+        "data": "Planted fake credentials and marker files, and fixture checks that each try one forbidden write, read, connection or environment read, with and without `network: true`",
+        "data_source": "fixture",
+        "runner": "Sandbox boundary tests in the shared Linux container suite, run as a non-root user in the Ubuntu 24.04 and Fedora 44 containers on amd64 and arm64, locally and in the GitHub Actions matrix",
+        "setup": "A non-root user's home with planted fake credential files (`~/.ssh/id_ed25519`, `~/.config/gh/hosts.yml`, `~/.claude/.credentials.json`, an account sign-in folder), a D-Bus session bus with a stub Secret Service, and a local listener outside the sandbox as the network target",
+        "technology": "a container runtime (Docker Engine or Podman) with Ubuntu 24.04 and Fedora 44 container images"
+      }
+    },
+    {
+      "check": "linux-suite",
+      "criterion": "On Linux, `doctor` runs the sandbox self-test and reports a failed probe as a problem with one fix action, and every editing run refuses to start with a next action when isolation can't be enforced; no check ever runs outside the sandbox as a fallback.",
+      "id": "T5",
+      "outstanding": [
+        "No container runtime is available to ProdCaptain's checks: the check sandbox can't start containers, and the ProdCaptain profile configures no runtime.",
+        "The operator hasn't given permission to download the Ubuntu 24.04 and Fedora 44 images into the suite's environment; the profile records no `permissions`.",
+        "the check `linux-suite` is not in the profile: add it with `prodcaptain profile add-check linux-suite --command=<command>` before this issue's delivery, which runs it"
+      ],
+      "test_plan": {
+        "access": null,
+        "data": "A disposable repository with an active fixture profile and one required check, and an editing workflow started in each container",
+        "data_source": "fixture",
+        "runner": "Tests in the shared Linux container suite, run as a non-root user in the Ubuntu 24.04 and Fedora 44 containers, locally and in the GitHub Actions matrix",
+        "setup": "One container where the isolation mechanism works, and one started without the kernel feature or permission it needs, so the probe fails",
+        "technology": "a container runtime (Docker Engine or Podman) with Ubuntu 24.04 and Fedora 44 container images"
+      }
+    },
+    {
+      "check": "linux-suite",
+      "criterion": "A representative workflow, run as a non-root user in the Ubuntu 24.04 and Fedora 44 containers on amd64 and arm64 with a disposable repository, agent fixtures and the recording `gh` stub, completes after a failed check is repaired and the run is stopped and resumed; it leaves zero run processes alive and repeats zero commits, pushes, pull requests, comments or issues.",
+      "id": "T6",
+      "outstanding": [
+        "No container runtime is available to ProdCaptain's checks: the check sandbox can't start containers, and the ProdCaptain profile configures no runtime.",
+        "The operator hasn't given permission to download the Ubuntu 24.04 and Fedora 44 images and the Linux Go toolchain into the suite's environment; the profile records no `permissions`.",
+        "Running the amd64 containers locally needs an amd64 Linux host or emulation, which the operator's arm64 Mac doesn't provide natively.",
+        "the check `linux-suite` is not in the profile: add it with `prodcaptain profile add-check linux-suite --command=<command>` before this issue's delivery, which runs it"
+      ],
+      "test_plan": {
+        "access": null,
+        "data": "A disposable git repository with a bare origin, a fixture profile with one required check that fails on the first candidate and passes after the fixture repair turn, and recorded agent handoffs",
+        "data_source": "fixture",
+        "runner": "The representative-workflow test of the shared Linux container suite, run as a non-root user in the Ubuntu 24.04 and Fedora 44 containers on amd64 and arm64, locally and in the GitHub Actions matrix",
+        "setup": "The Linux `prodcaptain` binary installed for the non-root user, `PRODCAPTAIN_HOME` in a temporary folder, `PRODCAPTAIN_GH`, `PRODCAPTAIN_CLAUDE` and `PRODCAPTAIN_CODEX` pointing at the recording stub and fixture agents",
+        "technology": "a container runtime (Docker Engine or Podman) with Ubuntu 24.04 and Fedora 44 container images"
+      }
+    },
+    {
+      "check": "linux-suite",
+      "criterion": "The same container suite (the Go tests, installation, `doctor` and the representative workflow) runs locally and in one GitHub Actions matrix of the Ubuntu 24.04 and Fedora 44 containers on `ubuntu-24.04` (amd64) and `ubuntu-24.04-arm` (arm64), with no secret, a read-only token, `pull_request` only, every action pinned by commit, and no paid service.",
+      "id": "T7",
+      "outstanding": [
+        "The operator hasn't given permission for hosted CI to run the Linux container matrix on `ubuntu-24.04` and `ubuntu-24.04-arm`; the profile records no `permissions`.",
+        "Whether `ubuntu-24.04-arm` runners and the Linux minutes stay free depends on the repository being public, which the contract documents don't confirm.",
+        "the check `linux-suite` is not in the profile: add it with `prodcaptain profile add-check linux-suite --command=<command>` before this issue's delivery, which runs it"
+      ],
+      "test_plan": {
+        "access": null,
+        "data": "The same disposable repositories, agent fixtures and recording `gh` stub as the local run",
+        "data_source": "fixture",
+        "runner": "GitHub Actions container jobs in `.github/workflows/ci.yml`: a matrix of the Ubuntu 24.04 and Fedora 44 containers on `ubuntu-24.04` and `ubuntu-24.04-arm`, running the same Go suite driver as the local run, with the workflow linters checking its permissions and pins",
+        "setup": "The container images pulled by the runner, the pinned Go toolchain, and no secret",
+        "technology": "a container runtime (Docker Engine or Podman) with Ubuntu 24.04 and Fedora 44 container images"
+      }
+    },
+    {
+      "check": "go-test",
+      "criterion": "`prodcaptain install-cli` on Linux installs only the pinned Linux builds of Claude Code and Codex for the machine's architecture: zero installed or executed files whose sha256 differs from the pin or the vendor's checksum, and zero writes outside `~/.prodcaptain/cli/` and `~/.prodcaptain/tmp/`.",
+      "id": "T8",
+      "outstanding": [
+        "The pinned Linux artifacts are not chosen yet (Claude Code's glibc or musl build, and Codex's Linux package for each architecture), so the pins' sha256 values don't exist."
+      ],
+      "test_plan": {
+        "access": null,
+        "data": "Fixture Linux artifacts for amd64 and arm64: a Claude release manifest with Linux platforms, Codex Linux packages and their SHA256SUMS, plus a tampered binary, a checksum mismatch, an oversize body, a cross-host redirect and an escaping archive entry",
+        "data_source": "fixture",
+        "runner": "Go tests of `internal/install` with the target platform injected, run by `go test` in the check sandbox on the operator's Mac, against a local HTTPS server and the recording `gh` stub",
+        "setup": "A local HTTPS server and the recording `gh` stub, as the existing install-cli tests use",
+        "technology": null
+      }
+    },
+    {
+      "check": "go-test",
+      "criterion": "The release tool builds signed `linux-amd64` and `linux-arm64` archives beside the `darwin-arm64` one, each listed in the signed `checksums.txt` with the VSIX embedded in its binary; `prodcaptain update` installs only the archive for the platform it runs on, and refuses another platform's archive, a tampered archive or a bad signature, leaving the current binary in place.",
+      "id": "T9",
+      "outstanding": [],
+      "test_plan": {
+        "access": null,
+        "data": "Fixture releases with archives for darwin-arm64, linux-amd64 and linux-arm64, a tampered archive, a wrong-platform archive and a bad `checksums.txt.sig`",
+        "data_source": "fixture",
+        "runner": "Release-tool and `internal/update` Go tests, run by `go test` in the check sandbox on the operator's Mac, with the target platform injected",
+        "setup": "A throwaway SSH signing key and `allowed_signers` generated by the test, and the recording `gh` stub",
+        "technology": null
+      }
+    },
+    {
+      "check": "go-test",
+      "criterion": "The module graphs of the binary and the tests for linux/amd64 and linux/arm64 hold no module outside the dependency allowlist.",
+      "id": "T10",
+      "outstanding": [],
+      "test_plan": {
+        "access": null,
+        "data": "none",
+        "data_source": "none",
+        "runner": "The dependency allowlist test in `internal/content`, extended to read `go list -deps` with `GOOS=linux` for amd64 and arm64, run by `go test` in the check sandbox on the operator's Mac",
+        "setup": "none",
+        "technology": null
+      }
+    },
+    {
+      "check": "govulncheck-linux",
+      "criterion": "`govulncheck` reports zero reachable vulnerabilities for linux/amd64 and linux/arm64, as for darwin/arm64.",
+      "id": "T11",
+      "outstanding": [
+        "the check `govulncheck-linux` is not in the profile: add it with `prodcaptain profile add-check govulncheck-linux --command=<command>` before this issue's delivery, which runs it"
+      ],
+      "test_plan": {
+        "access": "vuln.go.dev over HTTPS, which the check reaches only with `network: true`, as the existing `govulncheck` check does",
+        "data": "The Go vulnerability database",
+        "data_source": "external",
+        "runner": "A new check that runs `go tool govulncheck ./...` with `GOOS=linux` for `GOARCH=amd64` and `arm64`, in the check sandbox on the operator's Mac",
+        "setup": "none",
+        "technology": null
+      }
+    },
+    {
+      "check": "vscode-test-linux",
+      "criterion": "In VS Code on Ubuntu 24.04 and Fedora 44, the extension installed with `prodcaptain extension install` finds the Linux binary through `prodcaptain.path`, `PATH` or `~/.local/bin`, shows run updates from `prodcaptain watch --json`, answers an interactive step's questions in the box, and opens a sign-in terminal from the Go-supplied terminal spec.",
+      "id": "T12",
+      "outstanding": [
+        "No container runtime is available to ProdCaptain's checks: the check sandbox can't start containers, and the ProdCaptain profile configures no runtime.",
+        "The operator hasn't given permission to download Linux VS Code, Xvfb and the container images into the suite's environment; the profile records no `permissions`.",
+        "the check `vscode-test-linux` is not in the profile: add it with `prodcaptain profile add-check vscode-test-linux --command=<command>` before this issue's delivery, which runs it"
+      ],
+      "test_plan": {
+        "access": null,
+        "data": "Recorded JSON envelope and `watch` fixtures, a fixture run parked on an interactive step's questions, and a fixture sign-in terminal spec",
+        "data_source": "fixture",
+        "runner": "The extension's `@vscode/test-cli` suite against the Linux `prodcaptain` binary, run under Xvfb in the Ubuntu 24.04 and Fedora 44 containers by the shared Linux suite, locally and in the GitHub Actions matrix",
+        "setup": "Node.js 24 with npm, the Linux `prodcaptain` binary, Xvfb, and `@vscode/test-electron`'s download of Linux VS Code into the check home",
+        "technology": "Xvfb"
+      }
+    },
+    {
+      "check": "go-test",
+      "criterion": "On macOS arm64, every existing required check still passes and behaviour is unchanged, iOS Simulator support included; on Linux, `doctor` reports a profile's runtime or mobile check as not available on Linux in this release, with its reason, and no run starts `limactl`, `xcrun`, `emulator` or `adb`.",
+      "id": "T13",
+      "outstanding": [],
+      "test_plan": {
+        "access": null,
+        "data": "Fixture profiles with a runtime, an iOS check and an Android check",
+        "data_source": "fixture",
+        "runner": "Go tests of `internal/doctor` and the run driver with the platform injected as Linux, run by `go test` in the check sandbox on the operator's Mac, beside the unchanged macOS tests",
+        "setup": "Recording `limactl`, `xcrun simctl`, `emulator` and `adb` stubs, as the Stage 8 tests use",
+        "technology": null
+      }
+    },
+    {
+      "check": "go-test",
+      "criterion": "No package under `internal/engine` imports `internal/app`, so a later desktop interface can reuse the engine; OS-specific code is limited to process identity, terminal control, power management and check isolation, behind build constraints.",
+      "id": "T14",
+      "outstanding": [],
+      "test_plan": {
+        "access": null,
+        "data": "none",
+        "data_source": "none",
+        "runner": "A Go test in `internal/content` that reads the import graph of `internal/engine/...` for darwin and linux targets, and lists the files with OS build constraints against the allowed concerns, run by `go test` in the check sandbox on the operator's Mac",
+        "setup": "none",
+        "technology": null
+      }
+    },
+    {
+      "check": "leak-check",
+      "criterion": "The leak check reports zero matches, the Linux container suite, its fixtures and the CI workflow included.",
+      "id": "T15",
+      "outstanding": [],
+      "test_plan": null
+    },
+    {
+      "check": "linux-release-acceptance",
+      "criterion": "For release acceptance, the operator verifies sandbox enforcement directly on an Ubuntu 24.04 VM and a Fedora 44 host or VM, and the VS Code extension on Linux with real Claude Code, Codex and GitHub sign-ins on a disposable project, against the exact archives the release tool built; a release whose Linux archives lack that record is not published.",
+      "id": "T16",
+      "outstanding": [
+        "No Ubuntu 24.04 VM or Fedora 44 host or VM is provisioned, and the technology to host them is not chosen.",
+        "The operator hasn't given permission for evidence from a person on these machines, or for the VMs' sign-ins to the operator's accounts; the profile records no `permissions`.",
+        "No disposable GitHub repository for Linux acceptance exists yet.",
+        "How the Linux acceptance record is bound to the archives' sha256 and required by `publish` is not designed yet.",
+        "the check `linux-release-acceptance` is not in the profile: add it with `prodcaptain profile add-check linux-release-acceptance --command=<command>` before this issue's delivery, which runs it"
+      ],
+      "test_plan": {
+        "access": "The operator's own Claude, ChatGPT and GitHub accounts, signed in through each CLI's own login on the VMs, with internet access from the VMs to Anthropic, OpenAI and GitHub",
+        "data": "Real Claude Code, Codex and GitHub sign-ins on a disposable project",
+        "data_source": "external",
+        "runner": "The operator on an Ubuntu 24.04 VM and a Fedora 44 host or VM, running the Linux archives the release tool built, with the sandbox boundary tests and a VS Code session; the result is recorded against each archive's sha256 for the release tool's `publish`",
+        "setup": "An Ubuntu 24.04 VM and a Fedora 44 host or VM with VS Code, git and `gh`; `install-cli` for the pinned Claude Code and Codex; a disposable GitHub repository",
+        "technology": "Ubuntu 24.04 and Fedora 44 virtual machines for release acceptance"
+      }
+    }
+  ],
+  "goal": "Run the existing ProdCaptain CLI and VS Code extension on Ubuntu 24.04 and Fedora 44, on amd64 and arm64, with a Linux check sandbox that enforces the same boundaries as the macOS seatbelt, so both personas can deliver from a Linux machine. The same container test suite runs locally and in one GitHub Actions matrix, and the Go workflow engine stays independent of the CLI and VS Code interfaces so a later desktop version can reuse it.",
+  "journey_changes": [
+    {
+      "change": "changed",
+      "description": "On Linux, `doctor` runs the Linux check sandbox's self-test in place of the seatbelt probe and refuses editing runs when it fails. Its fix actions for git and `gh` point to the distribution's package manager and `gh`'s official Linux instructions instead of `xcode-select --install`. A profile's runtime or mobile checks are reported as not available on Linux in this release.",
+      "path": "docs/journeys.md",
+      "role": "user_journey",
+      "section": "J1 — Configure a project",
+      "step": "J1.2"
+    },
+    {
+      "change": "changed",
+      "description": "`install-cli` on Linux installs the pinned, verified Linux builds of Claude Code and Codex for the machine's architecture. On Linux, Claude Code keeps its sign-in in a file inside its config folder, not in the Keychain, so account sign-in and the never-read-tokens rule must cover that file.",
+      "path": "docs/journeys.md",
+      "role": "user_journey",
+      "section": "J1 — Configure a project",
+      "step": "J1.3"
+    },
+    {
+      "change": "changed",
+      "description": "On Linux, the project runtime (Lima) and the test devices (iOS Simulator, Android emulator) are not available in this stage. Setting them up, and runs that need them, say so with the reason, and iOS Simulator support stays on macOS.",
+      "path": "docs/journeys.md",
+      "role": "user_journey",
+      "section": "J1 — Configure a project",
+      "step": "J1.5"
+    },
+    {
+      "change": "changed",
+      "description": "On Linux, agent checks and certification checks run in the Linux check sandbox. It enforces the same filesystem, credential, environment and network boundaries as the seatbelt. A run never falls back to running a check outside the sandbox.",
+      "path": "docs/journeys.md",
+      "role": "user_journey",
+      "section": "J3 — Deliver an issue",
+      "step": "J3.5"
+    },
+    {
+      "change": "changed",
+      "description": "The step keeps the Mac awake with `caffeinate`. On Linux, the machine must either be kept awake through a Linux equivalent or the run must go on with the existing warning. Which one is an open question.",
+      "path": "docs/journeys.md",
+      "role": "user_journey",
+      "section": "J3b — Deliver a milestone",
+      "step": "J3b.6"
+    },
+    {
+      "change": "changed",
+      "description": "On Linux, Stop sends SIGTERM, then SIGKILL after 3 s, to the agent's process group, and leaves none of the run's processes alive, as on macOS.",
+      "path": "docs/journeys.md",
+      "role": "user_journey",
+      "section": "J5 — Recover",
+      "step": "J5.2"
+    },
+    {
+      "change": "changed",
+      "description": "On Linux, resume finds an orphaned agent group by its Linux process identity and recorded start time, and kills it only when the start time matches. Interactive attach (`resume --attach`) works in a Linux terminal and restores its modes.",
+      "path": "docs/journeys.md",
+      "role": "user_journey",
+      "section": "J5 — Recover",
+      "step": "J5.3"
+    },
+    {
+      "change": "changed",
+      "description": "At the command line on Linux, an interactive step runs in a terminal with `resume --attach` and reopens at the same step after the terminal closes, as on macOS. In VS Code on Linux, its questions show in the box.",
+      "path": "docs/journeys.md",
+      "role": "user_journey",
+      "section": "J8 — Start a project from scratch",
+      "step": "J8.3"
+    }
+  ],
+  "missing_roles": [],
+  "non_goals": [
+    "The project runtime (Lima VM with Docker Engine) and Android emulation on Linux; optional project runtimes are outside this stage.",
+    "iOS Simulator support anywhere but macOS.",
+    "Windows, Intel Macs, and Linux distributions or versions other than Ubuntu 24.04 and Fedora 44.",
+    "Running ProdCaptain as root on Linux.",
+    "Building, signing or publishing releases in hosted CI; releases stay built, accepted, signed and published on the operator's Mac (ADR-010, ADR-026).",
+    "New required daemons, databases or language runtimes, or a change of the CLI's JSON interface the extension uses.",
+    "The desktop application itself; this stage only keeps the Go workflow engine independent of the CLI and VS Code interfaces.",
+    "Distribution packages (`.deb`, `.rpm`), a package repository or a Marketplace listing."
+  ],
+  "open_questions": [
+    "Which Linux isolation mechanism replaces Seatbelt: in-binary Linux kernel isolation (Landlock, seccomp and namespaces, with no cgo) or bubblewrap as a required external tool? What minimum kernel and Landlock ABI does it need for network denial? How does it work inside GitHub Actions container jobs, given the container runtime's default seccomp profile and Ubuntu 24.04's AppArmor restriction on unprivileged user namespaces?",
+    "What is the Keychain boundary's Linux counterpart, and which credential stores are denied: the Secret Service on the D-Bus session bus, `gh`'s keyring or `hosts.yml`, and Claude Code's `~/.claude/.credentials.json`? Does the path guard (P5) need to name them?",
+    "Which container runtime runs the shared suite locally (Docker Engine or Podman), and where? On the operator's arm64 Mac it needs a Linux VM, Lima is adopted only as a project's optional runtime, and the brief excludes the operator's Docker. How are the amd64 containers run locally?",
+    "How is Linux release acceptance bound to the exact bytes? The release tool and `acceptance verify` run on the Mac, while sandbox enforcement and the extension are verified on an Ubuntu 24.04 VM and a Fedora 44 host or VM. Where is that recorded, and does `publish` refuse without it?",
+    "Are milestone runs (J3b) part of the core workflows Linux acceptance covers? If so, should the machine be kept awake through a Linux equivalent of `caffeinate` (for example `systemd-inhibit`), or should the run go on with the existing warning?",
+    "Which Linux builds of Claude Code and Codex are pinned (glibc or musl, for each architecture)? Does Codex's Linux sandbox pass the check-service reach probe that ADR-024 proved only on macOS? Does ADR-008's account separation hold for the Linux builds?",
+    "Is the repository public, so that the `ubuntu-24.04-arm` runners and the Linux container matrix stay within the zero-recurring-cost constraint?",
+    "The request puts the Linux plan's issues in GitHub Project 14, while the profile's `github.project.number` is 10. Should publication for this feature use Project 14, and how is that set without changing the profile for other work?",
+    "Should the platform guard accept any linux/amd64 or linux/arm64 system, or only the qualified Ubuntu 24.04 and Fedora 44, with a warning on others?",
+    "The brief records the operator's decision of 2026-12-14 against Linux. Which decision record or ADR supersedes it, and which parts of ADR-014 (Seatbelt), ADR-010 and ADR-026 (macOS-only builds and CI) does this stage supersede?"
+  ],
+  "personas": [
+    "Experienced engineer",
+    "First-time operator"
+  ],
+  "recommendation": {
+    "path": "architecture",
+    "rationale": "Rule 3 applies. The feature changes journey steps J1.2, J1.3, J1.5, J3.5, J3b.6, J5.2, J5.3 and J8.3, and it needs technology outside the technology set: a Linux check isolation mechanism to replace Seatbelt, a new Linux credential trust boundary, a container runtime with Ubuntu 24.04 and Fedora 44 images and Xvfb for ProdCaptain's own test suite, and Linux virtual machines for release acceptance. The architecture path, with ADRs, must also update the brief's and architecture's platform scope, which the operator's 2026-12-14 decision fixed as macOS arm64 only."
+  },
+  "slug": "linux-compatibility",
+  "source": {
+    "kind": "goal",
+    "ref": null
+  }
+}

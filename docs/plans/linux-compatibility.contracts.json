@@ -1,0 +1,115 @@
+{
+  "feature_slug": "linux-compatibility",
+  "brief": {
+    "path": "docs/plans/linux-compatibility.brief.json",
+    "sha256": "c02dd46824b7b89a3ec226b387d80f3233a4376294907c8789a8a347310fd87a"
+  },
+  "docs": [
+    {
+      "role": "brief",
+      "path": "docs/brief.md",
+      "section": null,
+      "sha256": "96952539636ee5f37d04aad32decc96347163657a02f78ab34d5b2465dcd881f",
+      "git_sha": "b09d9a2baf8ba2e8607c4c79fccdd01cf2da484b",
+      "changed": false
+    },
+    {
+      "role": "user_journey",
+      "path": "docs/journeys.md",
+      "section": null,
+      "sha256": "d7b4dd0c71ef8af5231ac63eb7b4d534501342b0601140fbb9a14a3436429c5a",
+      "git_sha": "f1e61f47cb6b17f8a84a195b5e3e1e273f7004f8",
+      "changed": true
+    },
+    {
+      "role": "architecture",
+      "path": "docs/architecture.md",
+      "section": null,
+      "sha256": "b20d34e80c1c9ecdf68aadbccb7d8da8c0fc61fd36fe6fe0ab5a2bc4cedb3860",
+      "git_sha": "3ac4ba4b0405550a9b9456fb8487e3571dac6b22",
+      "changed": true
+    },
+    {
+      "role": "adr_dir",
+      "path": "docs/adr/ADR-010-local-release-and-ssh-signing.md",
+      "section": null,
+      "sha256": "8048dc825ec3e9a759c475920b1c29d6bfbe0141dde4a7a0e88b5f45cb7fb70e",
+      "git_sha": "b9f703e4b995dfe968d603cd33141e711591a044",
+      "changed": true
+    },
+    {
+      "role": "adr_dir",
+      "path": "docs/adr/ADR-014-sandboxed-certification-checks.md",
+      "section": null,
+      "sha256": "fa1eae56810e4ee4496697402ec80ac0b0dca6eeec2dd27bb767d24c273fa747",
+      "git_sha": "685cd7a2ddd6da7431a0835acddb450f0f9498f6",
+      "changed": true
+    },
+    {
+      "role": "adr_dir",
+      "path": "docs/adr/ADR-015-install-cli.md",
+      "section": null,
+      "sha256": "da16b0a67f1c6857da6d6cbe18f5dd6c1f531fe42bad8e6c4f118ffb78269b80",
+      "git_sha": "562fb19dfb01cb217b6c61150ea8b9df4b1f1e8b",
+      "changed": true
+    },
+    {
+      "role": "adr_dir",
+      "path": "docs/adr/ADR-021-unattended-milestone-runs.md",
+      "section": null,
+      "sha256": "a58fe9f6c68f83a9742eb0ae046927c7423899119d99a0e565cd58a3454c06de",
+      "git_sha": "1f51e0f6e96b5a958fe18a9d36a9e219e92572c5",
+      "changed": true
+    },
+    {
+      "role": "adr_dir",
+      "path": "docs/adr/ADR-026-hosted-ci-and-protected-refs.md",
+      "section": null,
+      "sha256": "a0052d89af5380f3d52d8af80653a7a714a8b4ebe6b51bcacb8caa6f1ec7e86a",
+      "git_sha": "336d1450f47a8ca2fe5071e76b3ece443084c5ed",
+      "changed": true
+    },
+    {
+      "role": "adr_dir",
+      "path": "docs/adr/ADR-031-linux-platform-support.md",
+      "section": null,
+      "sha256": "7c5193d64154cbc8659ff506e3c5d3568fed3b8d066c3df461bd7b47a16eccf6",
+      "git_sha": "14ecc5c1ccc9959623de7a24c756762706c70ced",
+      "changed": true
+    },
+    {
+      "role": "adr_dir",
+      "path": "docs/adr/ADR-032-linux-check-sandbox.md",
+      "section": null,
+      "sha256": "882d096935ad63b4b6500533212c41ac8647a54d9a7446de761c34c398c2ee9f",
+      "git_sha": "0b9b0ea5be23b2a101ad85459063b764a2629bfd",
+      "changed": true
+    },
+    {
+      "role": "adr_dir",
+      "path": "docs/adr/ADR-033-linux-container-suite.md",
+      "section": null,
+      "sha256": "472ad03a1839adfbed63dc66b2d861b16a8ecf2fe271c5b9e1ce119b1da68026",
+      "git_sha": "4dd8c0870f84b48357a1aea50ac9755dee509ffb",
+      "changed": true
+    },
+    {
+      "role": "adr_dir",
+      "path": "docs/adr/ADR-034-linux-release-acceptance.md",
+      "section": null,
+      "sha256": "f925f16eebd348be41b795cac3d9befca46a23e43048bae541c8fd02472ff879",
+      "git_sha": "c24c9815263d42275b0a6a0ab3228397d67fc653",
+      "changed": true
+    },
+    {
+      "role": "adr_dir",
+      "path": "docs/adr/ADR-035-keeping-a-linux-machine-awake.md",
+      "section": null,
+      "sha256": "11d5910b0348b52147e35546894be6fc004081fd06dc5902249b50fd1928b710",
+      "git_sha": "50505640103ea53e97ea83240fb3cf61c8f63f92",
+      "changed": true
+    }
+  ],
+  "base_git_sha": "ef2962269bf10c85308ed4ad88777f7d63de3b4c",
+  "created_at": "2026-12-31T01:50:26Z"
+}
