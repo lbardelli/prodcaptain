@@ -713,17 +713,23 @@ func (p *publication) preparedMatches(rec record) error {
 	}
 	chose := rec.Binding != nil && rec.Binding.Project != nil
 	err := readJSON(p.path(StructureFile), &got)
-	if got.Project == nil {
-		if !chose {
-			return nil
-		}
+	prepChose := got.Project != nil && got.Project.Chosen
+	// A record that can't be read whole proves nothing, even when part of
+	// it decoded.
+	if err != nil && (chose || prepChose) || chose && got.Project == nil {
 		why := "publish.structure recorded no prepared Project"
 		if err != nil {
 			why = fmt.Sprintf("the setup record %s can't be read (%v)", p.path(StructureFile), err)
 		}
 		return p.again("%s, and the plan chose %s, so no issue was created", why, preparedOf(p.projectFor(rec.Binding)))
 	}
+	// A run that chose no Project, then or now, publishes to the profile's
+	// current Project, as it does without this check.
+	if got.Project == nil || (!chose && !prepChose) {
+		return nil
+	}
 	want := preparedOf(p.projectFor(rec.Binding))
+	want.Chosen = chose
 	if *got.Project == want {
 		return nil
 	}

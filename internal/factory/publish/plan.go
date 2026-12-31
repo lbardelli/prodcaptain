@@ -119,7 +119,16 @@ func (p *publication) bindProject(b binding) (*projectChoice, error) {
 	if err != nil {
 		return nil, &parked{p.blocked(fmt.Sprintf("the plan %s: %v", b.Plan, err), "fix its frontmatter, then review it again")}
 	}
-	if !present || v == "none" {
+	if !present {
+		return nil, nil
+	}
+	// YAML reads `github_project :` and `'github_project':` as the key too;
+	// only the plain spelling is the choice, so any other is malformed.
+	if !frontmatterWrites(b.text, "github_project") {
+		return nil, &parked{p.blocked("the plan's frontmatter names github_project in a spelling other than `github_project:`",
+			"write github_project: <owner>/<number> (or none) in the frontmatter of "+b.Plan+", then review it again with implementation-plan-review in a fresh session and save the review to "+b.Review)}
+	}
+	if v == "none" {
 		return nil, nil
 	}
 	m := projectRef.FindStringSubmatch(v)
@@ -248,3 +257,21 @@ func section(text, title string) []string {
 }
 
 func short(sum string) string { return sum[:min(len(sum), 7)] }
+
+// frontmatterWrites says whether a line of text's frontmatter, between its
+// first two --- lines, starts with key and a colon, as plain YAML writes it.
+func frontmatterWrites(text, key string) bool {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	if len(lines) == 0 || lines[0] != "---" {
+		return false
+	}
+	for _, l := range lines[1:] {
+		if l == "---" {
+			return false
+		}
+		if strings.HasPrefix(l, key+":") {
+			return true
+		}
+	}
+	return false
+}

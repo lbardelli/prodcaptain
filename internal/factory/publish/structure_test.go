@@ -547,6 +547,11 @@ func TestStructureChosenProject(t *testing.T) {
 	var mutations int
 	for _, c := range f.gh.Calls(t) {
 		line := strings.Join(c.Args, " ")
+		if len(c.Args) > 2 && c.Args[0] == "project" {
+			if i := slices.Index(c.Args, "--owner"); c.Args[2] != "7" || i < 0 || c.Args[i+1] != "other" {
+				t.Errorf("gh %q names another Project; want 7 --owner other", line)
+			}
+		}
 		if strings.HasPrefix(line, "project view 3") || strings.Contains(line, "id=P1") {
 			t.Errorf("gh %q reads the profile's Project; want Project 7 of other", line)
 		}

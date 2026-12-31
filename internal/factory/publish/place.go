@@ -99,7 +99,7 @@ func (p *publication) place(ctx context.Context) (steps.Result, error) {
 	}
 	set := 0
 	if len(empty) > 0 {
-		if set, err = p.setStatus(ctx, number, c.Owner, proj.ID, status, empty); err != nil {
+		if set, err = p.setStatus(ctx, number, c.Owner, proj.ID, status, rec.Binding != nil && rec.Binding.Project != nil, empty); err != nil {
 			return steps.Result{}, err
 		}
 	}
@@ -114,7 +114,7 @@ func (p *publication) place(ctx context.Context) (steps.Result, error) {
 
 // setStatus sets the Status of each item to the option named status.
 // project is the Project's node ID.
-func (p *publication) setStatus(ctx context.Context, number, owner, project, status string, items []string) (int, error) {
+func (p *publication) setStatus(ctx context.Context, number, owner, project, status string, chosen bool, items []string) (int, error) {
 	out, err := p.gh.Read(ctx, "project", "field-list", number, "--owner", owner, "--format", "json", "--limit", "100")
 	if err != nil {
 		return 0, err
@@ -143,6 +143,11 @@ func (p *publication) setStatus(ctx context.Context, number, owner, project, sta
 				optionID = o.ID
 			}
 		}
+	}
+	if (fieldID == "" || optionID == "") && chosen {
+		// A resume reads the Status the plan was bound with, not the profile's.
+		return 0, p.refuse(fmt.Sprintf("restore the Status option %q on Project %s of %s, the one the plan chose", status, number, owner),
+			"Project %s of %s has no Status option %q", number, owner, status)
 	}
 	if fieldID == "" || optionID == "" {
 		return 0, p.refuse(fmt.Sprintf("add the Status option %q to the Project, or set github.project.status in %s to one it has", status, p.profile.Path),

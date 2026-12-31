@@ -1091,6 +1091,15 @@ func TestSetProjectGitHubProject(t *testing.T) {
 	if _, _, status, _ := p.GitHubProject(); status != "Ready / Review" {
 		t.Errorf("status = %q; want Ready / Review", status)
 	}
+	// Any non-blank name the schema accepts, with space or a line break in it.
+	for _, st := range []string{"Ready ", "Ready\nReview"} {
+		if err := SetProject(home, p, "github.project.status", st); err != nil {
+			t.Errorf("Status %q: %v; want it accepted, as the schema accepts it", st, err)
+		}
+	}
+	if err := SetProject(home, p, "github.project.status", "   "); err == nil {
+		t.Errorf("a blank Status was accepted")
+	}
 	if err := SetProject(home, p, "github.project.status", ""); err != nil {
 		t.Fatal(err)
 	}

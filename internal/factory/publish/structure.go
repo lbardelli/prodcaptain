@@ -273,7 +273,7 @@ func (p *publication) structure(ctx context.Context) (res steps.Result, err erro
 			return steps.Result{}, err
 		}
 		// publish.issues creates issues only on the Project prepared here (#65).
-		if err := p.recordPrepared(target); err != nil {
+		if err := p.recordPrepared(target, bound != nil && bound.Project != nil); err != nil {
 			return steps.Result{}, err
 		}
 	}
@@ -325,6 +325,10 @@ type preparedProject struct {
 	Owner  string `json:"owner"`
 	Number int    `json:"number"`
 	Status string `json:"status"`
+	// Chosen is true when the Project came from the plan's github_project,
+	// not the profile: a run that never chose one publishes to the
+	// profile's current Project, whatever the profile says later.
+	Chosen bool `json:"chosen,omitempty"`
 }
 
 // preparedOf is the Project a publication targets, as preparedProject.
@@ -348,7 +352,7 @@ func (c preparedProject) String() string {
 
 // recordPrepared records in StructureFile the Project publish.structure
 // prepared, keeping what the file already holds.
-func (p *publication) recordPrepared(c *projectConfig) error {
+func (p *publication) recordPrepared(c *projectConfig, chosen bool) error {
 	var rec map[string]json.RawMessage
 	if err := readJSON(p.path(StructureFile), &rec); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -356,7 +360,9 @@ func (p *publication) recordPrepared(c *projectConfig) error {
 	if rec == nil {
 		rec = map[string]json.RawMessage{}
 	}
-	prepared, err := json.Marshal(preparedOf(c))
+	pp := preparedOf(c)
+	pp.Chosen = chosen
+	prepared, err := json.Marshal(pp)
 	if err != nil {
 		return err
 	}

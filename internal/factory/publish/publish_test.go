@@ -1381,6 +1381,12 @@ func TestPlaceChosenProject(t *testing.T) {
 		if slices.Contains(c.Args, "3") && c.Args[0] == "project" {
 			t.Errorf("gh %q reads the profile's Project 3; want only the chosen one", c.Args)
 		}
+		// Every read and write of a Project names exactly Project 7 of other.
+		if len(c.Args) > 2 && c.Args[0] == "project" && c.Args[1] != "item-edit" {
+			if i := slices.Index(c.Args, "--owner"); c.Args[2] != "7" || i < 0 || c.Args[i+1] != "other" {
+				t.Errorf("gh %q names another Project; want 7 --owner other", c.Args)
+			}
+		}
 		if len(c.Args) > 1 && c.Args[0] == "project" && c.Args[1] == "item-edit" {
 			edits++
 			if i := slices.Index(c.Args, "--project-id"); i < 0 || c.Args[i+1] != "P7" {
@@ -1402,7 +1408,7 @@ func TestPlaceChosenProject(t *testing.T) {
 func (f fixture) prepared(t *testing.T, owner string, number int, status string) {
 	t.Helper()
 	writeFile(t, filepath.Join(f.runDir, Dir, StructureFile),
-		fmt.Sprintf(`{"created": [], "project": {"owner": %q, "number": %d, "status": %q}}`, owner, number, status))
+		fmt.Sprintf(`{"created": [], "project": {"owner": %q, "number": %d, "status": %q, "chosen": true}}`, owner, number, status))
 }
 
 // chosenProject stubs Project 7 of other as the chosen Project, writable or not.
@@ -1471,9 +1477,85 @@ func TestChosenProjectMalformed(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
 	// A blank value, however the key is spelled, is a value that is not a Project.
-	for _, line := range []string{"github_project: not a project", "github_project: other/999999999999999999999999", "github_project:", "github_project :", "'github_project':", `"github_project": ""`} {
+	for _, line := range []string{"github_project: not a project", "github_project: other/999999999999999999999999", "github_project:", "github_project :", "'github_project':", `"github_project": ""`,
+		// Another spelling of the key is the key to YAML, but not the plain one: with a valid
+		// reference or with none, it is refused, not read as the profile's.
+		"github_project : other/7", "'github_project': other/7", "github_project : none", "'github_project': none"} {
 		f.writePlan(t, "---\n"+line+"\n---\n\n"+plan, "pass")
 		f.issues(t)
 		f.stops(t, PrefetchName, steps.StatusBlocked, "github_project")
+	}
+}
+
+// #65: a run whose plan never chose a Project publishes to the profile's
+// current Project, whatever the profile says after setup; a chosen Project
+// that the plan then drops is still caught.
+func TestIssuesUnchosenProjectFollowsProfile(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	writeFile(t, filepath.Join(f.runDir, Dir, StructureFile), `{"created": [], "project": {"owner": "o", "number": 3, "status": "Backlog"}}`)
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	// The profile's Project changes after the setup.
+	profile := filepath.Join(f.home, "projects", "demo.json")
+	writeFile(t, profile, strings.Replace(mustRead(t, profile), `"number": 3`, `"number": 4, "status": "Todo"`, 1))
+	f.listings(t, 3)
+	f.creates(t, 101, 3)
+	f.ok(t, IssuesName)
+
+	// The setup used a chosen Project, and the revised plan chooses none.
+	g := setup(t)
+	g.prepared(t, "other", 7, "Backlog")
+	g.issues(t)
+	g.ok(t, PrefetchName)
+	g.drafts(t, good()...)
+	g.ok(t, ValidateName)
+	g.stops(t, IssuesName, steps.StatusFailed, "prepared Project 7 of other", "targets Project 3 of o")
+}
+
+// #65: a setup record that doesn't decode whole proves nothing, even when
+// the part that decoded names the chosen Project.
+func TestIssuesRefuseUnreadablePreparedRecord(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.writePlan(t, chosenPlan, "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	f.listings(t, 3)
+	f.creates(t, 101, 3)
+	writeFile(t, filepath.Join(f.runDir, Dir, StructureFile),
+		`{"created": [], "project": {"owner": "other", "number": 7, "status": "Backlog", "chosen": true, "number": "seven"}}`)
+	f.stops(t, IssuesName, steps.StatusFailed, "can't be read", "plan chose Project 7 of other")
+}
+
+// #65: when the chosen Project's Status option is gone at placement, the
+// refusal says to restore it on that Project, since a resume reads the Status
+// the plan was bound with, not the profile's.
+func TestPlaceChosenProjectStatusGone(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.writePlan(t, chosenPlan, "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	f.listings(t, 3)
+	f.creates(t, 101, 3)
+	f.chosenProject(t, true)
+	f.prepared(t, "other", 7, "Backlog")
+	f.ok(t, IssuesName)
+	f.gh.On(t, "project item-list 7 --owner other", ghtest.Reply{Stdout: `{"items":[]}`})
+	for _, n := range []string{"101", "102", "103"} {
+		f.gh.On(t, "project item-add 7 --owner other --url https://github.com/o/r/issues/"+n+" ", ghtest.Reply{Stdout: `{"id":"I` + n + `"}`})
+	}
+	f.gh.On(t, "project field-list 7 --owner other", ghtest.Reply{Stdout: `{"fields":[{"id":"F1","name":"Status","options":[{"id":"O1","name":"Todo"}]}]}`})
+	f.stops(t, PlaceName, steps.StatusFailed, `Project 7 of other has no Status option "Backlog"`)
+	res := f.run(t, PlaceName)
+	if !strings.Contains(res.Outcome.Next, "restore the Status option") || strings.Contains(res.Outcome.Next, "github.project.status") {
+		t.Errorf("next %q; want to restore the option on the chosen Project, not to change the profile's Status", res.Outcome.Next)
 	}
 }
