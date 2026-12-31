@@ -550,6 +550,12 @@ func TestStructureChosenProject(t *testing.T) {
 		if strings.HasPrefix(line, "project view 3") || strings.Contains(line, "id=P1") {
 			t.Errorf("gh %q reads the profile's Project; want Project 7 of other", line)
 		}
+		// The stub matches by prefix, so each node ID is checked exactly.
+		for _, a := range c.Args {
+			if id, ok := strings.CutPrefix(a, "id="); ok && id != "P7" {
+				t.Errorf("gh %q names the node %q; want exactly P7", line, id)
+			}
+		}
 		if strings.HasPrefix(line, "api --include graphql --input") {
 			mutations++
 			if !strings.Contains(c.Stdin, `"field":"F7"`) {
@@ -590,8 +596,12 @@ func TestIssuesRefuseProjectNotPrepared(t *testing.T) {
 	f.listings(t, 3)
 	f.creates(t, 101, 3)
 	res := f.run(t, IssuesName)
+	// The setup writes to GitHub, which resume doesn't go back to: the way
+	// out is the run ended and run again, and the new run's setup is
+	// checked below to clear the refusal.
 	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "prepared Project 7 of other (Status Backlog)") ||
-		!strings.Contains(res.Outcome.Reason, "targets Project 8 of other (Status Backlog)") || !strings.Contains(res.Outcome.Next, "--from structure") {
+		!strings.Contains(res.Outcome.Reason, "targets Project 8 of other (Status Backlog)") ||
+		!strings.Contains(res.Outcome.Next, "prodcaptain abandon run-1") || !strings.Contains(res.Outcome.Next, "prodcaptain rerun run-1") {
 		t.Fatalf("issues after the plan changed Project: %+v; want a refusal naming both Projects and the way back", res.Outcome)
 	}
 	for _, c := range f.gh.Calls(t) {
@@ -599,7 +609,44 @@ func TestIssuesRefuseProjectNotPrepared(t *testing.T) {
 			t.Errorf("gh %q created an issue on an unprepared Project", c.Args)
 		}
 	}
-	// The recovery, the setup again, prepares Project 8, and issues goes on.
-	f.ok(t, StructureName)
-	f.ok(t, IssuesName)
+	// The recovery, a new run, whose setup prepares Project 8, and issues goes on.
+	g := f.newRun(t, "run-2")
+	g.ok(t, StructureName)
+	g.issues(t)
+	g.ok(t, PrefetchName)
+	g.drafts(t, good()...)
+	g.ok(t, ValidateName)
+	g.listings(t, 3)
+	g.creates(t, 101, 3)
+	g.ok(t, IssuesName)
+}
+
+// #65: a plan that chose a Project needs the record of what publish.structure
+// prepared: a run without it, as an earlier build's, is refused before any
+// issue, with the recovery the CLI accepts.
+func TestIssuesRefuseChosenProjectWithoutRecord(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.writePlan(t, chosenPlan, "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	f.listings(t, 3)
+	f.creates(t, 101, 3)
+	for _, record := range []string{"", `{"created": []}`} {
+		if record != "" {
+			writeFile(t, filepath.Join(f.runDir, Dir, StructureFile), record)
+		}
+		res := f.run(t, IssuesName)
+		if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "plan chose Project 7 of other") ||
+			!strings.Contains(res.Outcome.Next, "prodcaptain abandon run-1") || !strings.Contains(res.Outcome.Next, "prodcaptain rerun run-1") {
+			t.Errorf("issues with record %q: %+v; want a refusal that names the Project and the abandon and rerun recovery", record, res.Outcome)
+		}
+		for _, c := range f.gh.Calls(t) {
+			if len(c.Args) > 1 && c.Args[0] == "issue" && c.Args[1] == "create" {
+				t.Errorf("gh %q created an issue without a setup record", c.Args)
+			}
+		}
+	}
 }

@@ -1363,6 +1363,7 @@ func TestPlaceChosenProject(t *testing.T) {
 	f.listings(t, 3)
 	f.creates(t, 101, 3)
 	f.chosenProject(t, true)
+	f.prepared(t, "other", 7, "Backlog")
 	f.ok(t, IssuesName)
 	if res, ok, err := ReadResult(f.runDir); err != nil || !ok || res.Project == nil || res.Project.Owner != "other" || res.Project.Number != 7 || res.Project.Status != "Backlog" {
 		t.Errorf("before placement the result shows %+v (%v, %v); want Project 7 of other", res.Project, ok, err)
@@ -1394,6 +1395,14 @@ func TestPlaceChosenProject(t *testing.T) {
 	if res.Project == nil || res.Project.Owner != "other" || res.Project.Number != 7 || res.Placed != "placed" {
 		t.Errorf("result project %+v, placed %q; want Project 7 of other, placed", res.Project, res.Placed)
 	}
+}
+
+// prepared writes the record publish.structure leaves of the Project it
+// prepared, as a run that went through the setup has.
+func (f fixture) prepared(t *testing.T, owner string, number int, status string) {
+	t.Helper()
+	writeFile(t, filepath.Join(f.runDir, Dir, StructureFile),
+		fmt.Sprintf(`{"created": [], "project": {"owner": %q, "number": %d, "status": %q}}`, owner, number, status))
 }
 
 // chosenProject stubs Project 7 of other as the chosen Project, writable or not.
@@ -1434,6 +1443,7 @@ func TestChosenProjectRefusesBeforeIssues(t *testing.T) {
 			f.ok(t, ValidateName)
 			f.listings(t, 3)
 			f.creates(t, 101, 3)
+			f.prepared(t, "other", 7, "Backlog")
 			c.stub(f, t)
 			res, err := f.p.builtins()[IssuesName](context.Background(), f.input())
 			got := fmt.Sprintf("%v %+v", err, res.Outcome)
@@ -1460,8 +1470,9 @@ func TestChosenProjectRefusesBeforeIssues(t *testing.T) {
 func TestChosenProjectMalformed(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
-	for _, v := range []string{"not a project", "other/999999999999999999999999", ""} {
-		f.writePlan(t, "---\ngithub_project: "+v+"\n---\n\n"+plan, "pass")
+	// A blank value, however the key is spelled, is a value that is not a Project.
+	for _, line := range []string{"github_project: not a project", "github_project: other/999999999999999999999999", "github_project:", "github_project :", "'github_project':", `"github_project": ""`} {
+		f.writePlan(t, "---\n"+line+"\n---\n\n"+plan, "pass")
 		f.issues(t)
 		f.stops(t, PrefetchName, steps.StatusBlocked, "github_project")
 	}

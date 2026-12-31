@@ -703,21 +703,29 @@ func (p *publication) chosenProjectWritable(ctx context.Context, c *projectConfi
 
 // preparedMatches refuses to create issues on a Project other than the one
 // publish.structure prepared in this run, as when the plan was revised to
-// name another Project (or none) after it. A structure record without the
-// Project, as an earlier run wrote, or no record, prepared nothing to compare.
+// name another Project (or none) after it. A plan that chose a Project needs
+// the record of what was prepared: without it, as in a run an earlier build
+// started, nothing shows the Project's Status was set up. The setup is a
+// write, which resume doesn't go back to, so the way out is a new run.
 func (p *publication) preparedMatches(rec record) error {
 	var got struct {
 		Project *preparedProject `json:"project"`
 	}
-	if err := readJSON(p.path(StructureFile), &got); err != nil || got.Project == nil {
-		return nil
+	chose := rec.Binding != nil && rec.Binding.Project != nil
+	err := readJSON(p.path(StructureFile), &got)
+	if got.Project == nil {
+		if !chose {
+			return nil
+		}
+		why := "publish.structure recorded no prepared Project"
+		if err != nil {
+			why = fmt.Sprintf("the setup record %s can't be read (%v)", p.path(StructureFile), err)
+		}
+		return p.again("%s, and the plan chose %s, so no issue was created", why, preparedOf(p.projectFor(rec.Binding)))
 	}
 	want := preparedOf(p.projectFor(rec.Binding))
 	if *got.Project == want {
 		return nil
 	}
-	return &refusal{
-		reason: fmt.Sprintf("publish.structure prepared %s, and the validated plan targets %s, so no issue was created", *got.Project, want),
-		next:   "go back to the setup with `prodcaptain resume " + p.in.RunID() + " --from structure`",
-	}
+	return p.again("publish.structure prepared %s, and the validated plan targets %s, so no issue was created", *got.Project, want)
 }

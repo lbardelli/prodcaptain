@@ -1084,6 +1084,13 @@ func TestSetProjectGitHubProject(t *testing.T) {
 	if !strings.Contains(string(p.Doc), `"repo": "o/r"`) && !strings.Contains(string(p.Doc), `"repo":"o/r"`) {
 		t.Errorf("profile %s lost github.repo", p.Doc)
 	}
+	// A Status option's name may hold a slash; the owner's may not.
+	if err := SetProject(home, p, "github.project.status", "Ready / Review"); err != nil {
+		t.Fatalf("a Status with a slash: %v", err)
+	}
+	if _, _, status, _ := p.GitHubProject(); status != "Ready / Review" {
+		t.Errorf("status = %q; want Ready / Review", status)
+	}
 	if err := SetProject(home, p, "github.project.status", ""); err != nil {
 		t.Fatal(err)
 	}

@@ -262,9 +262,14 @@ func setGitHubProject(home string, p *Profile, key, field, value string) error {
 			}
 			owner, num = o, v
 		}
-	case "owner", "status":
+	case "owner":
 		if value != strings.TrimSpace(value) || strings.ContainsAny(value, "\r\n/") {
 			return fmt.Errorf("%s: give the name as it is, without spaces around it or a slash", key)
+		}
+	case "status":
+		// A Status option's name may hold a slash, as "Ready / Review".
+		if value != strings.TrimSpace(value) || strings.ContainsAny(value, "\r\n") {
+			return fmt.Errorf("%s: give the name as it is, without spaces around it or a line break", key)
 		}
 	case "number":
 		if n, err := strconv.Atoi(value); value != "" && (err != nil || n < 1 || strconv.Itoa(n) != value) {

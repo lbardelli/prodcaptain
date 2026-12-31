@@ -79,7 +79,7 @@ When the plan frontmatter has `contract_manifest: <path>@<sha256>`, read that ma
 
 The default issue repo is `github.repo`. For work that belongs elsewhere, pick the `github.repos[]` entry whose `purpose` matches. If no entry clearly matches, or there is no profile, ask. Always pass `--repo` explicitly; do not assume the current checkout's remote is the target.
 
-The target Project is the plan's `github_project: <owner>/<number>` frontmatter line when it has one, else `github.project`. When the plan names a Project, check before creating anything that it exists and that the account can update it (`gh project view <number> --owner <owner>`, and `viewerCanUpdate` on its node); if not, stop and create no issue, never falling back to the profile's Project. When the target is the profile's `github.project` and project commands fail, create the issues and report that project placement needs manual follow-up.
+The target Project is the plan's `github_project: <owner>/<number>` frontmatter line when it has one, else `github.project`. A plan with no such line, or `github_project: none`, targets the profile's Project; any other value, a blank one included, that is not `<owner>/<number>` is malformed: stop and create no issue. Keep this target for Steps 1 and 9. When the plan names a Project, check before creating anything that it exists and that the account can update it (`gh project view <number> --owner <owner>`, and `viewerCanUpdate` on its node); if not, stop and create no issue, never falling back to the profile's Project. When the target is the profile's `github.project` and project commands fail, create the issues and report that project placement needs manual follow-up.
 
 ### 2. Extract Work Items
 
@@ -202,13 +202,13 @@ gh issue create \
   --milestone "<milestone>"
 ```
 
-Then add each issue to `github.project`, when set, and set its Status to `github.project.status` (default `Backlog`):
+Then add each issue to the target Project of Step 1, when it has one (the plan's, else `github.project`), and set its Status to `github.project.status` (default `Backlog`); never add an issue of a plan that names a Project to the profile's Project:
 
 ```bash
 gh project item-add <number> --owner <owner> --url <issue-url>
 ```
 
-Use the GitHub connector instead if the session exposes one. If project insertion is not available, state that manual project placement is needed.
+Use the GitHub connector instead if the session exposes one. If project insertion is not available for the profile's Project, state that manual project placement is needed; for a Project the plan named, Step 1 has already stopped before any issue.
 
 ### 10. Final Summary
 
