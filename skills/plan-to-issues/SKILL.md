@@ -79,7 +79,7 @@ When the plan frontmatter has `contract_manifest: <path>@<sha256>`, read that ma
 
 The default issue repo is `github.repo`. For work that belongs elsewhere, pick the `github.repos[]` entry whose `purpose` matches. If no entry clearly matches, or there is no profile, ask. Always pass `--repo` explicitly; do not assume the current checkout's remote is the target.
 
-The target Project is the plan's `github_project: <owner>/<number>` frontmatter line when it has one, else `github.project`. A plan with no such line, or `github_project: none`, targets the profile's Project; any other value, a blank one included, that is not `<owner>/<number>` is malformed: stop and create no issue. Keep this target for Steps 1 and 9. When the plan names a Project, check before creating anything that it exists and that the account can update it (`gh project view <number> --owner <owner>`, and `viewerCanUpdate` on its node); if not, stop and create no issue, never falling back to the profile's Project. When the target is the profile's `github.project` and project commands fail, create the issues and report that project placement needs manual follow-up.
+The target Project is the plan's `github_project: <owner>/<number>` frontmatter line when it has one, else `github.project`. A plan with no such line, or the line written exactly `github_project: none`, targets the profile's Project; any other value, a blank one included, that is not `<owner>/<number>` is malformed, and so is the key written in another spelling (`github_project :`, `'github_project':`) or only appearing inside another value: stop and create no issue. Keep this target for Steps 1 and 9. When the plan names a Project, check before creating anything that it exists and that the account can update it (`gh project view <number> --owner <owner>`, and `viewerCanUpdate` on its node); if not, stop and create no issue, never falling back to the profile's Project. When the target is the profile's `github.project` and project commands fail, create the issues and report that project placement needs manual follow-up.
 
 ### 2. Extract Work Items
 
@@ -202,7 +202,7 @@ gh issue create \
   --milestone "<milestone>"
 ```
 
-Then add each issue of the plan to the target Project of Step 1 when it has one (the plan's, else `github.project`): the issues that deduplication reused for this plan as well as the ones just created, so that a retry after a failed placement still places them, and finish only when every one is on it. Set each one's Status to `github.project.status` (default `Backlog`); never add an issue of a plan that names a Project to the profile's Project:
+Then add each issue of the plan to the target Project of Step 1 when it has one (the plan's, else `github.project`): the issues that deduplication reused for this plan as well as the ones just created, so that a retry after a failed placement still places them, and finish only when every one is on it. Set the Status to `github.project.status` (default `Backlog`) only on an item you just added or one that has no Status; never change a Status an item already has on the target Project (a reused issue may be `In progress`). Never add an issue of a plan that names a Project to the profile's Project:
 
 ```bash
 gh project item-add <number> --owner <owner> --url <issue-url>

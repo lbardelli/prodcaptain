@@ -92,6 +92,10 @@ func Set(home, key, value string) error {
 // keeps its value, and the file its permissions. p is read again.
 func SetProject(home string, p *Profile, key, value string) error {
 	if field, ok := strings.CutPrefix(key, GitHubProjectKey+"."); ok {
+		if field == "" {
+			// Only the exact key github.project changes the whole Project.
+			return fmt.Errorf("%s: the keys of the Project are %s.owner, %s.number and %s.status, or %s <owner>/<number> for the whole Project", key, GitHubProjectKey, GitHubProjectKey, GitHubProjectKey, GitHubProjectKey)
+		}
 		return setGitHubProject(home, p, key, field, value)
 	}
 	if key == GitHubProjectKey {

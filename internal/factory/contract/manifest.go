@@ -368,9 +368,17 @@ func Frontmatter(text, key string) (string, error) {
 // says why. It also says whether the frontmatter names key, as it does for a
 // key with an empty value (#65).
 func FrontmatterValue(text, key string) (string, bool, error) {
+	v, present, _, err := FrontmatterEntry(text, key)
+	return v, present, err
+}
+
+// FrontmatterEntry is FrontmatterValue that also says whether the key is
+// written plainly (`key:`), judged on the key's own place in the source, not
+// on any other text of the frontmatter (#65).
+func FrontmatterEntry(text, key string) (string, bool, bool, error) {
 	lines := strings.Split(text, "\n")
 	if strings.TrimRight(lines[0], "\r") != "---" {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	for i, line := range lines[1:] {
 		if strings.TrimRight(line, "\r") != "---" {
@@ -383,44 +391,49 @@ func FrontmatterValue(text, key string) (string, bool, error) {
 		var doc, more yaml.Node
 		dec := yaml.NewDecoder(strings.NewReader(strings.Join(lines[1:i+1], "\n")))
 		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
-			return "", false, nil
+			return "", false, false, nil
 		} else if err != nil {
-			return "", false, fmt.Errorf("malformed frontmatter: %v", err)
+			return "", false, false, fmt.Errorf("malformed frontmatter: %v", err)
 		}
 		if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
-			return "", false, errors.New("malformed frontmatter: it holds more than one YAML document")
+			return "", false, false, errors.New("malformed frontmatter: it holds more than one YAML document")
 		}
 		if len(doc.Content) == 0 {
-			return "", false, nil
+			return "", false, false, nil
 		}
 		m := doc.Content[0]
 		if m.Kind != yaml.MappingNode {
-			return "", false, errors.New("malformed frontmatter: it is not a YAML mapping")
+			return "", false, false, errors.New("malformed frontmatter: it is not a YAML mapping")
 		}
-		var value *yaml.Node
+		var value, keyNode *yaml.Node
 		seen := map[string]bool{}
 		for k := 0; k+1 < len(m.Content); k += 2 {
 			name := m.Content[k].Value
 			if n := m.Content[k]; n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" {
-				return "", false, fmt.Errorf("malformed frontmatter: its key %q is not a plain name", name)
+				return "", false, false, fmt.Errorf("malformed frontmatter: its key %q is not a plain name", name)
 			}
 			if seen[name] {
-				return "", false, fmt.Errorf("malformed frontmatter: it names %s more than once", name)
+				return "", false, false, fmt.Errorf("malformed frontmatter: it names %s more than once", name)
 			}
 			seen[name] = true
 			if name == key {
-				value = m.Content[k+1]
+				value, keyNode = m.Content[k+1], m.Content[k]
 			}
 		}
 		switch {
 		case value == nil:
-			return "", false, nil
+			return "", false, false, nil
 		case value.Kind != yaml.ScalarNode:
-			return "", false, fmt.Errorf("malformed frontmatter: %s is not a single value", key)
+			return "", false, false, fmt.Errorf("malformed frontmatter: %s is not a single value", key)
 		}
-		return value.Value, true, nil
+		// The key is plain when it is written unquoted with its colon right
+		// after it, as `key:`; YAML also reads `key :` and `'key':` as the key.
+		line := []rune(lines[keyNode.Line])
+		plain := keyNode.Style == 0 && keyNode.Column >= 1 && keyNode.Column-1 <= len(line) &&
+			strings.HasPrefix(string(line[keyNode.Column-1:]), key+":")
+		return value.Value, true, plain, nil
 	}
-	return "", false, errors.New("malformed frontmatter: no --- closes it")
+	return "", false, false, errors.New("malformed frontmatter: no --- closes it")
 }
 
 func outcome(o *steps.Outcome) steps.Result {

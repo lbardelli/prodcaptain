@@ -319,6 +319,14 @@ func (p *publication) cannot(item, where, fix string, err error) error {
 		"GitHub refused to create %s in %s, so no issue was created: %v", item, where, err)
 }
 
+// structureRecord is StructureFile: what publish.structure created and the
+// Project it prepared. Every reader decodes it with this type, so a record
+// one refuses, none accepts.
+type structureRecord struct {
+	Created []string         `json:"created"`
+	Project *preparedProject `json:"project,omitempty"`
+}
+
 // preparedProject is the Project, and the Status option, publish.structure
 // prepared; zero when it prepared none because the run names no Project.
 type preparedProject struct {
@@ -376,10 +384,7 @@ func (p *publication) recordPrepared(c *projectConfig, chosen bool) error {
 // recordCreated adds created to StructureFile, which keeps what every
 // attempt of the step created, and returns the whole record.
 func (p *publication) recordCreated(created []string) ([]string, error) {
-	var rec struct {
-		Created []string         `json:"created"`
-		Project *preparedProject `json:"project,omitempty"`
-	}
+	var rec structureRecord
 	if err := readJSON(p.path(StructureFile), &rec); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}

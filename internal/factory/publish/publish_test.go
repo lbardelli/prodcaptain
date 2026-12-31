@@ -1459,6 +1459,11 @@ func TestChosenProjectRefusesBeforeIssues(t *testing.T) {
 			if got := f.created(t); len(got) != 0 {
 				t.Errorf("created %q; want no issue before the Project can be written", got)
 			}
+			if c.name == "read only" && (!strings.Contains(res.Outcome.Next, "prodcaptain resume run-1") ||
+				!strings.Contains(res.Outcome.Next, "prodcaptain abandon run-1") || !strings.Contains(res.Outcome.Next, "prodcaptain rerun run-1") ||
+				strings.Contains(res.Outcome.Next, "name another Project in the plan")) {
+				t.Errorf("next %q; want to resume after access, or review the plan then abandon and rerun for another Project", res.Outcome.Next)
+			}
 			for _, call := range f.gh.Calls(t) {
 				if len(call.Args) > 1 && call.Args[0] == "issue" && call.Args[1] == "create" {
 					t.Errorf("gh %q created an issue", call.Args)
@@ -1480,7 +1485,9 @@ func TestChosenProjectMalformed(t *testing.T) {
 	for _, line := range []string{"github_project: not a project", "github_project: other/999999999999999999999999", "github_project:", "github_project :", "'github_project':", `"github_project": ""`,
 		// Another spelling of the key is the key to YAML, but not the plain one: with a valid
 		// reference or with none, it is refused, not read as the profile's.
-		"github_project : other/7", "'github_project': other/7", "github_project : none", "'github_project': none"} {
+		"github_project : other/7", "'github_project': other/7", "github_project : none", "'github_project': none",
+		// A line of another value can't lend the key its plain spelling.
+		"note: \"a\n  github_project: unused/1\"\n'github_project': none"} {
 		f.writePlan(t, "---\n"+line+"\n---\n\n"+plan, "pass")
 		f.issues(t)
 		f.stops(t, PrefetchName, steps.StatusBlocked, "github_project")
@@ -1527,9 +1534,14 @@ func TestIssuesRefuseUnreadablePreparedRecord(t *testing.T) {
 	f.ok(t, ValidateName)
 	f.listings(t, 3)
 	f.creates(t, 101, 3)
-	writeFile(t, filepath.Join(f.runDir, Dir, StructureFile),
-		`{"created": [], "project": {"owner": "other", "number": 7, "status": "Backlog", "chosen": true, "number": "seven"}}`)
-	f.stops(t, IssuesName, steps.StatusFailed, "can't be read", "plan chose Project 7 of other")
+	for _, record := range []string{
+		`{"created": [], "project": {"owner": "other", "number": 7, "status": "Backlog", "chosen": true, "number": "seven"}}`,
+		// ReadResult refuses this one too: every reader decodes the same type.
+		`{"created": "invalid", "project": {"owner": "other", "number": 7, "status": "Backlog", "chosen": true}}`,
+	} {
+		writeFile(t, filepath.Join(f.runDir, Dir, StructureFile), record)
+		f.stops(t, IssuesName, steps.StatusFailed, "can't be read", "plan chose Project 7 of other")
+	}
 }
 
 // #65: when the chosen Project's Status option is gone at placement, the

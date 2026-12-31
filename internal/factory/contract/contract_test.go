@@ -868,3 +868,28 @@ func TestFrontmatter(t *testing.T) {
 		}
 	}
 }
+
+// #65: FrontmatterEntry says whether the key is written plainly, judged at the
+// key's own place, never from another value's text.
+func TestFrontmatterEntryPlain(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, text, value string
+		present, plain    bool
+	}{
+		{"plain", "---\nk: v\n---\n", "v", true, true},
+		{"absent", "---\nz: v\n---\n", "", false, false},
+		{"blank value", "---\nk:\n---\n", "", true, true},
+		{"space before the colon", "---\nk : v\n---\n", "v", true, false},
+		{"single quoted", "---\n'k': v\n---\n", "v", true, false},
+		{"double quoted", "---\n\"k\": v\n---\n", "v", true, false},
+		{"after another key", "---\na: 1\nk: v\n---\n", "v", true, true},
+		{"a plain line inside another value", "---\nnote: \"a\n  k: unused\"\n'k': none\n---\n", "none", true, false},
+		{"a plain-looking line in a block scalar", "---\nnote: |\n  k: unused\n'k': none\n---\n", "none", true, false},
+	} {
+		v, present, plain, err := FrontmatterEntry(c.text, "k")
+		if err != nil || v != c.value || present != c.present || plain != c.plain {
+			t.Errorf("%s: got %q present %v plain %v (%v); want %q present %v plain %v", c.name, v, present, plain, err, c.value, c.present, c.plain)
+		}
+	}
+}

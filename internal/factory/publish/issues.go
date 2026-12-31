@@ -695,8 +695,11 @@ func (p *publication) chosenProjectWritable(ctx context.Context, c *projectConfi
 		return p.refuse("check `gh api graphql` access to Project "+number+" of "+c.Owner, "gh printed no write access for Project %s of %s, which the plan chose, so no issue was created", number, c.Owner)
 	}
 	if !*resp.Data.Node.CanUpdate {
-		return p.refuse("give gh's account write access to Project "+number+" of "+c.Owner+", or name another Project in the plan",
-			"the account can't add items to Project %s of %s, which the plan chose, so no issue was created", number, c.Owner)
+		return &refusal{
+			reason: fmt.Sprintf("the account can't add items to Project %s of %s, which the plan chose, so no issue was created", number, c.Owner),
+			next: "give gh's account write access to Project " + number + " of " + c.Owner + ", then `prodcaptain resume " + p.in.RunID() +
+				"`; to use another Project, review the revised plan, then " + p.in.AbandonThenRerun(),
+		}
 	}
 	return nil
 }
@@ -708,9 +711,7 @@ func (p *publication) chosenProjectWritable(ctx context.Context, c *projectConfi
 // started, nothing shows the Project's Status was set up. The setup is a
 // write, which resume doesn't go back to, so the way out is a new run.
 func (p *publication) preparedMatches(rec record) error {
-	var got struct {
-		Project *preparedProject `json:"project"`
-	}
+	var got structureRecord
 	chose := rec.Binding != nil && rec.Binding.Project != nil
 	err := readJSON(p.path(StructureFile), &got)
 	prepChose := got.Project != nil && got.Project.Chosen

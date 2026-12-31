@@ -1070,7 +1070,7 @@ func TestSetProjectGitHubProject(t *testing.T) {
 	if owner, n, status, ok := p.GitHubProject(); !ok || owner != "other" || n != 7 || status != "Todo" {
 		t.Errorf("project = %q %d %q (%v); want other 7 Todo", owner, n, status, ok)
 	}
-	for _, kv := range [][2]string{{"github.project.number", "0"}, {"github.project.number", "x"}, {"github.project.number", "07"}, {"github.project.number", "99999999999999999999999"}, {"github.project", "other/99999999999999999999999"}, {"github.project", "other"}, {"github.project", "/7"}, {"github.project.owner", "a/b"}, {"github.project.url", "x"}} {
+	for _, kv := range [][2]string{{"github.project.number", "0"}, {"github.project.number", "x"}, {"github.project.number", "07"}, {"github.project.number", "99999999999999999999999"}, {"github.project", "other/99999999999999999999999"}, {"github.project", "other"}, {"github.project", "/7"}, {"github.project.owner", "a/b"}, {"github.project.url", "x"}, {"github.project.", ""}, {"github.project.", "x"}} {
 		if err := SetProject(home, p, kv[0], kv[1]); err == nil {
 			t.Errorf("set %s %q: want a refusal", kv[0], kv[1])
 		}

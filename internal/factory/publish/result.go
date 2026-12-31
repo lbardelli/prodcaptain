@@ -143,9 +143,7 @@ func ReadResult(runDir string) (r Result, ok bool, err error) {
 	if err != nil {
 		return r, false, err
 	}
-	var structure struct {
-		Created []string `json:"created"`
-	}
+	var structure structureRecord
 	hasStructure, err := optional(filepath.Join(dir, StructureFile), &structure)
 	if err != nil {
 		return r, false, err
