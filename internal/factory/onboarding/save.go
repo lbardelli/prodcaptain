@@ -388,6 +388,9 @@ func (p *Pending) onBranch(ctx context.Context, git gitx.Repo, f Files, branch s
 
 // setupTitle is what the next actions call a setup run of workflow.
 func setupTitle(workflow string) string {
+	if workflow == FeatureIntake {
+		return "Feature intake"
+	}
 	if workflow == "project-inception" {
 		return "New project"
 	}
@@ -430,7 +433,7 @@ func SaveActions(actions []Action, f Files, p Pending, saved *Saved) []Action {
 		why := fmt.Sprintf("%s wrote %s, left uncommitted: %s. "+
 			"Save the contracts opens one pull request with exactly these files, and keeps every approval, which is by content; "+
 			"or commit them yourself with `git add -- %s` and `git commit`. Never remove them: they are the run's result. "+
-			"Until they are committed, a run that needs a clean checkout is blocked.",
+			"Until they are committed, a run that needs a clean checkout, such as the delivery of the issues a run published, is blocked.",
 			who, plural(len(files), "file"), strings.Join(files, ", "), strings.Join(files, " "))
 		if len(p.Changed) > 0 {
 			why += fmt.Sprintf(" %s changed since the run wrote them, so Save the contracts refuses them: put back the run's version, or commit them yourself.",
@@ -508,8 +511,8 @@ func (r *run) setupRun() (string, Files, error) {
 	if err != nil {
 		return "", Files{}, err
 	}
-	if info.Workflow != "onboard-project" && info.Workflow != "project-inception" {
-		return "", Files{}, fail("run "+id+" is a "+info.Workflow+" run, not an onboarding or New project", "start Save the contracts from the onboarding's or New project's own screen")
+	if info.Workflow != "onboard-project" && info.Workflow != "project-inception" && info.Workflow != FeatureIntake {
+		return "", Files{}, fail("run "+id+" is a "+info.Workflow+" run, not an onboarding, a New project or a Feature intake", "start Save the contracts from the run's own screen")
 	}
 	if info.Status != runs.Completed {
 		return "", Files{}, fail("run "+id+" is "+info.Status+", not completed: its contracts are saved once it ends", "finish run "+id+" first, then "+again)
@@ -648,8 +651,11 @@ func (r *run) saved() (steps.Result, error) {
 // (#198).
 // ok is false for any other run.
 func SetupNext(ctx context.Context, info runs.Info, env []string) ([]Action, bool) {
-	if info.Status != runs.Completed || info.Dir == "" || info.Workflow != "onboard-project" && info.Workflow != "project-inception" {
+	if info.Status != runs.Completed || info.Dir == "" || info.Workflow != "onboard-project" && info.Workflow != "project-inception" && info.Workflow != FeatureIntake {
 		return nil, false
+	}
+	if info.Workflow == FeatureIntake {
+		return intakeNext(ctx, info, env), true
 	}
 	var actions []Action
 	if n, ok, err := ReadNext(info.Dir); err == nil && ok {
@@ -671,6 +677,27 @@ func SetupNext(ctx context.Context, info runs.Info, env []string) ([]Action, boo
 		p.onBranch(ctx, git, f, s.Branch)
 	}
 	return CheckActions(SaveActions(actions, f, p, saved), needs), true
+}
+
+// intakeNext are the next actions of a completed Feature intake run (#66):
+// Save the contracts, or the pull request to merge, while the documents the
+// run left uncommitted aren't on origin's base branch; none otherwise.
+func intakeNext(ctx context.Context, info runs.Info, env []string) []Action {
+	f, ok, err := ReadFiles(info.Dir)
+	if err != nil || !ok {
+		return nil
+	}
+	git := gitx.Repo{Dir: info.Worktree, Env: env}
+	p, err := PendingOf(ctx, git, f)
+	if err != nil {
+		return nil
+	}
+	var saved *Saved
+	if s, ok, err := ReadSaved(info.Dir); err == nil && ok {
+		saved = &s
+		p.onBranch(ctx, git, f, s.Branch)
+	}
+	return SaveActions(nil, f, p, saved)
 }
 
 // AddCheckID is the ID of the next action Add a check (J1.4, #198).

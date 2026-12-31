@@ -289,6 +289,14 @@ func TestSaveActions(t *testing.T) {
 		!strings.HasPrefix(inception[0].Why, "New project wrote 1 file, left uncommitted: docs/brief.md.") {
 		t.Errorf("New project: %+v; want Save the contracts alone", inception)
 	}
+	// #66: a Feature intake run's documents, a research-only one's included,
+	// get the same action, and it says the delivery of its issues waits.
+	intake := SaveActions(nil, Files{RunID: "run-4", Workflow: FeatureIntake, BaseBranch: "main"}, Pending{Uncommitted: []string{"docs/x.research.md"}}, nil)
+	if len(intake) != 1 || intake[0].Workflow != SaveWorkflow || intake[0].Values["run"] != "run-4" ||
+		!strings.HasPrefix(intake[0].Why, "Feature intake wrote 1 file, left uncommitted: docs/x.research.md.") ||
+		!strings.Contains(intake[0].Why, "the delivery of the issues a run published") {
+		t.Errorf("Feature intake: %+v; want Save the contracts alone, naming the delivery", intake)
+	}
 }
 
 // #198, J1b.8, J8.12: while the profile requires no check, Add a check comes

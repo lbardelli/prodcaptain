@@ -102,7 +102,7 @@ var afterArchitecture = []string{
 	intake.CheckReviewName, "workflow:plan-to-issues-v1.0.yaml",
 	"preflight.run", "pin.verify", "publish.structure", "publish.prefetch", "skill:plan-to-issues read-only", "agent:drafter autonomous",
 	"publish.validate", "publish.issues", "publish.place",
-	"claim.release",
+	"onboarding.files", "claim.release",
 }
 
 // research is the design's research pass, after its preflight and start.

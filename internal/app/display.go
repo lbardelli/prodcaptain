@@ -569,6 +569,11 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 				m = addCheckAction("", first.Check)
 			}
 			line := first.Why
+			if first.ID == onboarding.SaveID && f.publication != nil && len(f.publication.Issues) > 0 {
+				// #66: the publication result says the documents come first.
+				line = plural(f.publication.Created+f.publication.Reused, "issue is", "issues are") +
+					" published. Save the documents the run left uncommitted before delivering them. " + line
+			}
 			if first.ID == onboarding.ContractsID {
 				line += " Plan a new feature is offered once every contract document is approved."
 			}
