@@ -13,6 +13,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -38,8 +40,8 @@ const (
 	BinaryName    = "prodcaptain"
 	ChecksumsName = "checksums.txt"
 	SignatureName = ChecksumsName + ".sig"
-	// SSHKeygen is the ssh-keygen that verifies: the one macOS ships, never
-	// one found on PATH.
+	// SSHKeygen is the ssh-keygen that verifies: the system's own at a fixed
+	// path, never one found on PATH.
 	SSHKeygen = "/usr/bin/ssh-keygen"
 )
 
@@ -48,7 +50,9 @@ const (
 var TagPattern = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(?:beta|test)\.[1-9][0-9]*)?$`)
 
 // TarballName is the release's archive, which holds the binary.
-func TarballName(tag string) string { return "prodcaptain-" + tag + "-darwin-arm64.tar.gz" }
+func TarballName(tag, goos, goarch string) string {
+	return "prodcaptain-" + tag + "-" + goos + "-" + goarch + ".tar.gz"
+}
 
 // ChecksumLine is checksums.txt for a tarball: its sha256 and its name, the
 // one line a release signs.
@@ -123,6 +127,20 @@ type Updater struct {
 	GH         *ghx.Client
 	// Keygen is the ssh-keygen that verifies; empty is SSHKeygen.
 	Keygen string
+	// GOOS and GOARCH are the platform whose archive installs; empty is
+	// this binary's own.
+	GOOS, GOARCH string
+}
+
+func (u *Updater) platform() (goos, goarch string) {
+	goos, goarch = u.GOOS, u.GOARCH
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	if goarch == "" {
+		goarch = runtime.GOARCH
+	}
+	return goos, goarch
 }
 
 // sourceBuild is what an operator with no release build does instead.
@@ -241,7 +259,8 @@ func (u *Updater) download(ctx context.Context, tag string) ([]byte, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	tarball := TarballName(tag)
+	goos, goarch := u.platform()
+	tarball := TarballName(tag, goos, goarch)
 	if _, err := u.gh().Read(ctx, "release", "download", tag, "--repo", u.Repo, "--dir", dir,
 		"--pattern", tarball, "--pattern", ChecksumsName, "--pattern", SignatureName); err != nil {
 		return nil, refuse(fmt.Sprintf("check that %s has a release %s (gh release view %s --repo %s), then run prodcaptain update again", u.Repo, tag, tag, u.Repo),
@@ -266,14 +285,68 @@ func (u *Updater) download(ctx context.Context, tag string) ([]byte, error) {
 		}
 		return nil, refuse(tampered, "%s of the release %s is not signed by the release key: %v", ChecksumsName, tag, err)
 	}
-	if string(sums) != ChecksumLine(data, tarball) {
+	want, err := checksumFor(sums, tarball)
+	if err != nil {
+		return nil, refuse(tampered, "%s of the release %s: %v", ChecksumsName, tag, err)
+	}
+	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != want {
 		return nil, refuse(tampered, "%s of the release %s doesn't name the bytes of %s: the download is not what the release signed", ChecksumsName, tag, tarball)
 	}
 	bin, err := binaryOf(data)
 	if err != nil {
 		return nil, refuse(tampered, "%s of the release %s: %v", tarball, tag, err)
 	}
+	if err := checkBuild(bin, goos, goarch); err != nil {
+		return nil, refuse(tampered, "%s of the release %s: %v", tarball, tag, err)
+	}
 	return bin, nil
+}
+
+var checksumLineRe = regexp.MustCompile(`^([0-9a-f]{64})  ([^\s/]+)$`)
+
+// checksumFor is the sha256 checksums.txt gives for name: its lines are
+// "<64 hex>  <name>", a malformed line refuses, and exactly one names name.
+func checksumFor(sums []byte, name string) (string, error) {
+	text := strings.TrimSuffix(string(sums), "\n")
+	if text == "" {
+		return "", fmt.Errorf("it is empty")
+	}
+	found, n := "", 0
+	for i, line := range strings.Split(text, "\n") {
+		m := checksumLineRe.FindStringSubmatch(line)
+		if m == nil {
+			return "", fmt.Errorf("line %d is not \"<sha256>  <name>\"", i+1)
+		}
+		if m[2] == name {
+			found = m[1]
+			n++
+		}
+	}
+	switch n {
+	case 0:
+		return "", fmt.Errorf("it has no line for %s", name)
+	case 1:
+		return found, nil
+	}
+	return "", fmt.Errorf("it has %d lines for %s, want one", n, name)
+}
+
+// checkBuild refuses a binary that was not built for goos and goarch with
+// CGO_ENABLED=0, as its build info says.
+func checkBuild(bin []byte, goos, goarch string) error {
+	info, err := buildinfo.Read(bytes.NewReader(bin))
+	if err != nil {
+		return fmt.Errorf("its binary has no Go build info: %v", err)
+	}
+	got := map[string]string{}
+	for _, s := range info.Settings {
+		got[s.Key] = s.Value
+	}
+	if got["GOOS"] != goos || got["GOARCH"] != goarch || got["CGO_ENABLED"] != "0" {
+		return fmt.Errorf("its binary is built for %s/%s with CGO_ENABLED=%s, not %s/%s with CGO_ENABLED=0",
+			got["GOOS"], got["GOARCH"], got["CGO_ENABLED"], goos, goarch)
+	}
+	return nil
 }
 
 // readAsset is a downloaded file of the release. Only a file the download
@@ -308,6 +381,9 @@ func (u *Updater) verify(ctx context.Context, dir string, sums []byte) error {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		if msg := strings.Join(strings.Fields(string(out)), " "); msg != "" && Rejected(err) {
 			return fmt.Errorf("%s: %w", msg, err)
+		}
+		if runtime.GOOS == "linux" && errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: install openssh-client (Ubuntu) or openssh (Fedora), then run prodcaptain update again", err)
 		}
 		return err
 	}
@@ -388,7 +464,11 @@ func place(exe string, bin []byte) (prev string, err error) {
 	}
 	if err := os.Link(exe, prev); err != nil {
 		_ = os.Remove(next)
-		return "", refuse(fmt.Sprintf("let prodcaptain make a second name for %[1]s beside it: clear a lock on it (chflags nouchg %[1]s), or install prodcaptain on a volume that allows hard links, such as ~/.local/bin; %[2]s", exe, again),
+		lock := ""
+		if runtime.GOOS == "darwin" {
+			lock = fmt.Sprintf("clear a lock on it (chflags nouchg %s), or ", exe)
+		}
+		return "", refuse(fmt.Sprintf("let prodcaptain make a second name for %s beside it: %sinstall prodcaptain on a volume that allows hard links, such as ~/.local/bin; %s", exe, lock, again),
 			"can't keep %s as %s, a hard link to it: %v; the installed binary is unchanged%s", exe, filepath.Base(prev), err, removed)
 	}
 	if err := os.Rename(next, exe); err != nil {
@@ -397,7 +477,11 @@ func place(exe string, bin []byte) (prev string, err error) {
 		if hadPrev {
 			replaced = ", in place of the earlier one"
 		}
-		return "", refuse(fmt.Sprintf("let your user replace %s (chflags nouchg on it and its folder clears a lock), %s", exe, again),
+		lock := ""
+		if runtime.GOOS == "darwin" {
+			lock = " (chflags nouchg on it and its folder clears a lock)"
+		}
+		return "", refuse(fmt.Sprintf("let your user replace %s%s, %s", exe, lock, again),
 			"can't rename the new binary over %s: %v; the installed binary is unchanged, and %s now holds it too%s", exe, err, filepath.Base(prev), replaced)
 	}
 	return prev, nil

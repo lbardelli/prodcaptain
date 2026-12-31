@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"prodcaptain/internal/ghx"
@@ -46,6 +47,52 @@ func run(t *testing.T, name string, args ...string) {
 // tarball is a release tarball that holds bin as prodcaptain.
 func tarball(t *testing.T, bin string) string {
 	t.Helper()
+	return tarballFor(t, "darwin", "arm64", bin)
+}
+
+var fixtureMu sync.Mutex
+
+var fixtureBuilt = map[string]string{}
+
+// fixture is a real Go binary built for goos/goarch with CGO_ENABLED=0, so
+// its build info is the one a release binary has. It is built once per
+// platform; a test marks one by appending text, which build info ignores.
+func fixture(t *testing.T, goos, goarch string) string {
+	t.Helper()
+	fixtureMu.Lock()
+	defer fixtureMu.Unlock()
+	key := goos + "/" + goarch
+	if b, ok := fixtureBuilt[key]; ok {
+		return b
+	}
+	dir, err := os.MkdirTemp("", "update-fixture-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	for name, text := range map[string]string{"go.mod": "module fixture\n\ngo 1.21\n", "main.go": "package main\n\nfunc main() {}\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("go", "build", "-o", "out", ".")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0", "GOFLAGS=-mod=mod", "GOTOOLCHAIN=local")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("building the %s fixture: %v\n%s", key, err, out)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureBuilt[key] = string(data)
+	return fixtureBuilt[key]
+}
+
+// tarballFor holds the goos/goarch fixture binary, marked with bin.
+func tarballFor(t *testing.T, goos, goarch, bin string) string {
+	t.Helper()
+	bin = fixture(t, goos, goarch) + bin
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(zw)
@@ -83,8 +130,22 @@ func sign(t *testing.T, key, data string) string {
 func assets(t *testing.T, key, tag, bin string) map[string]string {
 	t.Helper()
 	tb := tarball(t, bin)
-	sums := ChecksumLine([]byte(tb), TarballName(tag))
-	return map[string]string{TarballName(tag): tb, ChecksumsName: sums, SignatureName: sign(t, key, sums)}
+	sums := ChecksumLine([]byte(tb), TarballName(tag, "darwin", "arm64"))
+	return map[string]string{TarballName(tag, "darwin", "arm64"): tb, ChecksumsName: sums, SignatureName: sign(t, key, sums)}
+}
+
+// archive is the darwin/arm64 archive of tag.
+func archive(tag string) string { return TarballName(tag, "darwin", "arm64") }
+
+// signed is a release whose checksums.txt is sums, signed by key, with the
+// archive files given.
+func signed(t *testing.T, key, sums string, files map[string]string) map[string]string {
+	t.Helper()
+	out := map[string]string{ChecksumsName: sums, SignatureName: sign(t, key, sums)}
+	for k, v := range files {
+		out[k] = v
+	}
+	return out
 }
 
 // installed is a binary at a path of t's own, holding text.
@@ -104,7 +165,7 @@ func installed(t *testing.T, text string) string {
 func updater(stub *ghtest.Stub, allowed, exe string) *Updater {
 	return &Updater{
 		Repo: repo, Version: "v0.9.0", AllowedSigners: []byte(allowed), Executable: exe,
-		GH: &ghx.Client{Path: stub.Path},
+		GH: &ghx.Client{Path: stub.Path}, GOOS: "darwin", GOARCH: "arm64",
 	}
 }
 
@@ -150,10 +211,10 @@ func updated(t *testing.T, res Result, err error, tag, exe, bin, old string) {
 	if res.Status != Updated || res.Tag != tag || res.Path != exe || res.Prev != exe+".prev" {
 		t.Errorf("update gave %+v, want %s updated at %s with %s.prev", res, tag, exe, exe)
 	}
-	if got := readFile(t, exe); got != bin {
-		t.Errorf("the installed binary holds %q, want %q", got, bin)
+	if got, want := readFile(t, exe), fixture(t, "darwin", "arm64")+bin; got != want {
+		t.Errorf("the installed binary is not the release's %q binary", bin)
 	}
-	if got := readFile(t, exe+".prev"); got != old {
+	if got := readFile(t, exe+".prev"); got != old && got != fixture(t, "darwin", "arm64")+old {
 		t.Errorf("prodcaptain.prev holds %q, want the replaced %q", got, old)
 	}
 }
@@ -167,14 +228,14 @@ func TestRefusesTamperedTarball(t *testing.T) {
 	for k, v := range good {
 		bad[k] = v
 	}
-	bad[TarballName("v1.0.0")] = tarball(t, "evil")
+	bad[archive("v1.0.0")] = tarball(t, "evil")
 	stub := ghtest.New(t)
 	stub.Once(t, "release download v1.0.0", ghtest.Reply{Files: bad})
 	stub.On(t, "release download v1.0.0", ghtest.Reply{Files: good})
 	u := updater(stub, allowed, exe)
 
 	_, err := u.Update(context.Background(), "v1.0.0")
-	refused(t, err, "doesn't name the bytes of "+TarballName("v1.0.0"), exe, "old")
+	refused(t, err, "doesn't name the bytes of "+archive("v1.0.0"), exe, "old")
 
 	// The next action: run update again once the release is right.
 	res, err := u.Update(context.Background(), "v1.0.0")
@@ -187,14 +248,14 @@ func TestRefusesTamperedSignature(t *testing.T) {
 	other, _ := keyPair(t, "other")
 	good := assets(t, key, "v1.0.0", "new")
 	evil := tarball(t, "evil")
-	evilSums := ChecksumLine([]byte(evil), TarballName("v1.0.0"))
+	evilSums := ChecksumLine([]byte(evil), archive("v1.0.0"))
 	cases := map[string]map[string]string{
 		// checksums.txt names other bytes, under the release's signature.
-		"checksums changed": {TarballName("v1.0.0"): evil, ChecksumsName: evilSums, SignatureName: good[SignatureName]},
+		"checksums changed": {archive("v1.0.0"): evil, ChecksumsName: evilSums, SignatureName: good[SignatureName]},
 		// Everything signed, by a key that isn't the release key.
 		"another key": assets(t, other, "v1.0.0", "evil"),
 		// A signature that isn't one.
-		"garbled signature": {TarballName("v1.0.0"): good[TarballName("v1.0.0")], ChecksumsName: good[ChecksumsName],
+		"garbled signature": {archive("v1.0.0"): good[archive("v1.0.0")], ChecksumsName: good[ChecksumsName],
 			SignatureName: strings.Replace(good[SignatureName], "SIGNATURE", "SIGNATUR3", 1)},
 	}
 	for name, files := range cases {
@@ -219,15 +280,15 @@ func TestRefusesSignedAssetsOfAnotherTag(t *testing.T) {
 	t.Parallel()
 	key, allowed := keyPair(t, "release")
 	exe := installed(t, "old")
-	// v1.0.0's own signed files, offered as v1.1.0's: checksums.txt names
-	// v1.0.0's tarball, so v1.1.0 can't be replaced by an older release.
+	// v1.0.0's own signed files, offered as v1.1.0's: checksums.txt has no
+	// line for v1.1.0's tarball, so v1.1.0 can't be replaced by an older release.
 	older := assets(t, key, "v1.0.0", "older")
-	files := map[string]string{TarballName("v1.1.0"): older[TarballName("v1.0.0")], ChecksumsName: older[ChecksumsName], SignatureName: older[SignatureName]}
+	files := map[string]string{archive("v1.1.0"): older[archive("v1.0.0")], ChecksumsName: older[ChecksumsName], SignatureName: older[SignatureName]}
 	stub := ghtest.New(t)
 	stub.On(t, "release download v1.1.0", ghtest.Reply{Files: files})
 
 	_, err := updater(stub, allowed, exe).Update(context.Background(), "v1.1.0")
-	refused(t, err, "doesn't name the bytes", exe, "old")
+	refused(t, err, "has no line for "+archive("v1.1.0"), exe, "old")
 }
 
 func TestRenameNeverOverwrites(t *testing.T) {
