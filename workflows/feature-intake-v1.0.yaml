@@ -202,5 +202,10 @@ steps:
     params:
       entry: standard
 
+  # #66: the files the run leaves uncommitted, whatever its path, which its
+  # first next action, Save the contracts, saves in one pull request.
+  - id: files
+    builtin: onboarding.files
+
   - id: release
     builtin: claim.release
