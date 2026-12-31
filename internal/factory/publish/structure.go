@@ -361,23 +361,14 @@ func (c preparedProject) String() string {
 // recordPrepared records in StructureFile the Project publish.structure
 // prepared, keeping what the file already holds.
 func (p *publication) recordPrepared(c *projectConfig, chosen bool) error {
-	var rec map[string]json.RawMessage
+	var rec structureRecord
 	if err := readJSON(p.path(StructureFile), &rec); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if rec == nil {
-		rec = map[string]json.RawMessage{}
+		return fmt.Errorf("the setup record %s can't be read, so it is not overwritten: %w", p.path(StructureFile), err)
 	}
 	pp := preparedOf(c)
 	pp.Chosen = chosen
-	prepared, err := json.Marshal(pp)
-	if err != nil {
-		return err
-	}
-	rec["project"] = prepared
-	if _, ok := rec["created"]; !ok {
-		rec["created"] = json.RawMessage("[]")
-	}
+	rec.Project = &pp
+	rec.Created = nonNil(rec.Created)
 	return stateio.WriteJSONDurable(p.path(StructureFile), rec)
 }
 

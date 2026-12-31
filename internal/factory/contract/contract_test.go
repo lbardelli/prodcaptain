@@ -883,13 +883,24 @@ func TestFrontmatterEntryPlain(t *testing.T) {
 		{"space before the colon", "---\nk : v\n---\n", "v", true, false},
 		{"single quoted", "---\n'k': v\n---\n", "v", true, false},
 		{"double quoted", "---\n\"k\": v\n---\n", "v", true, false},
+		{"only inside a block scalar", "---\nnote: |\n  k: other/7\n---\n", "", false, false},
 		{"after another key", "---\na: 1\nk: v\n---\n", "v", true, true},
 		{"a plain line inside another value", "---\nnote: \"a\n  k: unused\"\n'k': none\n---\n", "none", true, false},
 		{"a plain-looking line in a block scalar", "---\nnote: |\n  k: unused\n'k': none\n---\n", "none", true, false},
 	} {
-		v, present, plain, err := FrontmatterEntry(c.text, "k")
-		if err != nil || v != c.value || present != c.present || plain != c.plain {
-			t.Errorf("%s: got %q present %v plain %v (%v); want %q present %v plain %v", c.name, v, present, plain, err, c.value, c.present, c.plain)
+		e, err := FrontmatterEntry(c.text, "k")
+		if err != nil || e.Value != c.value || e.Present != c.present || e.Plain != c.plain {
+			t.Errorf("%s: got %q present %v plain %v (%v); want %q present %v plain %v", c.name, e.Value, e.Present, e.Plain, err, c.value, c.present, c.plain)
+		}
+	}
+}
+
+// #65: a quoted value is told from a plain one.
+func TestFrontmatterEntryQuoted(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]bool{"---\nk: none\n---\n": false, "---\nk: 'none'\n---\n": true, "---\nk: \"none\"\n---\n": true, "---\nk: |\n  none\n---\n": true} {
+		if e, err := FrontmatterEntry(text, "k"); err != nil || e.Quoted != want {
+			t.Errorf("%q: quoted %v (%v); want %v", text, e.Quoted, err, want)
 		}
 	}
 }

@@ -655,3 +655,19 @@ func TestIssuesRefuseChosenProjectWithoutRecord(t *testing.T) {
 		}
 	}
 }
+
+// #65: publish.structure does not overwrite a setup record the typed readers
+// refuse.
+func TestStructureKeepsUnreadableRecord(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.writePlan(t, chosenPlan, "pass")
+	bad := `{"created": "invalid"}`
+	writeFile(t, filepath.Join(f.runDir, Dir, StructureFile), bad)
+	if err := (&publication{Publisher: f.p, in: f.input()}).recordPrepared(&projectConfig{Owner: "other", Number: 7}, true); err == nil {
+		t.Fatal("recordPrepared accepted a record whose created field is not a list")
+	}
+	if got := mustRead(t, filepath.Join(f.runDir, Dir, StructureFile)); got != bad {
+		t.Errorf("the record became %s; want it left as it was", got)
+	}
+}

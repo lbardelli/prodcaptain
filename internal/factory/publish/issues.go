@@ -694,6 +694,19 @@ func (p *publication) chosenProjectWritable(ctx context.Context, c *projectConfi
 	if err := json.Unmarshal(out, &resp); err != nil || resp.Data.Node.CanUpdate == nil {
 		return p.refuse("check `gh api graphql` access to Project "+number+" of "+c.Owner, "gh printed no write access for Project %s of %s, which the plan chose, so no issue was created", number, c.Owner)
 	}
+	// Placement also needs the credential's project scope. A classic token
+	// lists its scopes; a token that doesn't (fine-grained) is judged by
+	// viewerCanUpdate alone.
+	out, err = p.gh.Read(ctx, "api", "--include", "user")
+	if err != nil {
+		return err
+	}
+	if scopes, listed := oauthScopes(out); listed && !slices.Contains(scopes, "project") {
+		return &refusal{
+			reason: fmt.Sprintf("gh's token lacks the project scope, which placing issues on Project %s of %s, which the plan chose, needs, so no issue was created", number, c.Owner),
+			next:   "add it with `gh auth refresh -s project`, then `prodcaptain resume " + p.in.RunID() + "`",
+		}
+	}
 	if !*resp.Data.Node.CanUpdate {
 		return &refusal{
 			reason: fmt.Sprintf("the account can't add items to Project %s of %s, which the plan chose, so no issue was created", number, c.Owner),
@@ -735,4 +748,22 @@ func (p *publication) preparedMatches(rec record) error {
 		return nil
 	}
 	return p.again("publish.structure prepared %s, and the validated plan targets %s, so no issue was created", *got.Project, want)
+}
+
+// oauthScopes is the scopes of the X-Oauth-Scopes header of a gh api
+// --include answer; listed is false when the answer has none.
+func oauthScopes(out []byte) (scopes []string, listed bool) {
+	for _, line := range strings.Split(string(out), "\n") {
+		name, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok || !strings.EqualFold(name, "X-Oauth-Scopes") {
+			continue
+		}
+		for _, s := range strings.Split(value, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				scopes = append(scopes, s)
+			}
+		}
+		return scopes, true
+	}
+	return nil, false
 }

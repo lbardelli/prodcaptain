@@ -115,7 +115,8 @@ var projectRef = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]*)/([1-9][0-9]*)$`
 // bindProject reads the plan's `github_project: <owner>/<number>`; none, or
 // no such line, chooses nothing.
 func (p *publication) bindProject(b binding) (*projectChoice, error) {
-	v, present, plain, err := contract.FrontmatterEntry(b.text, "github_project")
+	e, err := contract.FrontmatterEntry(b.text, "github_project")
+	v, present, plain := e.Value, e.Present, e.Plain
 	if err != nil {
 		return nil, &parked{p.blocked(fmt.Sprintf("the plan %s: %v", b.Plan, err), "fix its frontmatter, then review it again")}
 	}
@@ -128,7 +129,7 @@ func (p *publication) bindProject(b binding) (*projectChoice, error) {
 		return nil, &parked{p.blocked("the plan's frontmatter names github_project in a spelling other than `github_project:`",
 			"write github_project: <owner>/<number> (or none) in the frontmatter of "+b.Plan+", then review it again with implementation-plan-review in a fresh session and save the review to "+b.Review)}
 	}
-	if v == "none" {
+	if v == "none" && !e.Quoted {
 		return nil, nil
 	}
 	m := projectRef.FindStringSubmatch(v)

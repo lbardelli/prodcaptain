@@ -1485,7 +1485,7 @@ func TestChosenProjectMalformed(t *testing.T) {
 	for _, line := range []string{"github_project: not a project", "github_project: other/999999999999999999999999", "github_project:", "github_project :", "'github_project':", `"github_project": ""`,
 		// Another spelling of the key is the key to YAML, but not the plain one: with a valid
 		// reference or with none, it is refused, not read as the profile's.
-		"github_project : other/7", "'github_project': other/7", "github_project : none", "'github_project': none",
+		"github_project : other/7", "'github_project': other/7", "github_project : none", "'github_project': none", "github_project: 'none'", `github_project: "none"`,
 		// A line of another value can't lend the key its plain spelling.
 		"note: \"a\n  github_project: unused/1\"\n'github_project': none"} {
 		f.writePlan(t, "---\n"+line+"\n---\n\n"+plan, "pass")
@@ -1569,5 +1569,54 @@ func TestPlaceChosenProjectStatusGone(t *testing.T) {
 	res := f.run(t, PlaceName)
 	if !strings.Contains(res.Outcome.Next, "restore the Status option") || strings.Contains(res.Outcome.Next, "github.project.status") {
 		t.Errorf("next %q; want to restore the option on the chosen Project, not to change the profile's Status", res.Outcome.Next)
+	}
+}
+
+// #65: the gh token's project scope is checked before any issue is created
+// for a chosen Project: a token that lists its scopes without project is
+// refused with the way to add it, one that lists it, or lists none, passes.
+func TestChosenProjectNeedsProjectScope(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, header string
+		refused      bool
+	}{
+		{"without the scope", "X-Oauth-Scopes: repo, read:project", true},
+		{"with the scope", "X-Oauth-Scopes: repo, project", false},
+		{"fine-grained, no list", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			f.writePlan(t, chosenPlan, "pass")
+			f.issues(t)
+			f.ok(t, PrefetchName)
+			f.drafts(t, good()...)
+			f.ok(t, ValidateName)
+			f.listings(t, 3)
+			f.creates(t, 101, 3)
+			f.prepared(t, "other", 7, "Backlog")
+			f.chosenProject(t, true)
+			heads := []string{"200 OK"}
+			if c.header != "" {
+				heads = append(heads, c.header)
+			}
+			f.gh.On(t, "api --include user", ghtest.Reply{Header: ghtest.Head(heads[0], heads[1:]...), Stdout: `{"login":"me"}`})
+			res := f.run(t, IssuesName)
+			if c.refused {
+				if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "lacks the project scope") || !strings.Contains(res.Outcome.Next, "gh auth refresh -s project") {
+					t.Fatalf("issues: %+v; want a refusal naming the scope and `gh auth refresh -s project`", res.Outcome)
+				}
+				for _, call := range f.gh.Calls(t) {
+					if len(call.Args) > 1 && call.Args[0] == "issue" && call.Args[1] == "create" {
+						t.Errorf("gh %q created an issue without the scope", call.Args)
+					}
+				}
+				return
+			}
+			if res.Outcome.Status != steps.StatusOK {
+				t.Fatalf("issues: %+v; want ok", res.Outcome)
+			}
+		})
 	}
 }

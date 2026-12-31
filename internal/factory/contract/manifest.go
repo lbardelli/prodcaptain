@@ -368,17 +368,30 @@ func Frontmatter(text, key string) (string, error) {
 // says why. It also says whether the frontmatter names key, as it does for a
 // key with an empty value (#65).
 func FrontmatterValue(text, key string) (string, bool, error) {
-	v, present, _, err := FrontmatterEntry(text, key)
-	return v, present, err
+	e, err := FrontmatterEntry(text, key)
+	return e.Value, e.Present, err
+}
+
+// Entry is a frontmatter key as FrontmatterEntry reads it.
+type Entry struct {
+	Value   string
+	Present bool
+	// Plain is true when the key is written unquoted with its colon right
+	// after it, as `key:`; YAML also reads `key :` and `'key':` as the key.
+	Plain bool
+	// Quoted is true when the value is written in quotes or as a block
+	// scalar, not plain.
+	Quoted bool
 }
 
 // FrontmatterEntry is FrontmatterValue that also says whether the key is
-// written plainly (`key:`), judged on the key's own place in the source, not
-// on any other text of the frontmatter (#65).
-func FrontmatterEntry(text, key string) (string, bool, bool, error) {
+// written plainly (`key:`) and whether its value is quoted, judged on the
+// key's own place in the source, not on any other text of the frontmatter
+// (#65).
+func FrontmatterEntry(text, key string) (Entry, error) {
 	lines := strings.Split(text, "\n")
 	if strings.TrimRight(lines[0], "\r") != "---" {
-		return "", false, false, nil
+		return Entry{}, nil
 	}
 	for i, line := range lines[1:] {
 		if strings.TrimRight(line, "\r") != "---" {
@@ -391,29 +404,29 @@ func FrontmatterEntry(text, key string) (string, bool, bool, error) {
 		var doc, more yaml.Node
 		dec := yaml.NewDecoder(strings.NewReader(strings.Join(lines[1:i+1], "\n")))
 		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
-			return "", false, false, nil
+			return Entry{}, nil
 		} else if err != nil {
-			return "", false, false, fmt.Errorf("malformed frontmatter: %v", err)
+			return Entry{}, fmt.Errorf("malformed frontmatter: %v", err)
 		}
 		if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
-			return "", false, false, errors.New("malformed frontmatter: it holds more than one YAML document")
+			return Entry{}, errors.New("malformed frontmatter: it holds more than one YAML document")
 		}
 		if len(doc.Content) == 0 {
-			return "", false, false, nil
+			return Entry{}, nil
 		}
 		m := doc.Content[0]
 		if m.Kind != yaml.MappingNode {
-			return "", false, false, errors.New("malformed frontmatter: it is not a YAML mapping")
+			return Entry{}, errors.New("malformed frontmatter: it is not a YAML mapping")
 		}
 		var value, keyNode *yaml.Node
 		seen := map[string]bool{}
 		for k := 0; k+1 < len(m.Content); k += 2 {
 			name := m.Content[k].Value
 			if n := m.Content[k]; n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" {
-				return "", false, false, fmt.Errorf("malformed frontmatter: its key %q is not a plain name", name)
+				return Entry{}, fmt.Errorf("malformed frontmatter: its key %q is not a plain name", name)
 			}
 			if seen[name] {
-				return "", false, false, fmt.Errorf("malformed frontmatter: it names %s more than once", name)
+				return Entry{}, fmt.Errorf("malformed frontmatter: it names %s more than once", name)
 			}
 			seen[name] = true
 			if name == key {
@@ -422,18 +435,19 @@ func FrontmatterEntry(text, key string) (string, bool, bool, error) {
 		}
 		switch {
 		case value == nil:
-			return "", false, false, nil
+			return Entry{}, nil
 		case value.Kind != yaml.ScalarNode:
-			return "", false, false, fmt.Errorf("malformed frontmatter: %s is not a single value", key)
+			return Entry{}, fmt.Errorf("malformed frontmatter: %s is not a single value", key)
 		}
 		// The key is plain when it is written unquoted with its colon right
 		// after it, as `key:`; YAML also reads `key :` and `'key':` as the key.
 		line := []rune(lines[keyNode.Line])
 		plain := keyNode.Style == 0 && keyNode.Column >= 1 && keyNode.Column-1 <= len(line) &&
 			strings.HasPrefix(string(line[keyNode.Column-1:]), key+":")
-		return value.Value, true, plain, nil
+		quoted := value.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0
+		return Entry{Value: value.Value, Present: true, Plain: plain, Quoted: quoted}, nil
 	}
-	return "", false, false, errors.New("malformed frontmatter: no --- closes it")
+	return Entry{}, errors.New("malformed frontmatter: no --- closes it")
 }
 
 func outcome(o *steps.Outcome) steps.Result {
