@@ -214,7 +214,7 @@ func updated(t *testing.T, res Result, err error, tag, exe, bin, old string) {
 	if got, want := readFile(t, exe), fixture(t, "darwin", "arm64")+bin; got != want {
 		t.Errorf("the installed binary is not the release's %q binary", bin)
 	}
-	if got := readFile(t, exe+".prev"); got != old && got != fixture(t, "darwin", "arm64")+old {
+	if got := readFile(t, exe+".prev"); got != old {
 		t.Errorf("prodcaptain.prev holds %q, want the replaced %q", got, old)
 	}
 }
@@ -374,7 +374,7 @@ func TestUpdateSkipsPrereleaseUnlessNamed(t *testing.T) {
 	updated(t, res, err, "v1.10.0", exe, "release", "old")
 
 	res, err = u.Update(context.Background(), "v1.2.0-test.1")
-	updated(t, res, err, "v1.2.0-test.1", exe, "test", "release")
+	updated(t, res, err, "v1.2.0-test.1", exe, "test", fixture(t, "darwin", "arm64")+"release")
 
 	var downloads []string
 	for _, c := range stub.Calls(t) {
@@ -541,6 +541,40 @@ func TestLocalFailureIsNotTheRelease(t *testing.T) {
 	_, err = readAsset(dir, "v1.0.0", SignatureName)
 	if !errors.As(err, &r) || !strings.Contains(r.Message, "has no "+SignatureName) {
 		t.Errorf("a missing download gave %v, want the refusal that the release has no %s", err, SignatureName)
+	}
+}
+
+// The hints follow the platform the updater was given, not the one the tests
+// run on: a missing ssh-keygen names the openssh package on linux only, and
+// a locked binary mentions chflags on darwin only.
+func TestPlatformHintsFollowTheUpdatersPlatform(t *testing.T) {
+	t.Parallel()
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run("keygen "+goos, func(t *testing.T) {
+			t.Parallel()
+			u := &Updater{GOOS: goos, GOARCH: "arm64", Keygen: filepath.Join(t.TempDir(), "no-ssh-keygen")}
+			err := u.verify(context.Background(), t.TempDir(), []byte("sums"))
+			if err == nil {
+				t.Fatal("verify with a missing ssh-keygen succeeded")
+			}
+			if got := strings.Contains(err.Error(), "openssh-client (Ubuntu) or openssh (Fedora)"); got != (goos == "linux") {
+				t.Errorf("%s: %q names the openssh package: %v, want %v", goos, err, got, goos == "linux")
+			}
+		})
+		t.Run("lock "+goos, func(t *testing.T) {
+			t.Parallel()
+			exe := installed(t, "old")
+			run(t, "/usr/bin/chflags", "uchg", exe)
+			t.Cleanup(func() { _ = exec.Command("/usr/bin/chflags", "nouchg", exe).Run() })
+			_, err := place(exe, []byte("new"), goos)
+			var r *Refusal
+			if !errors.As(err, &r) {
+				t.Fatalf("%s: placing over a locked binary gave %v, want a refusal", goos, err)
+			}
+			if got := strings.Contains(r.Next, "chflags"); got != (goos == "darwin") {
+				t.Errorf("%s: next action %q names chflags: %v, want %v", goos, r.Next, got, goos == "darwin")
+			}
+		})
 	}
 }
 

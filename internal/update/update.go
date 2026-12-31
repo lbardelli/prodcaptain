@@ -175,7 +175,8 @@ func (u *Updater) Update(ctx context.Context, tag string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	prev, err := place(exe, bin)
+	goos, _ := u.platform()
+	prev, err := place(exe, bin, goos)
 	if err != nil {
 		return Result{}, err
 	}
@@ -382,7 +383,7 @@ func (u *Updater) verify(ctx context.Context, dir string, sums []byte) error {
 		if msg := strings.Join(strings.Fields(string(out)), " "); msg != "" && Rejected(err) {
 			return fmt.Errorf("%s: %w", msg, err)
 		}
-		if runtime.GOOS == "linux" && errors.Is(err, fs.ErrNotExist) {
+		if goos, _ := u.platform(); goos == "linux" && errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("%w: install openssh-client (Ubuntu) or openssh (Fedora), then run prodcaptain update again", err)
 		}
 		return err
@@ -424,7 +425,7 @@ func binaryOf(data []byte) ([]byte, error) {
 // name for it, and the rename only points exe's name at the new file. A
 // .new or .prev left by an earlier update is replaced. Every refusal leaves
 // exe as it was, and says when the earlier .prev is gone or replaced.
-func place(exe string, bin []byte) (prev string, err error) {
+func place(exe string, bin []byte, goos string) (prev string, err error) {
 	next := exe + ".new"
 	prev = exe + ".prev"
 	again := "then run prodcaptain update again"
@@ -465,7 +466,7 @@ func place(exe string, bin []byte) (prev string, err error) {
 	if err := os.Link(exe, prev); err != nil {
 		_ = os.Remove(next)
 		lock := ""
-		if runtime.GOOS == "darwin" {
+		if goos == "darwin" {
 			lock = fmt.Sprintf("clear a lock on it (chflags nouchg %s), or ", exe)
 		}
 		return "", refuse(fmt.Sprintf("let prodcaptain make a second name for %s beside it: %sinstall prodcaptain on a volume that allows hard links, such as ~/.local/bin; %s", exe, lock, again),
@@ -478,7 +479,7 @@ func place(exe string, bin []byte) (prev string, err error) {
 			replaced = ", in place of the earlier one"
 		}
 		lock := ""
-		if runtime.GOOS == "darwin" {
+		if goos == "darwin" {
 			lock = " (chflags nouchg on it and its folder clears a lock)"
 		}
 		return "", refuse(fmt.Sprintf("let your user replace %s%s, %s", exe, lock, again),
