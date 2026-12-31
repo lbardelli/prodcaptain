@@ -1341,3 +1341,294 @@ func TestSetDependencies(t *testing.T) {
 		t.Errorf("a fenced section was taken for the generated one:\n%s", got)
 	}
 }
+
+// chosenPlan is plan with the frontmatter that chooses Project 7 of another
+// for the run (#65).
+const chosenPlan = "---\ngithub_project: other/7\n---\n\n" + plan
+
+// #65: a plan that names a Project places every issue there and none on the
+// profile's; the Output tab names it before placement; and the Status option
+// check reads the same Project.
+func TestPlaceChosenProject(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.writePlan(t, chosenPlan, "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	if b := f.record(t).Binding; b == nil || b.Project == nil || *b.Project != (projectChoice{Owner: "other", Number: 7, Status: "Backlog"}) {
+		t.Fatalf("binding %+v; want the plan's Project other/7 recorded", b)
+	}
+	f.listings(t, 3)
+	f.creates(t, 101, 3)
+	f.chosenProject(t, true)
+	f.prepared(t, "other", 7, "Backlog")
+	f.ok(t, IssuesName)
+	if res, ok, err := ReadResult(f.runDir); err != nil || !ok || res.Project == nil || res.Project.Owner != "other" || res.Project.Number != 7 || res.Project.Status != "Backlog" {
+		t.Errorf("before placement the result shows %+v (%v, %v); want Project 7 of other", res.Project, ok, err)
+	}
+	f.gh.On(t, "project item-list 7 --owner other", ghtest.Reply{Stdout: `{"items":[]}`})
+	for _, n := range []string{"101", "102", "103"} {
+		f.gh.On(t, "project item-add 7 --owner other --url https://github.com/o/r/issues/"+n+" ", ghtest.Reply{Stdout: `{"id":"I` + n + `"}`})
+	}
+	f.gh.On(t, "project field-list 7 --owner other", ghtest.Reply{Stdout: `{"fields":[{"id":"F1","name":"Status","options":[{"id":"O1","name":"Backlog"}]}]}`})
+	if got := f.ok(t, PlaceName); got["added"] != "3" || got["result"] != "placed" {
+		t.Errorf("captures = %v; want the three issues added", got)
+	}
+	edits := 0
+	for _, c := range f.gh.Calls(t) {
+		if slices.Contains(c.Args, "3") && c.Args[0] == "project" {
+			t.Errorf("gh %q reads the profile's Project 3; want only the chosen one", c.Args)
+		}
+		// Every read and write of a Project names exactly Project 7 of other.
+		if len(c.Args) > 2 && c.Args[0] == "project" && c.Args[1] != "item-edit" {
+			if i := slices.Index(c.Args, "--owner"); c.Args[2] != "7" || i < 0 || c.Args[i+1] != "other" {
+				t.Errorf("gh %q names another Project; want 7 --owner other", c.Args)
+			}
+		}
+		if len(c.Args) > 1 && c.Args[0] == "project" && c.Args[1] == "item-edit" {
+			edits++
+			if i := slices.Index(c.Args, "--project-id"); i < 0 || c.Args[i+1] != "P7" {
+				t.Errorf("gh %q edits an item of another Project; want --project-id P7", c.Args)
+			}
+		}
+	}
+	if edits != 3 {
+		t.Errorf("%d item-edit calls; want one for each of the three issues", edits)
+	}
+	res, _, _ := ReadResult(f.runDir)
+	if res.Project == nil || res.Project.Owner != "other" || res.Project.Number != 7 || res.Placed != "placed" {
+		t.Errorf("result project %+v, placed %q; want Project 7 of other, placed", res.Project, res.Placed)
+	}
+}
+
+// prepared writes the record publish.structure leaves of the Project it
+// prepared, as a run that went through the setup has.
+func (f fixture) prepared(t *testing.T, owner string, number int, status string) {
+	t.Helper()
+	writeFile(t, filepath.Join(f.runDir, Dir, StructureFile),
+		fmt.Sprintf(`{"created": [], "project": {"owner": %q, "number": %d, "status": %q, "chosen": true}}`, owner, number, status))
+}
+
+// chosenProject stubs Project 7 of other as the chosen Project, writable or not.
+func (f fixture) chosenProject(t *testing.T, writable bool) {
+	t.Helper()
+	f.gh.On(t, "project view 7 --owner other", ghtest.Reply{Stdout: `{"id":"P7","url":"https://github.com/orgs/other/projects/7"}`})
+	f.gh.On(t, "api --include graphql -f query=query($id: ID!) { node(id: $id) { ... on ProjectV2 { viewerCanUpdate } } } -f id=P7",
+		ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: fmt.Sprintf(`{"data":{"node":{"viewerCanUpdate":%v}}}`, writable)})
+}
+
+// #65: a chosen Project that can't be read, or that the account can't write
+// to, stops publication before any issue is created, naming the Project,
+// and never falls back to the profile's. Each case lists the repository
+// and stubs the creates as a normal run does, so only the guard stops it.
+func TestChosenProjectRefusesBeforeIssues(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		stub  func(f fixture, t *testing.T)
+		wants string
+	}{
+		{"unreadable", func(f fixture, t *testing.T) {
+			f.gh.Once(t, "project view 7 --owner other", ghtest.Reply{Stderr: "could not resolve to a ProjectV2", Code: 1})
+		}, "could not resolve to a ProjectV2"},
+		{"read only", func(f fixture, t *testing.T) {
+			f.gh.On(t, "project view 7 --owner other", ghtest.Reply{Stdout: `{"id":"P7"}`})
+			f.gh.Once(t, "api --include graphql -f query=query($id: ID!) { node(id: $id) { ... on ProjectV2 { viewerCanUpdate } } } -f id=P7",
+				ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `{"data":{"node":{"viewerCanUpdate":false}}}`})
+		}, "can't add items to Project 7 of other"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			f.writePlan(t, chosenPlan, "pass")
+			f.issues(t)
+			f.ok(t, PrefetchName)
+			f.drafts(t, good()...)
+			f.ok(t, ValidateName)
+			f.listings(t, 3)
+			f.creates(t, 101, 3)
+			f.prepared(t, "other", 7, "Backlog")
+			c.stub(f, t)
+			res, err := f.p.builtins()[IssuesName](context.Background(), f.input())
+			got := fmt.Sprintf("%v %+v", err, res.Outcome)
+			if (err == nil && res.Outcome.Status == steps.StatusOK) || !strings.Contains(got, c.wants) {
+				t.Fatalf("issues: %s; want a refusal that says %q", got, c.wants)
+			}
+			if got := f.created(t); len(got) != 0 {
+				t.Errorf("created %q; want no issue before the Project can be written", got)
+			}
+			if c.name == "read only" && (!strings.Contains(res.Outcome.Next, "prodcaptain resume run-1") ||
+				!strings.Contains(res.Outcome.Next, "prodcaptain abandon run-1") || !strings.Contains(res.Outcome.Next, "prodcaptain rerun run-1") ||
+				strings.Contains(res.Outcome.Next, "name another Project in the plan")) {
+				t.Errorf("next %q; want to resume after access, or review the plan then abandon and rerun for another Project", res.Outcome.Next)
+			}
+			for _, call := range f.gh.Calls(t) {
+				if len(call.Args) > 1 && call.Args[0] == "issue" && call.Args[1] == "create" {
+					t.Errorf("gh %q created an issue", call.Args)
+				}
+			}
+			f.gh.On(t, "project view 7 --owner other", ghtest.Reply{Stdout: `{"id":"P7"}`})
+			f.gh.On(t, "api --include graphql -f query=query($id: ID!) { node(id: $id) { ... on ProjectV2 { viewerCanUpdate } } } -f id=P7",
+				ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `{"data":{"node":{"viewerCanUpdate":true}}}`})
+			f.ok(t, IssuesName) // the recovery clears the refusal
+		})
+	}
+}
+
+// #65: a plan that names no Project, or a malformed one.
+func TestChosenProjectMalformed(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	// A blank value, however the key is spelled, is a value that is not a Project.
+	for _, line := range []string{"github_project: not a project", "github_project: other/999999999999999999999999", "github_project:", "github_project :", "'github_project':", `"github_project": ""`,
+		// Another spelling of the key is the key to YAML, but not the plain one: with a valid
+		// reference or with none, it is refused, not read as the profile's.
+		"github_project : other/7", "'github_project': other/7", "github_project : none", "'github_project': none", "github_project: 'none'", `github_project: "none"`,
+		// A line of another value can't lend the key its plain spelling.
+		"note: \"a\n  github_project: unused/1\"\n'github_project': none"} {
+		f.writePlan(t, "---\n"+line+"\n---\n\n"+plan, "pass")
+		f.issues(t)
+		f.stops(t, PrefetchName, steps.StatusBlocked, "github_project")
+	}
+}
+
+// #65: a run whose plan never chose a Project publishes to the profile's
+// current Project, whatever the profile says after setup; a chosen Project
+// that the plan then drops is still caught.
+func TestIssuesUnchosenProjectFollowsProfile(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	writeFile(t, filepath.Join(f.runDir, Dir, StructureFile), `{"created": [], "project": {"owner": "o", "number": 3, "status": "Backlog"}}`)
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	// The profile's Project changes after the setup.
+	profile := filepath.Join(f.home, "projects", "demo.json")
+	writeFile(t, profile, strings.Replace(mustRead(t, profile), `"number": 3`, `"number": 4, "status": "Todo"`, 1))
+	f.listings(t, 3)
+	f.creates(t, 101, 3)
+	f.ok(t, IssuesName)
+
+	// The setup used a chosen Project, and the revised plan chooses none.
+	g := setup(t)
+	g.prepared(t, "other", 7, "Backlog")
+	g.issues(t)
+	g.ok(t, PrefetchName)
+	g.drafts(t, good()...)
+	g.ok(t, ValidateName)
+	g.stops(t, IssuesName, steps.StatusFailed, "prepared Project 7 of other", "targets Project 3 of o")
+}
+
+// #65: a setup record that doesn't decode whole proves nothing, even when
+// the part that decoded names the chosen Project.
+func TestIssuesRefuseUnreadablePreparedRecord(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.writePlan(t, chosenPlan, "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	f.listings(t, 3)
+	f.creates(t, 101, 3)
+	for _, record := range []string{
+		`{"created": [], "project": {"owner": "other", "number": 7, "status": "Backlog", "chosen": true, "number": "seven"}}`,
+		// ReadResult refuses this one too: every reader decodes the same type.
+		`{"created": "invalid", "project": {"owner": "other", "number": 7, "status": "Backlog", "chosen": true}}`,
+	} {
+		writeFile(t, filepath.Join(f.runDir, Dir, StructureFile), record)
+		f.stops(t, IssuesName, steps.StatusFailed, "can't be read", "plan chose Project 7 of other")
+	}
+}
+
+// #65: when the chosen Project's Status option is gone at placement, the
+// refusal says to restore it on that Project, since a resume reads the Status
+// the plan was bound with, not the profile's.
+func TestPlaceChosenProjectStatusGone(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.writePlan(t, chosenPlan, "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	f.listings(t, 3)
+	f.creates(t, 101, 3)
+	f.chosenProject(t, true)
+	f.prepared(t, "other", 7, "Backlog")
+	f.ok(t, IssuesName)
+	f.gh.On(t, "project item-list 7 --owner other", ghtest.Reply{Stdout: `{"items":[]}`})
+	for _, n := range []string{"101", "102", "103"} {
+		f.gh.On(t, "project item-add 7 --owner other --url https://github.com/o/r/issues/"+n+" ", ghtest.Reply{Stdout: `{"id":"I` + n + `"}`})
+	}
+	f.gh.On(t, "project field-list 7 --owner other", ghtest.Reply{Stdout: `{"fields":[{"id":"F1","name":"Status","options":[{"id":"O1","name":"Todo"}]}]}`})
+	f.stops(t, PlaceName, steps.StatusFailed, `Project 7 of other has no Status option "Backlog"`)
+	res := f.run(t, PlaceName)
+	if !strings.Contains(res.Outcome.Next, "restore the Status option") || strings.Contains(res.Outcome.Next, "github.project.status") {
+		t.Errorf("next %q; want to restore the option on the chosen Project, not to change the profile's Status", res.Outcome.Next)
+	}
+}
+
+// #65: the gh token's project scope is checked before any issue is created
+// for a chosen Project: a token that lists its scopes without project is
+// refused with the way to add it, one that lists it, or lists none, passes.
+func TestChosenProjectNeedsProjectScope(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, header string
+		refused      bool
+	}{
+		{"without the scope", "X-Oauth-Scopes: repo, read:project", true},
+		{"with the scope", "X-Oauth-Scopes: repo, project", false},
+		{"fine-grained, no list", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			f.writePlan(t, chosenPlan, "pass")
+			f.issues(t)
+			f.ok(t, PrefetchName)
+			f.drafts(t, good()...)
+			f.ok(t, ValidateName)
+			f.listings(t, 3)
+			f.creates(t, 101, 3)
+			f.prepared(t, "other", 7, "Backlog")
+			f.chosenProject(t, true)
+			heads := []string{"200 OK"}
+			if c.header != "" {
+				heads = append(heads, c.header)
+			}
+			f.gh.On(t, "api --include user", ghtest.Reply{Header: ghtest.Head(heads[0], heads[1:]...), Stdout: `{"login":"me"}`})
+			res := f.run(t, IssuesName)
+			if c.refused {
+				if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "lacks the project scope") || !strings.Contains(res.Outcome.Next, "gh auth refresh -s project") {
+					t.Fatalf("issues: %+v; want a refusal naming the scope and `gh auth refresh -s project`", res.Outcome)
+				}
+				for _, call := range f.gh.Calls(t) {
+					if len(call.Args) > 1 && call.Args[0] == "issue" && call.Args[1] == "create" {
+						t.Errorf("gh %q created an issue without the scope", call.Args)
+					}
+				}
+				return
+			}
+			if res.Outcome.Status != steps.StatusOK {
+				t.Fatalf("issues: %+v; want ok", res.Outcome)
+			}
+		})
+	}
+}
+
+// #65: an environment token overrides gh's stored credentials, so refreshing
+// them is no recovery; the refusal says to replace the token.
+func TestScopeNextForEnvironmentToken(t *testing.T) {
+	t.Parallel()
+	if got := scopeNext("run-1", ""); !strings.Contains(got, "gh auth refresh -s project") {
+		t.Errorf("stored credential: %q; want the refresh", got)
+	}
+	if got := scopeNext("run-1", "GITHUB_TOKEN"); strings.Contains(got, "gh auth refresh") || !strings.Contains(got, "replace GITHUB_TOKEN") || !strings.Contains(got, "prodcaptain resume run-1") {
+		t.Errorf("environment token: %q; want to replace the token, then resume", got)
+	}
+}

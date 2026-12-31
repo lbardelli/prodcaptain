@@ -185,10 +185,13 @@ func (p *publication) structure(ctx context.Context) (res steps.Result, err erro
 	if err := p.noDocsLabel(kind, "`prodcaptain resume "+p.in.RunID()+"`"); err != nil {
 		return steps.Result{}, err
 	}
+	var bound *binding
 	if kind == KindPlan && p.in.With["plan"] != "" {
-		if _, err := p.bindNumbered(); err != nil {
+		b, err := p.bindNumbered()
+		if err != nil {
 			return steps.Result{}, err
 		}
+		bound = &b
 	}
 	if kind == KindTestAudit {
 		if _, err := p.auditLabel(); err != nil {
@@ -265,7 +268,12 @@ func (p *publication) structure(ctx context.Context) (res steps.Result, err erro
 	// Doc triage and the test audit place no issue on the Project (J6,
 	// J10): their publication needs no Status option.
 	if kind != KindDocs && kind != KindTestAudit {
-		if err := p.statusOption(ctx, record); err != nil {
+		target := p.projectFor(bound)
+		if err := p.statusOption(ctx, target, record); err != nil {
+			return steps.Result{}, err
+		}
+		// publish.issues creates issues only on the Project prepared here (#65).
+		if err := p.recordPrepared(target, bound != nil && bound.Project != nil); err != nil {
 			return steps.Result{}, err
 		}
 	}
@@ -311,12 +319,63 @@ func (p *publication) cannot(item, where, fix string, err error) error {
 		"GitHub refused to create %s in %s, so no issue was created: %v", item, where, err)
 }
 
+// structureRecord is StructureFile: what publish.structure created and the
+// Project it prepared. Every reader decodes it with this type, so a record
+// one refuses, none accepts.
+type structureRecord struct {
+	Created []string         `json:"created"`
+	Project *preparedProject `json:"project,omitempty"`
+}
+
+// preparedProject is the Project, and the Status option, publish.structure
+// prepared; zero when it prepared none because the run names no Project.
+type preparedProject struct {
+	Owner  string `json:"owner"`
+	Number int    `json:"number"`
+	Status string `json:"status"`
+	// Chosen is true when the Project came from the plan's github_project,
+	// not the profile: a run that never chose one publishes to the
+	// profile's current Project, whatever the profile says later.
+	Chosen bool `json:"chosen,omitempty"`
+}
+
+// preparedOf is the Project a publication targets, as preparedProject.
+func preparedOf(c *projectConfig) preparedProject {
+	if c == nil || c.Owner == "" || c.Number < 1 {
+		return preparedProject{}
+	}
+	status := c.Status
+	if status == "" {
+		status = DefaultStatus
+	}
+	return preparedProject{Owner: c.Owner, Number: c.Number, Status: status}
+}
+
+func (c preparedProject) String() string {
+	if c.Owner == "" {
+		return "no Project"
+	}
+	return fmt.Sprintf("Project %d of %s (Status %s)", c.Number, c.Owner, c.Status)
+}
+
+// recordPrepared records in StructureFile the Project publish.structure
+// prepared, keeping what the file already holds.
+func (p *publication) recordPrepared(c *projectConfig, chosen bool) error {
+	var rec structureRecord
+	if err := readJSON(p.path(StructureFile), &rec); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("the setup record %s can't be read, so it is not overwritten: %w", p.path(StructureFile), err)
+	}
+	pp := preparedOf(c)
+	pp.Chosen = chosen
+	rec.Project = &pp
+	rec.Created = nonNil(rec.Created)
+	return stateio.WriteJSONDurable(p.path(StructureFile), rec)
+}
+
 // recordCreated adds created to StructureFile, which keeps what every
 // attempt of the step created, and returns the whole record.
 func (p *publication) recordCreated(created []string) ([]string, error) {
-	var rec struct {
-		Created []string `json:"created"`
-	}
+	var rec structureRecord
 	if err := readJSON(p.path(StructureFile), &rec); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -357,14 +416,13 @@ const addStatusOption = `mutation($field: ID!, $options: [ProjectV2SingleSelectF
 // again. It does nothing when the option exists, or there is no Project. It
 // adds the option to the field's options, passing each existing
 // one back with its ID, name, colour and description, so none changes.
-func (p *publication) statusOption(ctx context.Context, record func(string) error) error {
-	c := p.github.Project
+func (p *publication) statusOption(ctx context.Context, c *projectConfig, record func(string) error) error {
 	if c == nil || c.Owner == "" || c.Number < 1 {
 		return nil
 	}
 	status := c.Status
 	if status == "" {
-		status = "Backlog"
+		status = DefaultStatus
 	}
 	number := strconv.Itoa(c.Number)
 	project := "Project " + number + " of " + c.Owner

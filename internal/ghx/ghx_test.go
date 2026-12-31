@@ -315,7 +315,11 @@ func TestPermission403FailsFast(t *testing.T) {
 			stub, clock := ghtest.New(t), ghtest.NewClock()
 			stub.On(t, tc.args[0], ghtest.Reply{Header: ghtest.Head("403 Forbidden"), Stderr: tc.stderr, Code: 1})
 
-			_, err := client(stub, clock).Write(context.Background(), tc.args...)
+			c := client(stub, clock)
+			c.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+				return strings.HasPrefix(kv, "GH_TOKEN=") || strings.HasPrefix(kv, "GITHUB_TOKEN=") || strings.HasPrefix(kv, "GH_HOST=")
+			})
+			_, err := c.Write(context.Background(), tc.args...)
 			var pe *ghx.PermissionError
 			if !errors.As(err, &pe) || !strings.Contains(pe.Next, tc.next) || !strings.Contains(err.Error(), strings.TrimSpace(tc.stderr)) {
 				t.Fatalf("err = %v, want a permission error with gh's message and a next action with %q", err, tc.next)
@@ -679,5 +683,43 @@ func TestEnvGHOverridesThePath(t *testing.T) {
 
 	if got := ghx.Executable(func(string) string { return "" }); got != "gh" {
 		t.Errorf("Executable with no override = %q, want gh", got)
+	}
+}
+
+// #65: the token variable gh reads for the host in use, which a refresh of the
+// stored credentials can't change.
+func TestTokenVariable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		env  map[string]string
+		want string
+	}{
+		{nil, ""},
+		{map[string]string{"GH_TOKEN": "x"}, "GH_TOKEN"},
+		{map[string]string{"GITHUB_TOKEN": "x"}, "GITHUB_TOKEN"},
+		{map[string]string{"GH_HOST": "ghe.example.com", "GH_TOKEN": "x"}, ""},
+		{map[string]string{"GH_HOST": "ghe.example.com", "GITHUB_ENTERPRISE_TOKEN": "x"}, "GITHUB_ENTERPRISE_TOKEN"},
+		{map[string]string{"GH_HOST": "github.com", "GH_TOKEN": "x"}, "GH_TOKEN"},
+		{map[string]string{"GH_HOST": "acme.ghe.com", "GH_TOKEN": "x"}, "GH_TOKEN"},
+		{map[string]string{"GH_HOST": "github.localhost", "GITHUB_TOKEN": "x"}, "GITHUB_TOKEN"},
+	} {
+		if got := ghx.TokenVariable(func(k string) string { return tc.env[k] }); got != tc.want {
+			t.Errorf("TokenVariable(%v) = %q, want %q", tc.env, got, tc.want)
+		}
+	}
+}
+
+// #65: with a token variable in the client's own environment, the permission
+// error says to replace that token, not to refresh stored credentials.
+func TestPermissionErrorNamesTheTokenInUse(t *testing.T) {
+	t.Parallel()
+	stub, clock := ghtest.New(t), ghtest.NewClock()
+	stub.On(t, "project", ghtest.Reply{Header: ghtest.Head("403 Forbidden"), Stderr: "HTTP 403: Forbidden (https://api.github.com/graphql)\n", Code: 1})
+	c := client(stub, clock)
+	c.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GH_HOST=") }), "GH_TOKEN=x")
+	_, err := c.Write(context.Background(), "project", "item-add", "1", "--owner", "o", "--url", "u")
+	var pe *ghx.PermissionError
+	if !errors.As(err, &pe) || !strings.Contains(pe.Next, "GH_TOKEN overrides") || strings.Contains(pe.Next, "gh auth refresh") {
+		t.Fatalf("err = %v; want next to say GH_TOKEN overrides the stored credentials", err)
 	}
 }

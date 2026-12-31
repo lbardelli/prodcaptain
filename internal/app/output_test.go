@@ -170,6 +170,27 @@ func TestStatusShowsPartialPublication(t *testing.T) {
 	}
 }
 
+// #65: before publish.place runs, the Output names the Project the plan chose
+// and the Status its issues will get, as placement uses them.
+func TestOutputShowsChosenProjectBeforePlacement(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	record := strings.Replace(outputFiles["publication"]["publish/publication.json"], `"items"`,
+		`"binding": {"plan": "p.md", "sha256": "x", "review": "r.md", "manifest": null, "guide": "", "project": {"owner": "other", "number": 7, "status": "Backlog"}}, "items"`, 1)
+	if record == outputFiles["publication"]["publish/publication.json"] {
+		t.Fatal("the fixture's record has no items key to add the binding before")
+	}
+	writeFiles(t, dir, map[string]string{"publish/publication.json": record})
+	info := runs.Info{ID: "r1", Workflow: "plan-to-issues", Status: runs.Failed, Dir: dir}
+	o := outputOf(info)
+	var out strings.Builder
+	a := &app{out: &out}
+	a.printOutput(runView{Info: info, Publication: o.publication})
+	if want := "project: Project 7 of other, Status Backlog"; !strings.Contains(out.String(), want) {
+		t.Errorf("status lacks %q:\n%s", want, out.String())
+	}
+}
+
 // #190 review R1-1: a run that only set up GitHub, as onboarding's
 // publish.structure does, drafted no issue. It shows what it created, and no
 // issues or Project, in status as on the Output tab.

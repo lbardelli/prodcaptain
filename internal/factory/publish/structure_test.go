@@ -521,3 +521,153 @@ func TestRefusedDraftsDraftedAgain(t *testing.T) {
 		t.Errorf("validate without a drafter: next %q; want abandon and rerun", res.Outcome.Next)
 	}
 }
+
+// #65: the Status option check reads and changes the Project the plan chose,
+// never the profile's: its queries match on the chosen Project's node ID, and
+// the mutation must name that Project's Status field.
+func TestStructureChosenProject(t *testing.T) {
+	t.Parallel()
+	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
+	// Both Status reads must name the chosen Project's node, P7.
+	query := "api --include graphql -f query=" + statusFieldQuery + " -f id=P7"
+	options := func(backlog bool) string {
+		o := `{"id":"O1","name":"Todo","color":"GREEN","description":""}`
+		if backlog {
+			o += `,{"id":"O3","name":"Backlog","color":"GRAY","description":""}`
+		}
+		return `{"data":{"node":{"field":{"id":"F7","options":[` + o + `]}}}}`
+	}
+	f := structuredAfter(t, "", func(gh *ghtest.Stub) {
+		gh.On(t, "project view 7 --owner other", ghtest.Reply{Stdout: `{"id":"P7"}`})
+		gh.Once(t, query, page(options(false)))
+		gh.On(t, query, page(options(true)))
+	})
+	f.writePlan(t, chosenPlan, "pass")
+	_ = f.ok(t, StructureName)
+	var mutations int
+	for _, c := range f.gh.Calls(t) {
+		line := strings.Join(c.Args, " ")
+		if len(c.Args) > 2 && c.Args[0] == "project" {
+			if i := slices.Index(c.Args, "--owner"); c.Args[2] != "7" || i < 0 || c.Args[i+1] != "other" {
+				t.Errorf("gh %q names another Project; want 7 --owner other", line)
+			}
+		}
+		if strings.HasPrefix(line, "project view 3") || strings.Contains(line, "id=P1") {
+			t.Errorf("gh %q reads the profile's Project; want Project 7 of other", line)
+		}
+		// The stub matches by prefix, so each node ID is checked exactly.
+		for _, a := range c.Args {
+			if id, ok := strings.CutPrefix(a, "id="); ok && id != "P7" {
+				t.Errorf("gh %q names the node %q; want exactly P7", line, id)
+			}
+		}
+		if strings.HasPrefix(line, "api --include graphql --input") {
+			mutations++
+			if !strings.Contains(c.Stdin, `"field":"F7"`) {
+				t.Errorf("the Status mutation %s; want it to target the chosen Project's field F7", c.Stdin)
+			}
+		}
+	}
+	if mutations != 1 {
+		t.Errorf("%d Status mutations; want 1", mutations)
+	}
+	if got := f.recorded(t); !slices.Contains(got, `Status option "Backlog" in Project 7 of other`) {
+		t.Errorf("%s records %q; want the Status option in Project 7 of other", StructureFile, got)
+	}
+}
+
+// #65: a plan revised after publish.structure to name another Project is
+// refused by publish.issues before any issue is created, naming both
+// Projects and the way back to the setup, and the setup clears the refusal.
+func TestIssuesRefuseProjectNotPrepared(t *testing.T) {
+	t.Parallel()
+	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
+	status := `{"data":{"node":{"field":{"id":"F7","options":[{"id":"O1","name":"Todo","color":"GREEN","description":""},{"id":"O3","name":"Backlog","color":"GRAY","description":""}]}}}}`
+	f := structuredAfter(t, "", func(gh *ghtest.Stub) {
+		for _, n := range []string{"7", "8"} {
+			gh.On(t, "project view "+n+" --owner other", ghtest.Reply{Stdout: `{"id":"P` + n + `"}`})
+			gh.On(t, "api --include graphql -f query="+statusFieldQuery+" -f id=P"+n, page(status))
+			gh.On(t, "api --include graphql -f query="+viewerCanUpdateQuery+" -f id=P"+n, page(`{"data":{"node":{"viewerCanUpdate":true}}}`))
+		}
+	})
+	f.writePlan(t, chosenPlan, "pass")
+	f.ok(t, StructureName)
+	// The plan is revised to another Project and reviewed again.
+	f.writePlan(t, strings.Replace(chosenPlan, "other/7", "other/8", 1), "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	f.listings(t, 3)
+	f.creates(t, 101, 3)
+	res := f.run(t, IssuesName)
+	// The setup writes to GitHub, which resume doesn't go back to: the way
+	// out is the run ended and run again, and the new run's setup is
+	// checked below to clear the refusal.
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "prepared Project 7 of other (Status Backlog)") ||
+		!strings.Contains(res.Outcome.Reason, "targets Project 8 of other (Status Backlog)") ||
+		!strings.Contains(res.Outcome.Next, "prodcaptain abandon run-1") || !strings.Contains(res.Outcome.Next, "prodcaptain rerun run-1") {
+		t.Fatalf("issues after the plan changed Project: %+v; want a refusal naming both Projects and the way back", res.Outcome)
+	}
+	for _, c := range f.gh.Calls(t) {
+		if len(c.Args) > 1 && c.Args[0] == "issue" && c.Args[1] == "create" {
+			t.Errorf("gh %q created an issue on an unprepared Project", c.Args)
+		}
+	}
+	// The recovery, a new run, whose setup prepares Project 8, and issues goes on.
+	g := f.newRun(t, "run-2")
+	g.ok(t, StructureName)
+	g.issues(t)
+	g.ok(t, PrefetchName)
+	g.drafts(t, good()...)
+	g.ok(t, ValidateName)
+	g.listings(t, 3)
+	g.creates(t, 101, 3)
+	g.ok(t, IssuesName)
+}
+
+// #65: a plan that chose a Project needs the record of what publish.structure
+// prepared: a run without it, as an earlier build's, is refused before any
+// issue, with the recovery the CLI accepts.
+func TestIssuesRefuseChosenProjectWithoutRecord(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.writePlan(t, chosenPlan, "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	f.listings(t, 3)
+	f.creates(t, 101, 3)
+	for _, record := range []string{"", `{"created": []}`} {
+		if record != "" {
+			writeFile(t, filepath.Join(f.runDir, Dir, StructureFile), record)
+		}
+		res := f.run(t, IssuesName)
+		if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "plan chose Project 7 of other") ||
+			!strings.Contains(res.Outcome.Next, "prodcaptain abandon run-1") || !strings.Contains(res.Outcome.Next, "prodcaptain rerun run-1") {
+			t.Errorf("issues with record %q: %+v; want a refusal that names the Project and the abandon and rerun recovery", record, res.Outcome)
+		}
+		for _, c := range f.gh.Calls(t) {
+			if len(c.Args) > 1 && c.Args[0] == "issue" && c.Args[1] == "create" {
+				t.Errorf("gh %q created an issue without a setup record", c.Args)
+			}
+		}
+	}
+}
+
+// #65: publish.structure does not overwrite a setup record the typed readers
+// refuse.
+func TestStructureKeepsUnreadableRecord(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.writePlan(t, chosenPlan, "pass")
+	bad := `{"created": "invalid"}`
+	writeFile(t, filepath.Join(f.runDir, Dir, StructureFile), bad)
+	if err := (&publication{Publisher: f.p, in: f.input()}).recordPrepared(&projectConfig{Owner: "other", Number: 7}, true); err == nil {
+		t.Fatal("recordPrepared accepted a record whose created field is not a list")
+	}
+	if got := mustRead(t, filepath.Join(f.runDir, Dir, StructureFile)); got != bad {
+		t.Errorf("the record became %s; want it left as it was", got)
+	}
+}

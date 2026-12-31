@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"prodcaptain/internal/schema"
@@ -90,6 +91,16 @@ func Set(home, key, value string) error {
 // not changed here. A refusal writes nothing. Every other key of the profile
 // keeps its value, and the file its permissions. p is read again.
 func SetProject(home string, p *Profile, key, value string) error {
+	if field, ok := strings.CutPrefix(key, GitHubProjectKey+"."); ok {
+		if field == "" {
+			// Only the exact key github.project changes the whole Project.
+			return fmt.Errorf("%s: the keys of the Project are %s.owner, %s.number and %s.status, or %s <owner>/<number> for the whole Project", key, GitHubProjectKey, GitHubProjectKey, GitHubProjectKey, GitHubProjectKey)
+		}
+		return setGitHubProject(home, p, key, field, value)
+	}
+	if key == GitHubProjectKey {
+		return setGitHubProject(home, p, key, "", value)
+	}
 	if _, _, _, ok := modelKey(key); ok {
 		return fmt.Errorf("%s: a project's own model lists are not changed here: edit them in %s, or list the model in your settings with prodcaptain config set", key, p.Path)
 	}
@@ -231,3 +242,127 @@ func SettingsValue(home, key string) (json.RawMessage, error) {
 
 // SettingsPath is the user settings file in ProdCaptain's folder home.
 func SettingsPath(home string) string { return settingsPath(home) }
+
+// GitHubProjectKey is the prefix of the keys profile set takes for the
+// GitHub Project issues are placed on: github.project.owner, .number and
+// .status (#65).
+const GitHubProjectKey = "github.project"
+
+// setGitHubProject changes one field of the profile's github.project: owner,
+// number or status. An empty status removes the status; an empty owner or
+// number removes the Project, which names nothing without either. The number is a whole number from 1. Every
+// other key of the profile keeps its value, and the file its permissions.
+func setGitHubProject(home string, p *Profile, key, field, value string) error {
+	owner, num, whole := "", 0, field == ""
+	switch field {
+	case "":
+		// github.project <owner>/<number>: the whole Project at once, which
+		// is the way to set one on a profile that has none (#65).
+		if value != "" {
+			o, n, ok := strings.Cut(value, "/")
+			v, err := strconv.Atoi(n)
+			if !ok || o == "" || strings.TrimSpace(o) != o || strings.ContainsAny(o, "\r\n/") || err != nil || v < 1 || strconv.Itoa(v) != n {
+				return fmt.Errorf("%s: %q is not <owner>/<number>, as the Project's link gives them", key, value)
+			}
+			owner, num = o, v
+		}
+	case "owner":
+		if value != strings.TrimSpace(value) || strings.ContainsAny(value, "\r\n/") {
+			return fmt.Errorf("%s: give the name as it is, without spaces around it or a slash", key)
+		}
+	case "status":
+		// Any non-blank name the profile schema accepts, a slash or
+		// surrounding space included; the schema refuses a blank one below.
+	case "number":
+		if n, err := strconv.Atoi(value); value != "" && (err != nil || n < 1 || strconv.Itoa(n) != value) {
+			return fmt.Errorf("%s: %q is not a Project number: give a whole number from 1, as the Project's link ends", key, value)
+		}
+	default:
+		return fmt.Errorf("%s: the keys of the Project are %s.owner, %s.number and %s.status", key, GitHubProjectKey, GitHubProjectKey, GitHubProjectKey)
+	}
+	next := &Profile{Path: p.Path}
+	err := update(p.Path, filepath.Join(projectsDir(home), ".lock"), func(old []byte) ([]byte, error) {
+		if old == nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, fs.ErrNotExist)
+		}
+		if err := decode("profile-1", old, &Profile{}); err != nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, err)
+		}
+		dec := json.NewDecoder(bytes.NewReader(old))
+		dec.UseNumber()
+		var doc map[string]any
+		if err := dec.Decode(&doc); err != nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, err)
+		}
+		before, err := encode(doc)
+		if err != nil {
+			return nil, err
+		}
+		gh, _ := doc["github"].(map[string]any)
+		if gh == nil {
+			gh = map[string]any{}
+		}
+		proj, _ := gh["project"].(map[string]any)
+		if proj == nil {
+			proj = map[string]any{}
+		}
+		switch {
+		case whole && value == "":
+			proj = nil
+		case whole:
+			proj["owner"], proj["number"] = owner, json.Number(strconv.Itoa(num))
+		case value == "" && field != "status":
+			// Without its owner or number a Project names nothing.
+			proj = nil
+		case value == "":
+			delete(proj, field)
+		case field == "number":
+			n, _ := strconv.Atoi(value)
+			proj[field] = json.Number(strconv.Itoa(n))
+		default:
+			proj[field] = value
+		}
+		if len(proj) == 0 {
+			delete(gh, "project")
+		} else {
+			gh["project"] = proj
+		}
+		doc["github"] = gh
+		out, err := encode(doc)
+		if err != nil {
+			return nil, err
+		}
+		if err := decode("profile-1", out, next); err != nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, err)
+		}
+		if bytes.Equal(out, before) {
+			out = old
+		}
+		next.Doc = out
+		return out, nil
+	})
+	if err != nil {
+		return err
+	}
+	*p = *next
+	return nil
+}
+
+// GitHubProject is the github.project of the profile's document: its owner,
+// number and Status, with ok false when it names none.
+func (p *Profile) GitHubProject() (owner string, number int, status string, ok bool) {
+	var shape struct {
+		GitHub struct {
+			Project *struct {
+				Owner  string `json:"owner"`
+				Number int    `json:"number"`
+				Status string `json:"status"`
+			} `json:"project"`
+		} `json:"github"`
+	}
+	if json.Unmarshal(p.Doc, &shape) != nil || shape.GitHub.Project == nil {
+		return "", 0, "", false
+	}
+	c := shape.GitHub.Project
+	return c.Owner, c.Number, c.Status, true
+}

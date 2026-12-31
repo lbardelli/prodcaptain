@@ -401,7 +401,7 @@ func withProject(r *publish.Result, home, project string) {
 	c := shape.GitHub.Project
 	status := c.Status
 	if status == "" {
-		status = "Backlog"
+		status = publish.DefaultStatus
 	}
 	r.Project = &publish.Placement{Owner: c.Owner, Number: c.Number, Status: status}
 }

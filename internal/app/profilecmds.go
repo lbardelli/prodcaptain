@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/checks"
+	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/schema"
@@ -24,7 +26,7 @@ const (
 	profileUsage = "usage: prodcaptain profile import <earlier-profile.json> [--network <id,...>] [--json], prodcaptain profile show [<id>] [--json], " +
 		addCheckUsage + ", " + addTaskUsage + ", " + runtimeUsage + ", or " + profileSetUsage
 	addCheckUsage   = "prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--skips=go-test-json] [--runtime] [--setup=<task,...>] [--artifacts=<path,...>] [--devices=<ios,android>] [--for=<run>] [--json]"
-	profileSetUsage = "prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json], where the key is roles.<role>.<cli|model|effort|label>, budgets.<name> or ci.mode (hosted|local), and an empty value removes it"
+	profileSetUsage = "prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json], where the key is roles.<role>.<cli|model|effort|label>, budgets.<name>, ci.mode (hosted|local) or github.project <owner>/<number>, or github.project.<owner|number|status> for one field of an existing Project, and an empty value removes it"
 	configUsage     = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> [--] <value> [--json]; a key is roles.<role>.<cli|model|effort|label>, budgets.<name>, ci.mode (hosted|local) or models.<claude|codex>.<id>.<label|efforts|family>"
 )
 
@@ -320,6 +322,36 @@ func (a *app) profileSet(args []string) (any, error) {
 	}
 	if err := profile.SetProject(home, p, key, value); err != nil {
 		return nil, profileError(err)
+	}
+	if key == profile.GitHubProjectKey || strings.HasPrefix(key, profile.GitHubProjectKey+".") {
+		// The Project is the profile's own: no settings layer holds it.
+		owner, number, status, _ := p.GitHubProject()
+		var own any
+		switch key {
+		case profile.GitHubProjectKey:
+			if owner != "" && number > 0 {
+				own = fmt.Sprintf("%s/%d", owner, number)
+			}
+		case profile.GitHubProjectKey + ".owner":
+			own = owner
+		case profile.GitHubProjectKey + ".number":
+			own = number
+		case profile.GitHubProjectKey + ".status":
+			own = status
+		}
+		if own == "" || own == 0 {
+			own = nil
+		}
+		out := projectSetting{Profile: p.ID, Path: p.Path, Key: key, Source: profile.FromProject, Own: own, Value: own}
+		switch {
+		case owner == "" || number < 1:
+			a.text("%s is not set in %s: publication places no issue on a Project unless a plan names one", key, p.Path)
+		case own == nil:
+			a.text("%s is not set in %s: the Project %d of %s stays, and its Status defaults to %s", key, p.Path, number, owner, publish.DefaultStatus)
+		default:
+			a.text("%s = %v in %s: the issues of %s go to Project %d of %s with Status %s, for each plan that names no Project of its own", key, own, p.Path, p.ID, number, owner, cmp.Or(status, publish.DefaultStatus))
+		}
+		return out, nil
 	}
 	settings, err := profile.LoadSettings(home)
 	if err != nil {

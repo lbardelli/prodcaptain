@@ -156,12 +156,8 @@ type githubConfig struct {
 	Repos []struct {
 		Repo string `json:"repo"`
 	} `json:"repos"`
-	Project *struct {
-		Owner  string `json:"owner"`
-		Number int    `json:"number"`
-		Status string `json:"status"`
-	} `json:"project"`
-	DocsLabel string `json:"docs_label"`
+	Project   *projectConfig `json:"project"`
+	DocsLabel string         `json:"docs_label"`
 	// Labels are the profile's labels by family, and Milestones its
 	// milestones: publish.structure creates any a repository lacks.
 	Labels     map[string][]string `json:"labels"`
@@ -181,6 +177,25 @@ func (g githubConfig) repos() []string {
 		}
 	}
 	return out
+}
+
+// projectConfig is a GitHub Project issues are placed on: the profile's
+// github.project, or the one a plan names (projectChoice).
+type projectConfig struct {
+	Owner  string `json:"owner"`
+	Number int    `json:"number"`
+	Status string `json:"status"`
+}
+
+// projectFor is the Project a publication places on: the one the plan's
+// binding names, else the profile's. A chosen Project carries the Status
+// recorded when the plan was bound.
+// It never falls back from a chosen Project to the profile's (#65).
+func (p *publication) projectFor(b *binding) *projectConfig {
+	if b == nil || b.Project == nil {
+		return p.github.Project
+	}
+	return &projectConfig{Owner: b.Project.Owner, Number: b.Project.Number, Status: b.Project.Status}
 }
 
 // refusal stops the step for a person: it fails, and a resume tries again.

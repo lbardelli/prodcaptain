@@ -79,7 +79,7 @@ When the plan frontmatter has `contract_manifest: <path>@<sha256>`, read that ma
 
 The default issue repo is `github.repo`. For work that belongs elsewhere, pick the `github.repos[]` entry whose `purpose` matches. If no entry clearly matches, or there is no profile, ask. Always pass `--repo` explicitly; do not assume the current checkout's remote is the target.
 
-If `github.project` is set, add issues to that Project. If project commands fail, create the issues and report that project placement needs manual follow-up.
+Resolve the target Project of each plan separately: the plan's top-level `github_project: <owner>/<number>` frontmatter line when it has one, else `github.project`. A plan with no top-level `github_project` key, or the line written exactly `github_project: none` (a plain, unquoted `none`), targets the profile's Project; text inside another value is neither a choice nor malformed. Any other value, a blank or a quoted `none` included, that is not `<owner>/<number>` is malformed, and so is the key written in another spelling (`github_project :`, `'github_project':`): stop and create no issue. Keep each plan's target for Steps 1 and 9: with several plans, every issue goes to the target of the plan it came from. In factory mode, read and validate the `github_project` value as above (absent, plain `none`, valid `<owner>/<number>`, or malformed: stop), but run none of the live checks below: the drafter has no GitHub credentials, and the publisher checks the Project before it creates any issue. In native mode, for every Project a plan names, before creating any issue of any plan, check that it exists, that the account can update it (`gh project view <number> --owner <owner>`, and `viewerCanUpdate` on its node) and that the `gh` token has the `project` scope (`gh api -i user`: when its `X-Oauth-Scopes` header is present it must list `project`); if not, stop and create no issue, never falling back to the profile's Project. Place with this `gh` backend; use a GitHub connector for a plan-chosen Project only if you verified its write access to that Project in this step. When the target is the profile's `github.project` and project commands fail, create the issues and report that project placement needs manual follow-up.
 
 ### 2. Extract Work Items
 
@@ -202,13 +202,13 @@ gh issue create \
   --milestone "<milestone>"
 ```
 
-Then add each issue to `github.project`, when set, and set its Status to `github.project.status` (default `Backlog`):
+Then add each issue of the plan to the target Project of Step 1 when it has one (the plan's, else `github.project`): for a Project the plan chose, the issues that deduplication reused for this plan as well as the ones just created, so that a retry after a failed placement still places them, and finish only when every one is on it; for the profile's Project, only the issues just created, as before, never adding a reused issue or setting its Status. Set the Status to `github.project.status` (default `Backlog`) only on an item you just added or one that has no Status; never change a Status an item already has on the target Project (a reused issue may be `In progress`). Never add an issue of a plan that names a Project to the profile's Project:
 
 ```bash
 gh project item-add <number> --owner <owner> --url <issue-url>
 ```
 
-Use the GitHub connector instead if the session exposes one. If project insertion is not available, state that manual project placement is needed.
+Use the GitHub connector instead if the session exposes one, except for a Project a plan named, which Step 1 checked through `gh`. Place each issue on the target of its own plan. If project insertion is not available for the profile's Project, state that manual project placement is needed; for a Project the plan named, Step 1 has already stopped before any issue.
 
 ### 10. Final Summary
 
@@ -235,6 +235,6 @@ The output is good when:
 
 ## Safety Notes
 
-- Do not file issues until the user has either requested creation or approved the drafted issue list.
+- Do not file issues until the user has either requested creation or approved the drafted issue list. Any drafted list you show for approval, and the statement before placement when creation was already authorized, names the resolved target Project as `<owner>/<number>` with its Status (Step 1); this adds no approval step.
 - If the user asks to "write at the GitHub Project" or "create the issues", creation is approved after dedupe.
 - If `gh` is unauthenticated or project access is missing, draft issue bodies locally and report the blocker.

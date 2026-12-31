@@ -143,9 +143,7 @@ func ReadResult(runDir string) (r Result, ok bool, err error) {
 	if err != nil {
 		return r, false, err
 	}
-	var structure struct {
-		Created []string `json:"created"`
-	}
+	var structure structureRecord
 	hasStructure, err := optional(filepath.Join(dir, StructureFile), &structure)
 	if err != nil {
 		return r, false, err
@@ -199,6 +197,13 @@ func ReadResult(runDir string) (r Result, ok bool, err error) {
 	}
 	if hasPlacement {
 		r.Project, r.Placed = &placement, "placed"
+	} else if rec.Binding != nil && rec.Binding.Project != nil {
+		// The Project the plan chose, before publish.place records it (#65).
+		r.Project = &Placement{Owner: rec.Binding.Project.Owner, Number: rec.Binding.Project.Number, Status: rec.Binding.Project.Status}
+		r.Placed, err = legacyPlaced(runDir)
+		if err != nil {
+			return r, false, err
+		}
 	} else {
 		r.Placed, err = legacyPlaced(runDir)
 		if err != nil {

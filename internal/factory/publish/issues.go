@@ -182,6 +182,16 @@ func (p *publication) issues(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	if kind != KindDocs {
+		if err := p.preparedMatches(rec); err != nil {
+			return steps.Result{}, err
+		}
+	}
+	if rec.Binding != nil && rec.Binding.Project != nil {
+		if err := p.chosenProjectWritable(ctx, p.projectFor(rec.Binding)); err != nil {
+			return steps.Result{}, err
+		}
+	}
 	var old Ledger
 	_ = readJSON(p.path(LedgerFile), &old)
 	led := &Ledger{Partial: true, Warnings: old.Warnings}
@@ -649,4 +659,121 @@ func followUp(issues []issue, id, source, sha7 string) (n, closed int) {
 			return n, closed
 		}
 	}
+}
+
+// viewerCanUpdateQuery reads whether the authenticated account can change a
+// Project, which adding an item needs.
+const viewerCanUpdateQuery = `query($id: ID!) { node(id: $id) { ... on ProjectV2 { viewerCanUpdate } } }`
+
+// chosenProjectWritable stops publication before any issue is created unless
+// the Project the plan chose exists and the account can add items to it. It
+// never falls back to the profile's Project (#65).
+func (p *publication) chosenProjectWritable(ctx context.Context, c *projectConfig) error {
+	number := strconv.Itoa(c.Number)
+	out, err := p.gh.Read(ctx, "project", "view", number, "--owner", c.Owner, "--format", "json")
+	if err != nil {
+		return err
+	}
+	var proj struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(out, &proj) != nil || proj.ID == "" {
+		return p.refuse("check `gh project view "+number+" --owner "+c.Owner+"`", "gh printed no Project ID for Project %s of %s, which the plan chose, so no issue was created", number, c.Owner)
+	}
+	out, err = p.gh.Read(ctx, "api", "graphql", "-f", "query="+viewerCanUpdateQuery, "-f", "id="+proj.ID)
+	if err != nil {
+		return err
+	}
+	var resp struct {
+		Data struct {
+			Node struct {
+				CanUpdate *bool `json:"viewerCanUpdate"`
+			} `json:"node"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil || resp.Data.Node.CanUpdate == nil {
+		return p.refuse("check `gh api graphql` access to Project "+number+" of "+c.Owner, "gh printed no write access for Project %s of %s, which the plan chose, so no issue was created", number, c.Owner)
+	}
+	// Placement also needs the credential's project scope. A classic token
+	// lists its scopes; a token that doesn't (fine-grained) is judged by
+	// viewerCanUpdate alone.
+	out, err = p.gh.Read(ctx, "api", "--include", "user")
+	if err != nil {
+		return err
+	}
+	if scopes, listed := oauthScopes(out); listed && !slices.Contains(scopes, "project") {
+		return &refusal{
+			reason: fmt.Sprintf("gh's token lacks the project scope, which placing issues on Project %s of %s, which the plan chose, needs, so no issue was created", number, c.Owner),
+			next:   scopeNext(p.in.RunID(), p.gh.TokenVariable()),
+		}
+	}
+	if !*resp.Data.Node.CanUpdate {
+		return &refusal{
+			reason: fmt.Sprintf("the account can't add items to Project %s of %s, which the plan chose, so no issue was created", number, c.Owner),
+			next: "give gh's account write access to Project " + number + " of " + c.Owner + ", then `prodcaptain resume " + p.in.RunID() +
+				"`; to use another Project, review the revised plan, then " + p.in.AbandonThenRerun(),
+		}
+	}
+	return nil
+}
+
+// preparedMatches refuses to create issues on a Project other than the one
+// publish.structure prepared in this run, as when the plan was revised to
+// name another Project (or none) after it. A plan that chose a Project needs
+// the record of what was prepared: without it, as in a run an earlier build
+// started, nothing shows the Project's Status was set up. The setup is a
+// write, which resume doesn't go back to, so the way out is a new run.
+func (p *publication) preparedMatches(rec record) error {
+	var got structureRecord
+	chose := rec.Binding != nil && rec.Binding.Project != nil
+	err := readJSON(p.path(StructureFile), &got)
+	prepChose := got.Project != nil && got.Project.Chosen
+	// A record that can't be read whole proves nothing, even when part of
+	// it decoded.
+	if err != nil && (chose || prepChose) || chose && got.Project == nil {
+		why := "publish.structure recorded no prepared Project"
+		if err != nil {
+			why = fmt.Sprintf("the setup record %s can't be read (%v)", p.path(StructureFile), err)
+		}
+		return p.again("%s, and the plan chose %s, so no issue was created", why, preparedOf(p.projectFor(rec.Binding)))
+	}
+	// A run that chose no Project, then or now, publishes to the profile's
+	// current Project, as it does without this check.
+	if got.Project == nil || (!chose && !prepChose) {
+		return nil
+	}
+	want := preparedOf(p.projectFor(rec.Binding))
+	want.Chosen = chose
+	if *got.Project == want {
+		return nil
+	}
+	return p.again("publish.structure prepared %s, and the validated plan targets %s, so no issue was created", *got.Project, want)
+}
+
+// oauthScopes is the scopes of the X-Oauth-Scopes header of a gh api
+// --include answer; listed is false when the answer has none.
+func oauthScopes(out []byte) (scopes []string, listed bool) {
+	for _, line := range strings.Split(string(out), "\n") {
+		name, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok || !strings.EqualFold(name, "X-Oauth-Scopes") {
+			continue
+		}
+		for _, s := range strings.Split(value, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				scopes = append(scopes, s)
+			}
+		}
+		return scopes, true
+	}
+	return nil, false
+}
+
+// scopeNext is the way to add the project scope: a stored credential is
+// refreshed, but GH_TOKEN and GITHUB_TOKEN override it, so refreshing leaves
+// the next resume reading the same token.
+func scopeNext(run, v string) string {
+	if v != "" {
+		return "replace " + v + " with a token that has the project scope, then `prodcaptain resume " + run + "`"
+	}
+	return "add it with `gh auth refresh -s project`, then `prodcaptain resume " + run + "`"
 }

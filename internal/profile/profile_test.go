@@ -1044,3 +1044,82 @@ func TestImportForTakesEitherFormat(t *testing.T) {
 		}
 	}
 }
+
+// #65: SetProject changes the owner, number and Status of github.project,
+// refuses a number that is not a Project's, keeps every other key and the
+// file's permissions, and removes the Project with its last field.
+func TestSetProjectGitHubProject(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeProfile(t, home, "sample", `{"version": 1, "id": "sample", "worktree": "/w", "lifecycle": "inception", "context": {"docs": [{"role": "brief", "path": "docs/brief.md"}]},
+		"github": {"repo": "o/r", "base_branch": "main", "project": {"owner": "o", "number": 3}},
+		"checks": [{"id": "test", "command": "make test", "required": true, "timeout_s": 60, "not_applicable_reason": null}]}`)
+	path := filepath.Join(projectsDir(home), "sample.json")
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Load(home, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range [][2]string{{"github.project.owner", "other"}, {"github.project.number", "7"}, {"github.project.status", "Todo"}} {
+		if err := SetProject(home, p, kv[0], kv[1]); err != nil {
+			t.Fatalf("set %s %s: %v", kv[0], kv[1], err)
+		}
+	}
+	if owner, n, status, ok := p.GitHubProject(); !ok || owner != "other" || n != 7 || status != "Todo" {
+		t.Errorf("project = %q %d %q (%v); want other 7 Todo", owner, n, status, ok)
+	}
+	for _, kv := range [][2]string{{"github.project.number", "0"}, {"github.project.number", "x"}, {"github.project.number", "07"}, {"github.project.number", "99999999999999999999999"}, {"github.project", "other/99999999999999999999999"}, {"github.project", "other"}, {"github.project", "/7"}, {"github.project.owner", "a/b"}, {"github.project.url", "x"}, {"github.project.", ""}, {"github.project.", "x"}} {
+		if err := SetProject(home, p, kv[0], kv[1]); err == nil {
+			t.Errorf("set %s %q: want a refusal", kv[0], kv[1])
+		}
+	}
+	if owner, n, _, _ := p.GitHubProject(); owner != "other" || n != 7 {
+		t.Errorf("a refusal changed the project to %q %d", owner, n)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o640 {
+		t.Errorf("profile mode %v (%v); want 0640 kept", info, err)
+	}
+	if !strings.Contains(string(p.Doc), `"repo": "o/r"`) && !strings.Contains(string(p.Doc), `"repo":"o/r"`) {
+		t.Errorf("profile %s lost github.repo", p.Doc)
+	}
+	// A Status option's name may hold a slash; the owner's may not.
+	if err := SetProject(home, p, "github.project.status", "Ready / Review"); err != nil {
+		t.Fatalf("a Status with a slash: %v", err)
+	}
+	if _, _, status, _ := p.GitHubProject(); status != "Ready / Review" {
+		t.Errorf("status = %q; want Ready / Review", status)
+	}
+	// Any non-blank name the schema accepts, with space or a line break in it.
+	for _, st := range []string{"Ready ", "Ready\nReview"} {
+		if err := SetProject(home, p, "github.project.status", st); err != nil {
+			t.Errorf("Status %q: %v; want it accepted, as the schema accepts it", st, err)
+		}
+	}
+	if err := SetProject(home, p, "github.project.status", "   "); err == nil {
+		t.Errorf("a blank Status was accepted")
+	}
+	if err := SetProject(home, p, "github.project.status", ""); err != nil {
+		t.Fatal(err)
+	}
+	if owner, n, status, _ := p.GitHubProject(); owner != "other" || n != 7 || status != "" {
+		t.Errorf("project = %q %d %q after removing its status; want other 7", owner, n, status)
+	}
+	// From a profile with no Project, the whole key sets it at once.
+	if err := SetProject(home, p, "github.project", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetProject(home, p, "github.project", "my-org/12"); err != nil {
+		t.Fatal(err)
+	}
+	if owner, n, _, ok := p.GitHubProject(); !ok || owner != "my-org" || n != 12 {
+		t.Errorf("project = %q %d (%v); want my-org 12", owner, n, ok)
+	}
+	if err := SetProject(home, p, "github.project.owner", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, ok := p.GitHubProject(); ok {
+		t.Errorf("project still set after removing its owner: %s", p.Doc)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"prodcaptain/internal/factory/contract"
@@ -24,6 +25,10 @@ type binding struct {
 	Manifest *string `json:"manifest"`
 	// Guide is the user guide's path, from the plan's ## User guide section.
 	Guide string `json:"guide"`
+	// Project is the GitHub Project the plan's frontmatter names with
+	// github_project: <owner>/<number>, the operator's choice for this run;
+	// nil when it names none, and the profile's github.project applies.
+	Project *projectChoice `json:"project,omitempty"`
 
 	docs []contract.ManifestDoc // the manifest's documents
 	text string                 // the plan
@@ -85,7 +90,63 @@ func (p *publication) bind() (binding, error) {
 		return binding{}, err
 	}
 	b.Guide = guidePath(b.text)
+	if b.Project, err = p.bindProject(b); err != nil {
+		return binding{}, err
+	}
 	return b, nil
+}
+
+// projectChoice is a Project chosen for a run.
+type projectChoice struct {
+	Owner  string `json:"owner"`
+	Number int    `json:"number"`
+	// Status is the Status option the issues get: the profile's
+	// github.project.status when the plan was bound, Backlog by default.
+	// Every step and the Output tab read it from here, so they agree.
+	Status string `json:"status"`
+}
+
+// DefaultStatus is the Status publish.place gives an item with none, when
+// the profile names none.
+const DefaultStatus = "Backlog"
+
+var projectRef = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]*)/([1-9][0-9]*)$`)
+
+// bindProject reads the plan's `github_project: <owner>/<number>`; none, or
+// no such line, chooses nothing.
+func (p *publication) bindProject(b binding) (*projectChoice, error) {
+	e, err := contract.FrontmatterEntry(b.text, "github_project")
+	v, present, plain := e.Value, e.Present, e.Plain
+	if err != nil {
+		return nil, &parked{p.blocked(fmt.Sprintf("the plan %s: %v", b.Plan, err), "fix its frontmatter, then review it again")}
+	}
+	if !present {
+		return nil, nil
+	}
+	// YAML reads `github_project :` and `'github_project':` as the key too;
+	// only the plain spelling is the choice, so any other is malformed.
+	if !plain {
+		return nil, &parked{p.blocked("the plan's frontmatter names github_project in a spelling other than `github_project:`",
+			"write github_project: <owner>/<number> (or none) in the frontmatter of "+b.Plan+", then review it again with implementation-plan-review in a fresh session and save the review to "+b.Review)}
+	}
+	if v == "none" && !e.Quoted {
+		return nil, nil
+	}
+	m := projectRef.FindStringSubmatch(v)
+	if m == nil {
+		return nil, &parked{p.blocked(fmt.Sprintf("the plan's github_project %q is not <owner>/<number> or none", v),
+			"write github_project: <owner>/<number> in the frontmatter of "+b.Plan+", then review it again with implementation-plan-review in a fresh session and save the review to "+b.Review)}
+	}
+	n, err := strconv.Atoi(m[2])
+	if err != nil {
+		return nil, &parked{p.blocked(fmt.Sprintf("the plan's github_project %q has a number that is not a whole number from 1 that fits", v),
+			"write github_project: <owner>/<number> with the Project's number in the frontmatter of "+b.Plan+", then review it again with implementation-plan-review in a fresh session and save the review to "+b.Review)}
+	}
+	status := DefaultStatus
+	if p.github.Project != nil && p.github.Project.Status != "" {
+		status = p.github.Project.Status
+	}
+	return &projectChoice{Owner: m[1], Number: n, Status: status}, nil
 }
 
 // bindNumbered is bind, for the steps before the drafter: it also refuses a

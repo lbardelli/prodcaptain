@@ -868,3 +868,43 @@ func TestFrontmatter(t *testing.T) {
 		}
 	}
 }
+
+// #65: FrontmatterEntry says whether the key is written plainly, judged at the
+// key's own place, never from another value's text.
+func TestFrontmatterEntryPlain(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, text, value string
+		present, plain    bool
+	}{
+		{"plain", "---\nk: v\n---\n", "v", true, true},
+		{"absent", "---\nz: v\n---\n", "", false, false},
+		{"blank value", "---\nk:\n---\n", "", true, true},
+		{"space before the colon", "---\nk : v\n---\n", "v", true, false},
+		{"single quoted", "---\n'k': v\n---\n", "v", true, false},
+		{"double quoted", "---\n\"k\": v\n---\n", "v", true, false},
+		{"only inside a block scalar", "---\nnote: |\n  k: other/7\n---\n", "", false, false},
+		// A bare CR is a line break to YAML, not to the LF split.
+		{"bare CR before the key", "---\na: 1\rb: 2\rk: v\n---\n", "v", true, true},
+		{"bare CR in a short text", "---\n\r\rk: v\n---", "v", true, true},
+		{"CRLF fences", "---\r\nk: v\r\n---\r\n", "v", true, true},
+		{"after another key", "---\na: 1\nk: v\n---\n", "v", true, true},
+		{"a plain line inside another value", "---\nnote: \"a\n  k: unused\"\n'k': none\n---\n", "none", true, false},
+		{"a plain-looking line in a block scalar", "---\nnote: |\n  k: unused\n'k': none\n---\n", "none", true, false},
+	} {
+		e, err := FrontmatterEntry(c.text, "k")
+		if err != nil || e.Value != c.value || e.Present != c.present || e.Plain != c.plain {
+			t.Errorf("%s: got %q present %v plain %v (%v); want %q present %v plain %v", c.name, e.Value, e.Present, e.Plain, err, c.value, c.present, c.plain)
+		}
+	}
+}
+
+// #65: a quoted value is told from a plain one.
+func TestFrontmatterEntryQuoted(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]bool{"---\nk: none\n---\n": false, "---\nk: 'none'\n---\n": true, "---\nk: \"none\"\n---\n": true, "---\nk: |\n  none\n---\n": true} {
+		if e, err := FrontmatterEntry(text, "k"); err != nil || e.Quoted != want {
+			t.Errorf("%q: quoted %v (%v); want %v", text, e.Quoted, err, want)
+		}
+	}
+}

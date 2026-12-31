@@ -17,7 +17,7 @@ description: >-
   from the drafter drafts again, keeping the run's work. publish.issues then
   creates each issue not found by its marker, one at a time, under the
   publish lock, and links the dependencies; publish.place puts them in the
-  profile's GitHub Project.
+  GitHub Project the plan names with github_project, else the profile's.
 # Checked by run start from doctor's registry, before the run has a folder.
 prerequisites: [platform, tool.gh, profiles]
 params:
