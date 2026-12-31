@@ -914,6 +914,11 @@ func (b block) String() string {
 	}
 	p("- No `git add`, commit, push, branch change or any `gh` write. They are not this")
 	p("  step's work: a workflow that delivers the change does them itself.")
+	p("- A command the rules above don't list, such as a test command a project")
+	p("  document gives, needs an approval nobody can give in this step: don't run it,")
+	p("  or a variant of it. Run what the document means through the commands listed")
+	p("  above when one fits; otherwise list the criterion it would verify in")
+	p("  `criteria_not_confirmed` and the reason in `unfixed_problems`.")
 	p("- Do not truncate findings, criteria or paths.")
 	p("- Use editing tools for changes, only inside allowed_paths and outside deny_paths.")
 	b.blocked(p)
