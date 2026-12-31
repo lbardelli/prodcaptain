@@ -307,7 +307,7 @@ func (s *Session) iosOp(ctx context.Context, udid, op string, args []string, out
 		if err := needIDB(); err != nil {
 			return -1, err
 		}
-		return readUI(ctx, out, "", idb, "ui", "describe-all", "--udid", udid)
+		return readUI(ctx, out, "", func() { s.wakeAccessibility(ctx, udid) }, idb, "ui", "describe-all", "--udid", udid)
 	case "screenshot":
 		return s.save(args[0], out, func(w *os.File) (int, error) {
 			tmp, err := os.MkdirTemp("", "prodcaptain-shot-")
@@ -375,7 +375,7 @@ func (s *Session) androidOp(ctx context.Context, serial, op string, args []strin
 	case "ui":
 		// uiautomator exits 0 with only an error when it can't read the
 		// screen.
-		return readUI(ctx, out, "<hierarchy", adb, "-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty")
+		return readUI(ctx, out, "<hierarchy", nil, adb, "-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty")
 	case "screenshot":
 		return s.save(args[0], out, func(w *os.File) (int, error) { return screencap(ctx, adb, serial, w, out) })
 	case "logs":
@@ -388,17 +388,41 @@ func (s *Session) androidOp(ctx context.Context, serial, op string, args []strin
 	return -1, refuse("prodcaptain device android has no operation "+op, "use one of:\n"+Usage)
 }
 
-// uiTries is how many times ui asks for the screen's elements: uiautomator
-// gives none while the screen moves, and the simulator's accessibility
-// service may not answer at once.
-const uiTries = 3
+// uiTries is how many times ui asks for the screen's elements, uiPause apart:
+// uiautomator gives none while the screen moves, and the simulator's
+// accessibility service may not answer at once.
+const (
+	uiTries = 6
+	uiPause = time.Second
+)
+
+// wakeAccessibility turns off the accessibility settings of the simulator
+// udid, so that idb turns them on again when it next reads the screen. The
+// simulator keeps them on across a restart, and its accessibility service may
+// then name no frontmost application, however long one waits, until they
+// change. A failure shows as the next try's.
+func (s *Session) wakeAccessibility(ctx context.Context, udid string) {
+	for _, key := range []string{"AccessibilityEnabled", "ApplicationAccessibilityEnabled"} {
+		_, _ = output(ctx, s.tools.Xcrun, "simctl", "spawn", udid, "defaults", "write", "com.apple.Accessibility", key, "-bool", "false")
+	}
+}
 
 // readUI prints the elements of the device's screen that exe with args gives.
 // An answer without want is a failure: an empty screen would read as one with
-// nothing on it.
-func readUI(ctx context.Context, out io.Writer, want, exe string, args ...string) (int, error) {
+// nothing on it. Before each new try it calls wake, if any.
+func readUI(ctx context.Context, out io.Writer, want string, wake func(), exe string, args ...string) (int, error) {
 	var got bytes.Buffer
-	for range uiTries {
+	for try := range uiTries {
+		if try > 0 {
+			if wake != nil {
+				wake()
+			}
+			select {
+			case <-ctx.Done():
+				return -1, ctx.Err()
+			case <-time.After(uiPause):
+			}
+		}
 		got.Reset()
 		code, err := run(ctx, &got, exe, args...)
 		if err != nil {

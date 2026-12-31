@@ -15,12 +15,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"prodcaptain/internal/doctor/doctortest"
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/fetch"
@@ -231,6 +233,17 @@ func newDelivery(t *testing.T) delivery {
 	d.git(t, "add", "a.txt")
 	d.git(t, "commit", "-q", "-m", "a")
 	d.git(t, "push", "-q", "origin", "main")
+	// A stopped run's driver takes itself out of the claim just after stop
+	// has returned: the worktree is deleted only once no driver is left.
+	t.Cleanup(func() {
+		gone := func() bool {
+			owner, err := claim.Holder(filepath.Join(worktree, ".git"))
+			return err != nil || !slices.ContainsFunc(owner.Processes, func(p claim.Process) bool { return syscall.Kill(p.PID, 0) == nil })
+		}
+		for deadline := time.Now().Add(10 * time.Second); !gone() && time.Now().Before(deadline); {
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
 	return d
 }
 
