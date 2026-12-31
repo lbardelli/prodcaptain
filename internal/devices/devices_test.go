@@ -392,13 +392,26 @@ func TestUIFailsWithoutElements(t *testing.T) {
 	if code, out := ui(profile.PlatformAndroid, "1\n"); code != 0 || !strings.Contains(out, `text="Map"`) || strings.Contains(out, "ERROR") {
 		t.Errorf("ui on a screen that stops moving = %d, %q; want its elements alone", code, out)
 	}
-	if code, out := ui(profile.PlatformAndroid, "1\n2\n3\n4\n"); code == 0 || !strings.Contains(out, "take a screenshot") {
+	if code, out := ui(profile.PlatformAndroid, strings.Repeat("1\n", uiTries+1)); code == 0 || !strings.Contains(out, "take a screenshot") {
 		t.Errorf("ui on a screen that keeps moving = %d, %q; want a failure with its next action", code, out)
 	}
-	if code, out := ui(profile.PlatformIOS, "1\n"); code != 0 {
-		t.Errorf("ui on a simulator that answers the second time = %d, %q", code, out)
+	// A simulator that was restarted answers only once its accessibility
+	// settings change; one that answers keeps them.
+	woken := func() (n int) {
+		for _, c := range st.calls(t) {
+			if strings.Contains(c, "simctl spawn ") && strings.Contains(c, " defaults write com.apple.Accessibility ") {
+				n++
+			}
+		}
+		return n
 	}
-	if code, _ := ui(profile.PlatformIOS, "1\n2\n3\n4\n"); code == 0 {
+	if code, out := ui(profile.PlatformIOS, ""); code != 0 || woken() != 0 {
+		t.Errorf("ui on a simulator that answers = %d, %q, with its settings changed %d times; want them kept", code, out, woken())
+	}
+	if code, out := ui(profile.PlatformIOS, "1\n"); code != 0 || woken() != 2 {
+		t.Errorf("ui on a simulator that answers the second time = %d, %q, with its settings changed %d times; want both, once", code, out, woken())
+	}
+	if code, _ := ui(profile.PlatformIOS, strings.Repeat("1\n", uiTries+1)); code == 0 {
 		t.Error("ui passed on a simulator that never answers")
 	}
 }

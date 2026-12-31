@@ -16,6 +16,7 @@ On `main`, and in the betas, `v1.0.2-beta.N`, which you install by name:
 - Runs blocked by a dirty worktree or branch can be recovered, and the run screens show the issue and a readable start time (#319, #320).
 - A contract change says what changes for users before it asks them (#321).
 - On the Run screen, refreshes close together no longer take away the links between the steps or stop **Go to current step** from moving the canvas, from v1.0.2-beta.2 ([issue 3](https://github.com/lbardelli/prodcaptain/issues/3) of this repository).
+- On an iOS simulator that was started before, `prodcaptain device ios ui` reads the screen again: its accessibility service could stay silent after a restart, from v1.0.2-beta.2.
 
 ## v1.0.1 — 2026-12-29
 
