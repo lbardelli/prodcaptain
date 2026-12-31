@@ -17,6 +17,7 @@ import (
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/milestone"
 	"prodcaptain/internal/factory/onboarding"
+	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/journeys"
@@ -222,6 +223,31 @@ func TestNextStepHandsOff(t *testing.T) {
 		}
 		if got := runNext(other); got != nil {
 			t.Errorf("%s %s has next actions %v; want none", other.Status, other.Workflow, got)
+		}
+	}
+}
+
+// #66: a completed run whose first next action is Save the contracts tells the
+// operator, when it published issues, to save the documents before delivering
+// them; without a publication or without issues, the sentence is absent.
+func TestNextStepSaysSaveBeforeDelivering(t *testing.T) {
+	t.Parallel()
+	const sentence = "Save the documents the run left uncommitted before delivering them."
+	info := runs.Info{Status: runs.Completed, Actions: []string{runs.ActionRerun, runs.ActionDelete}}
+	save := []nextAction{{ID: onboarding.SaveID, Label: "Save the contracts", Workflow: onboarding.SaveWorkflow, Why: "Feature intake wrote 1 file."}}
+	published := &publish.Result{Created: 1, Reused: 1, Issues: []publish.ResultIssue{{ItemID: "a"}, {ItemID: "b"}}}
+	for _, tt := range []struct {
+		name string
+		pub  *publish.Result
+		want string
+	}{
+		{"issues published", published, "2 issues are published. " + sentence + " Feature intake wrote 1 file."},
+		{"no publication", nil, "Feature intake wrote 1 file."},
+		{"no issues", &publish.Result{Drafted: true}, "Feature intake wrote 1 file."},
+	} {
+		step := nextStepOf(info, runFacts{next: save, publication: tt.pub})
+		if step.Line != tt.want {
+			t.Errorf("%s: line %q; want %q", tt.name, step.Line, tt.want)
 		}
 	}
 }
