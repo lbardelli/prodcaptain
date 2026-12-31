@@ -185,10 +185,13 @@ func (p *publication) structure(ctx context.Context) (res steps.Result, err erro
 	if err := p.noDocsLabel(kind, "`prodcaptain resume "+p.in.RunID()+"`"); err != nil {
 		return steps.Result{}, err
 	}
+	var bound *binding
 	if kind == KindPlan && p.in.With["plan"] != "" {
-		if _, err := p.bindNumbered(); err != nil {
+		b, err := p.bindNumbered()
+		if err != nil {
 			return steps.Result{}, err
 		}
+		bound = &b
 	}
 	if kind == KindTestAudit {
 		if _, err := p.auditLabel(); err != nil {
@@ -265,7 +268,7 @@ func (p *publication) structure(ctx context.Context) (res steps.Result, err erro
 	// Doc triage and the test audit place no issue on the Project (J6,
 	// J10): their publication needs no Status option.
 	if kind != KindDocs && kind != KindTestAudit {
-		if err := p.statusOption(ctx, record); err != nil {
+		if err := p.statusOption(ctx, p.projectFor(bound), record); err != nil {
 			return steps.Result{}, err
 		}
 	}
@@ -357,8 +360,7 @@ const addStatusOption = `mutation($field: ID!, $options: [ProjectV2SingleSelectF
 // again. It does nothing when the option exists, or there is no Project. It
 // adds the option to the field's options, passing each existing
 // one back with its ID, name, colour and description, so none changes.
-func (p *publication) statusOption(ctx context.Context, record func(string) error) error {
-	c := p.github.Project
+func (p *publication) statusOption(ctx context.Context, c *projectConfig, record func(string) error) error {
 	if c == nil || c.Owner == "" || c.Number < 1 {
 		return nil
 	}

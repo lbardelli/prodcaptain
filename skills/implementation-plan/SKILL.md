@@ -43,6 +43,8 @@ Read the `context.docs[]` entries with role `brief`, `user_journey`, `customer_j
 
 **Spike gates.** When an ADR names a feasibility spike (an experiment that must succeed before the decision holds), the spike is its own phase, before every phase that depends on the decision. Its success criteria are the spike's pass conditions as the ADR states them, and the phase ends with: "**Gate:** do not start Phase <n+1> until this spike passes and the result is recorded in <ADR path>. If it fails, stop and revisit the ADR." A dependent phase never runs in parallel with the spike.
 
+**A GitHub Project other than the profile's.** Only when the request or the operator named one for this work, write `github_project: <owner>/<number>` in the plan frontmatter, so publication places the issues there; never write the line otherwise.
+
 **Without a brief or a manifest,** work as below and write `contract_manifest: none` in the plan frontmatter, so a reader knows no manifest was checked.
 
 ## Delivery requirements

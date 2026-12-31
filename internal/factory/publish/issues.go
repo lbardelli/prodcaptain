@@ -182,6 +182,20 @@ func (p *publication) issues(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	if c := p.projectFor(rec.Binding); rec.Binding != nil && rec.Binding.Project != nil {
+		// The operator chose this Project: if it can't be read, stop before
+		// any issue is created, and never place on the profile's (#65).
+		out, err := p.gh.Read(ctx, "project", "view", strconv.Itoa(c.Number), "--owner", c.Owner, "--format", "json")
+		if err != nil {
+			return steps.Result{}, err
+		}
+		var proj struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(out, &proj) != nil || proj.ID == "" {
+			return steps.Result{}, p.refuse("check `gh project view "+strconv.Itoa(c.Number)+" --owner "+c.Owner+"`", "gh printed no Project ID for the Project the plan chose, so no issue was created")
+		}
+	}
 	var old Ledger
 	_ = readJSON(p.path(LedgerFile), &old)
 	led := &Ledger{Partial: true, Warnings: old.Warnings}

@@ -521,3 +521,20 @@ func TestRefusedDraftsDraftedAgain(t *testing.T) {
 		t.Errorf("validate without a drafter: next %q; want abandon and rerun", res.Outcome.Next)
 	}
 }
+
+// #65: the Status option check reads the Project the plan chose, never the
+// profile's, and adds the option there.
+func TestStructureChosenProject(t *testing.T) {
+	t.Parallel()
+	f := structured(t)
+	f.writePlan(t, chosenPlan, "pass")
+	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
+	f.gh.On(t, "project view 7 --owner other", ghtest.Reply{Stdout: `{"id":"P7"}`})
+	f.gh.On(t, "api --include graphql -f query=query", page(`{"data":{"node":{"field":{"id":"F7","options":[{"id":"O1","name":"Todo","color":"GREEN","description":""},{"id":"O3","name":"Backlog","color":"GRAY","description":""}]}}}}`))
+	f.ok(t, StructureName)
+	for _, c := range f.gh.Calls(t) {
+		if line := strings.Join(c.Args, " "); strings.HasPrefix(line, "project view 3") {
+			t.Errorf("gh %q reads the profile's Project; want Project 7 of other", line)
+		}
+	}
+}

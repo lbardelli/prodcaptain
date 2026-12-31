@@ -1341,3 +1341,76 @@ func TestSetDependencies(t *testing.T) {
 		t.Errorf("a fenced section was taken for the generated one:\n%s", got)
 	}
 }
+
+// chosenPlan is plan with the frontmatter that chooses Project 7 of another
+// for the run (#65).
+const chosenPlan = "---\ngithub_project: other/7\n---\n\n" + plan
+
+// #65: a plan that names a Project places every issue there and none on the
+// profile's; the Output tab names it before placement; and the Status option
+// check reads the same Project.
+func TestPlaceChosenProject(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.writePlan(t, chosenPlan, "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	if b := f.record(t).Binding; b == nil || b.Project == nil || *b.Project != (projectChoice{Owner: "other", Number: 7}) {
+		t.Fatalf("binding %+v; want the plan's Project other/7 recorded", b)
+	}
+	f.listings(t, 3)
+	f.creates(t, 101, 3)
+	f.gh.On(t, "project view 7 --owner other", ghtest.Reply{Stdout: `{"id":"P7","url":"https://github.com/orgs/other/projects/7"}`})
+	f.ok(t, IssuesName)
+	if res, ok, err := ReadResult(f.runDir); err != nil || !ok || res.Project == nil || res.Project.Owner != "other" || res.Project.Number != 7 {
+		t.Errorf("before placement the result shows %+v (%v, %v); want Project 7 of other", res.Project, ok, err)
+	}
+	f.gh.On(t, "project item-list 7 --owner other", ghtest.Reply{Stdout: `{"items":[]}`})
+	for _, n := range []string{"101", "102", "103"} {
+		f.gh.On(t, "project item-add 7 --owner other --url https://github.com/o/r/issues/"+n+" ", ghtest.Reply{Stdout: `{"id":"I` + n + `"}`})
+	}
+	f.gh.On(t, "project field-list 7 --owner other", ghtest.Reply{Stdout: `{"fields":[{"id":"F1","name":"Status","options":[{"id":"O1","name":"Backlog"}]}]}`})
+	if got := f.ok(t, PlaceName); got["added"] != "3" || got["result"] != "placed" {
+		t.Errorf("captures = %v; want the three issues added", got)
+	}
+	for _, c := range f.gh.Calls(t) {
+		if slices.Contains(c.Args, "3") && c.Args[0] == "project" {
+			t.Errorf("gh %q reads the profile's Project 3; want only the chosen one", c.Args)
+		}
+	}
+	res, _, _ := ReadResult(f.runDir)
+	if res.Project == nil || res.Project.Owner != "other" || res.Project.Number != 7 || res.Placed != "placed" {
+		t.Errorf("result project %+v, placed %q; want Project 7 of other, placed", res.Project, res.Placed)
+	}
+}
+
+// #65: a chosen Project gh can't read stops publication before any issue is
+// created, and never falls back to the profile's.
+func TestChosenProjectMissingRefusesBeforeIssues(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.writePlan(t, chosenPlan, "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	f.gh.On(t, "project view 7 --owner other", ghtest.Reply{Stderr: "could not resolve to a ProjectV2", Code: 1})
+	res, err := f.p.builtins()[IssuesName](context.Background(), f.input())
+	if err == nil && res.Outcome.Status == steps.StatusOK {
+		t.Fatalf("issues: %+v; want a refusal", res.Outcome)
+	}
+	if got := f.created(t); len(got) != 0 {
+		t.Errorf("created %q; want no issue before the Project is readable", got)
+	}
+}
+
+// #65: a plan that names no Project, or a malformed one.
+func TestChosenProjectMalformed(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.writePlan(t, "---\ngithub_project: not a project\n---\n\n"+plan, "pass")
+	f.issues(t)
+	f.stops(t, PrefetchName, steps.StatusBlocked, "github_project")
+}

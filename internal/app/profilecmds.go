@@ -24,7 +24,7 @@ const (
 	profileUsage = "usage: prodcaptain profile import <earlier-profile.json> [--network <id,...>] [--json], prodcaptain profile show [<id>] [--json], " +
 		addCheckUsage + ", " + addTaskUsage + ", " + runtimeUsage + ", or " + profileSetUsage
 	addCheckUsage   = "prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--skips=go-test-json] [--runtime] [--setup=<task,...>] [--artifacts=<path,...>] [--devices=<ios,android>] [--for=<run>] [--json]"
-	profileSetUsage = "prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json], where the key is roles.<role>.<cli|model|effort|label>, budgets.<name> or ci.mode (hosted|local), and an empty value removes it"
+	profileSetUsage = "prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json], where the key is roles.<role>.<cli|model|effort|label>, budgets.<name>, ci.mode (hosted|local) or github.project.<owner|number|status>, and an empty value removes it"
 	configUsage     = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> [--] <value> [--json]; a key is roles.<role>.<cli|model|effort|label>, budgets.<name>, ci.mode (hosted|local) or models.<claude|codex>.<id>.<label|efforts|family>"
 )
 
@@ -320,6 +320,29 @@ func (a *app) profileSet(args []string) (any, error) {
 	}
 	if err := profile.SetProject(home, p, key, value); err != nil {
 		return nil, profileError(err)
+	}
+	if strings.HasPrefix(key, profile.GitHubProjectKey+".") {
+		// The Project is the profile's own: no settings layer holds it.
+		owner, number, status, _ := p.GitHubProject()
+		var own any
+		switch strings.TrimPrefix(key, profile.GitHubProjectKey+".") {
+		case "owner":
+			own = owner
+		case "number":
+			own = number
+		case "status":
+			own = status
+		}
+		if own == "" || own == 0 {
+			own = nil
+		}
+		out := projectSetting{Profile: p.ID, Path: p.Path, Key: key, Source: profile.FromProject, Own: own, Value: own}
+		if own == nil {
+			a.text("%s is not set in %s: publication places no issue on a Project unless a plan names one", key, p.Path)
+		} else {
+			a.text("%s = %v in %s: the next publication of %s places its issues there", key, own, p.Path, p.ID)
+		}
+		return out, nil
 	}
 	settings, err := profile.LoadSettings(home)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"prodcaptain/internal/factory/contract"
@@ -24,6 +25,10 @@ type binding struct {
 	Manifest *string `json:"manifest"`
 	// Guide is the user guide's path, from the plan's ## User guide section.
 	Guide string `json:"guide"`
+	// Project is the GitHub Project the plan's frontmatter names with
+	// github_project: <owner>/<number>, the operator's choice for this run;
+	// nil when it names none, and the profile's github.project applies.
+	Project *projectChoice `json:"project,omitempty"`
 
 	docs []contract.ManifestDoc // the manifest's documents
 	text string                 // the plan
@@ -85,7 +90,37 @@ func (p *publication) bind() (binding, error) {
 		return binding{}, err
 	}
 	b.Guide = guidePath(b.text)
+	if b.Project, err = p.bindProject(b); err != nil {
+		return binding{}, err
+	}
 	return b, nil
+}
+
+// projectChoice is a Project chosen for a run.
+type projectChoice struct {
+	Owner  string `json:"owner"`
+	Number int    `json:"number"`
+}
+
+var projectRef = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]*)/([1-9][0-9]*)$`)
+
+// bindProject reads the plan's `github_project: <owner>/<number>`; none, or
+// no such line, chooses nothing.
+func (p *publication) bindProject(b binding) (*projectChoice, error) {
+	v, err := contract.Frontmatter(b.text, "github_project")
+	if err != nil {
+		return nil, &parked{p.blocked(fmt.Sprintf("the plan %s: %v", b.Plan, err), "fix its frontmatter, then review it again")}
+	}
+	if v == "" || v == "none" {
+		return nil, nil
+	}
+	m := projectRef.FindStringSubmatch(v)
+	if m == nil {
+		return nil, &parked{p.blocked(fmt.Sprintf("the plan's github_project %q is not <owner>/<number> or none", v),
+			"write github_project: <owner>/<number> in the frontmatter of "+b.Plan+", then review it again with implementation-plan-review in a fresh session and save the review to "+b.Review)}
+	}
+	n, _ := strconv.Atoi(m[2])
+	return &projectChoice{Owner: m[1], Number: n}, nil
 }
 
 // bindNumbered is bind, for the steps before the drafter: it also refuses a

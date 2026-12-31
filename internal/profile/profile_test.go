@@ -1044,3 +1044,56 @@ func TestImportForTakesEitherFormat(t *testing.T) {
 		}
 	}
 }
+
+// #65: SetProject changes the owner, number and Status of github.project,
+// refuses a number that is not a Project's, keeps every other key and the
+// file's permissions, and removes the Project with its last field.
+func TestSetProjectGitHubProject(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeProfile(t, home, "sample", `{"version": 1, "id": "sample", "worktree": "/w", "lifecycle": "inception", "context": {"docs": [{"role": "brief", "path": "docs/brief.md"}]},
+		"github": {"repo": "o/r", "base_branch": "main", "project": {"owner": "o", "number": 3}},
+		"checks": [{"id": "test", "command": "make test", "required": true, "timeout_s": 60, "not_applicable_reason": null}]}`)
+	path := filepath.Join(projectsDir(home), "sample.json")
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Load(home, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range [][2]string{{"github.project.owner", "other"}, {"github.project.number", "7"}, {"github.project.status", "Todo"}} {
+		if err := SetProject(home, p, kv[0], kv[1]); err != nil {
+			t.Fatalf("set %s %s: %v", kv[0], kv[1], err)
+		}
+	}
+	if owner, n, status, ok := p.GitHubProject(); !ok || owner != "other" || n != 7 || status != "Todo" {
+		t.Errorf("project = %q %d %q (%v); want other 7 Todo", owner, n, status, ok)
+	}
+	for _, kv := range [][2]string{{"github.project.number", "0"}, {"github.project.number", "x"}, {"github.project.number", "07"}, {"github.project.owner", "a/b"}, {"github.project.url", "x"}} {
+		if err := SetProject(home, p, kv[0], kv[1]); err == nil {
+			t.Errorf("set %s %q: want a refusal", kv[0], kv[1])
+		}
+	}
+	if owner, n, _, _ := p.GitHubProject(); owner != "other" || n != 7 {
+		t.Errorf("a refusal changed the project to %q %d", owner, n)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o640 {
+		t.Errorf("profile mode %v (%v); want 0640 kept", info, err)
+	}
+	if !strings.Contains(string(p.Doc), `"repo": "o/r"`) && !strings.Contains(string(p.Doc), `"repo":"o/r"`) {
+		t.Errorf("profile %s lost github.repo", p.Doc)
+	}
+	if err := SetProject(home, p, "github.project.status", ""); err != nil {
+		t.Fatal(err)
+	}
+	if owner, n, status, _ := p.GitHubProject(); owner != "other" || n != 7 || status != "" {
+		t.Errorf("project = %q %d %q after removing its status; want other 7", owner, n, status)
+	}
+	if err := SetProject(home, p, "github.project.owner", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, ok := p.GitHubProject(); ok {
+		t.Errorf("project still set after removing its owner: %s", p.Doc)
+	}
+}

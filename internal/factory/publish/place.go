@@ -44,7 +44,7 @@ func (p *publication) place(ctx context.Context) (steps.Result, error) {
 	if !complete {
 		return steps.Result{}, p.refuse("publish every item with publish.issues first", "the ledger is partial: every item must be created or reused before Project placement")
 	}
-	c := p.github.Project
+	c := p.projectFor(rec.Binding)
 	if c == nil || c.Owner == "" || c.Number < 1 {
 		return ok(map[string]string{"added": "0", "status_set": "0", "result": "skipped"}, nil), nil
 	}
