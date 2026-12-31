@@ -45,7 +45,8 @@ type issue struct {
 // An issue the ledger records as delivering is picked again, so a resumed run
 // carries on with it. No issue is picked before the run has its round, nor
 // while the round's contract changes are not approved and merged (J3b.8,
-// ADR-027); an issue with an install or a proof by hand not done yet waits.
+// ADR-027). The round holds no issue for a manual step; Round.NotYet and
+// Round.ByHand are read only for rounds saved by older runs.
 // Once the run has picked budgets.milestone_issues
 // issues, an eligible issue left fails the step, naming each one.
 //
@@ -312,8 +313,8 @@ func (m *milestoneRun) excluded() []string {
 }
 
 // waits says why the open issue i is not eligible now, or "" when it is.
-// round is the run's round: an issue with an install or a proof by hand the
-// operator answered is not done yet waits (J3b.8, #288). statuses are the
+// round is the run's round (J3b.8). Nothing now reads Round.NotYet; it and
+// Round.ByHand are kept only so rounds saved by older runs still load. statuses are the
 // Project Status of each issue, by URL, or nil when the profile selects by
 // none; states are the issues' states by "<owner>/<repo>#<n>", which it adds
 // to; earlier is what earlier runs left on the issues (earlierWork).

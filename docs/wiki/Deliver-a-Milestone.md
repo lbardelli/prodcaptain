@@ -74,7 +74,6 @@ An issue is **eligible** when it is open and:
 - every issue it is "Blocked by" is closed;
 - it has no open pull request from an earlier run;
 - its merged pull request left no [criteria not confirmed](Develop-an-Issue.md#criteria-the-run-couldnt-confirm) without an outcome;
-- you didn't answer **Not yet** for an install or a proof it needs;
 - its Project Status is in `ready_statuses`, if you set that.
 
 The report at the start says which issues are ready, look unclear, will need a contract approval, or seem to depend on another. **If the report fails, the run stops before the first issue.** Fix what it says, then run the report again with `prodcaptain resume <run> --from report`.
@@ -85,7 +84,7 @@ The run asks you about **every issue it may deliver**, the ready ones included, 
 
 - A `designer` agent drafts the changes and asks one question per user journey: "This is the new journey. Do you approve it?" It shows the journey as it will be, what changes in it, the issues that need it, and the exact text of each change to the brief, the architecture and the ADRs. Answer **Approve**, or ask for a change. A technology that isn't in the architecture's Technology set yet is one of these changes.
 - It lists the issues that need no contract change. When none needs one, you only accept the lists: there is no gate and no pull request.
-- It lists what an issue needs done by hand first, such as a tool to install or a proof on a real device. Answer **Done** or **Not yet**. An issue with a *Not yet* waits for a later run.
+- It asks nothing about an install or a proof by hand, and holds no issue for one. A criterion only a person can confirm, such as a check on a real device, is left not confirmed by the issue's delivery, and you record its outcome afterwards.
 - In VS Code the questions show on the Run screen. At the command line, `prodcaptain resume <run> --attach` asks them in a terminal.
 - When a document changed, the contracts gate then opens on every changed one: **Approve**, or `prodcaptain approve`.
 - The run merges one pull request with all the approved changes, whatever `auto_merge` says, and only then starts the first issue. There is no way to skip the round. Stopping and resuming never asks again for what you approved.
@@ -122,7 +121,6 @@ Open the run's **Output**, or `prodcaptain status <run>`. For each issue you see
 | **Waits for approval** | **Approve and merge** |
 | **Set aside** | Read the reason, fix the cause, then `prodcaptain rerun <child run>` |
 | **Waits**, with a reason | Usually blocked by another issue. It becomes eligible after that one merges |
-| **Waits for an install or a proof by hand** | Do it, then start the milestone again and answer **Done** |
 | **Waits for criteria not confirmed** | [Record their outcomes](Develop-an-Issue.md#criteria-the-run-couldnt-confirm) |
 | **Merged** | Read it anyway, and any contract edit listed as merged without a separate approval |
 

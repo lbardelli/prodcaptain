@@ -473,8 +473,9 @@ func issueReport(c *checker, n node) {
 }
 
 // roundLists are a milestone round's lists (J3b.8, #288): the issues that
-// need no contract change, each once, and each install or proof by hand an
-// issue needs before its delivery, on one line, once per issue. Its
+// need no contract change, each once. by_hand must stay empty: a round holds
+// no issue for a manual step (J3b.8); the field is read only for rounds saved
+// by older runs. Its
 // explanation (#321) says, each once and on one line, which issue a change
 // serves, its journey and step, what the operator sees or does there today
 // and after delivery, and why; only a change with no direct effect on the
@@ -502,6 +503,9 @@ func roundLists(c *checker, n node) {
 		c.oneLine(b.at("what"), 1000)
 	}
 	c.distinct(byHand, "issue", "what")
+	for _, b := range byHand {
+		c.fail(b, "must be empty: a round asks nothing about an install or a proof by hand (J3b.8)")
+	}
 }
 
 func ledger(c *checker, n node) {

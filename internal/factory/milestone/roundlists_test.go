@@ -116,15 +116,13 @@ func TestRoundListsExplanation(t *testing.T) {
 func TestRoundLists(t *testing.T) {
 	t.Run("recorded, and an issue not ready waits", func(t *testing.T) {
 		f, path := listsRound(t)
-		write(t, path, `{"no_change": [4], "by_hand": [
-  {"issue": 3, "kind": "install", "what": "Install Lima 1.0 on the Mac.", "answer": "done"},
-  {"issue": 3, "kind": "proof", "what": "Run ADR-023's proof on a real Mac.", "answer": "not_yet"}], "explanation": []}`)
+		write(t, path, `{"no_change": [4], "by_hand": [], "explanation": []}`)
 		res := f.lists(t)
-		if res.Outcome.Status != steps.StatusOK || res.Captures["no_change"] != "1" || res.Captures["not_yet"] != "1" || res.Captures["changed"] != "false" {
-			t.Fatalf("round_lists = %+v %v, want ok, with one issue needing no change, one answer not yet, and no file changed", res.Outcome, res.Captures)
+		if res.Outcome.Status != steps.StatusOK || res.Captures["no_change"] != "1" || res.Captures["changed"] != "false" {
+			t.Fatalf("round_lists = %+v %v, want ok, with one issue needing no change and no file changed", res.Outcome, res.Captures)
 		}
 		r := f.readRound(t)
-		if !r.Listed || !slices.Equal(r.NoChange, []int{4}) || len(r.ByHand) != 2 || len(r.NotYet(3)) != 1 || r.NotYet(3)[0].Kind != "proof" || len(r.NotYet(4)) != 0 {
+		if !r.Listed || !slices.Equal(r.NoChange, []int{4}) || len(r.ByHand) != 0 {
 			t.Fatalf("round = %+v, want the lists recorded", r)
 		}
 		data, err := os.ReadFile(path)
@@ -157,7 +155,8 @@ func TestRoundLists(t *testing.T) {
 		"off the schema":          {`{"no_change": [], "by_hand": [{"issue": 3, "kind": "proof", "what": "Run it.", "answer": "maybe"}], "explanation": []}`, "are not valid"},
 		"not JSON":                {`{"no_change": [`, "are not valid"},
 		"an issue outside it":     {`{"no_change": [9], "by_hand": [], "explanation": []}`, "name #9, not an issue of the round"},
-		"by hand outside it, too": {`{"no_change": [], "by_hand": [{"issue": 8, "kind": "install", "what": "x", "answer": "done"}], "explanation": []}`, "name #8, not an issue of the round"},
+		"by hand outside it, too": {`{"no_change": [], "by_hand": [{"issue": 8, "kind": "install", "what": "x", "answer": "done"}], "explanation": []}`, "must be empty"},
+		"a manual step listed":    {`{"no_change": [], "by_hand": [{"issue": 3, "kind": "install", "what": "Install Lima.", "answer": "done"}], "explanation": []}`, "must be empty"},
 		// #321: the explanation names issues of the round that need a change.
 		"no explanation key":           {`{"no_change": [3, 4], "by_hand": []}`, "are not valid"},
 		"an explanation outside it":    {`{"no_change": [], "by_hand": [], "explanation": [` + explained(8, "J3.2 - Use the cache", "changed") + `]}`, "name #8, not an issue of the round"},
