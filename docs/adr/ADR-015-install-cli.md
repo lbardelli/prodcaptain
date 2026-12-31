@@ -17,6 +17,8 @@ supersedes: null
 
 **Proposed** on 2026-12-14, in project inception. The operator accepted the design on 2026-12-14, dropping `gh` from `install-cli`. As an ADR, it is accepted when the operator approves the PR that adds it.
 
+**Superseded in part** by [ADR-031](ADR-031-linux-platform-support.md): each pin names one artifact per platform (`darwin-arm64`, `linux-amd64`, `linux-arm64`), not darwin artifacts only, and `install-cli` takes the running platform's. The `codesign -dv` check applies to darwin only. The rest stands.
+
 ## Context
 
 - **Quota and accounts depend on the CLI version.** ProdCaptain's quota classification and the multi-account qualification ([ADR-008](ADR-008-accounts-and-quota.md)) hold only for the CLI build they were recorded on. Both CLIs release several times a week and update themselves.

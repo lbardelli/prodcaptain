@@ -17,6 +17,8 @@ supersedes: null
 
 **Proposed** on 2026-12-14, in project inception. It is accepted when the operator approves the PR that adds it.
 
+**Superseded in part** by [ADR-032](ADR-032-linux-check-sandbox.md): on Linux, the check sandbox is namespaces that `prodcaptain` sets up itself, not the seatbelt, and it nests. The rules of this decision, and the seatbelt on macOS, are unchanged.
+
 ## Context
 
 The brief sets three rules for checks:

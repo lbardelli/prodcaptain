@@ -19,6 +19,8 @@ supersedes: null
 
 **Superseded in part** by [ADR-026](ADR-026-hosted-ci-and-protected-refs.md), in two parts: "There is no hosted CI", as hosted CI now checks pull requests and published releases; and "'Protected tag' means signed tag", as rulesets now also protect release tags. Releases are still built, accepted, signed and published on the operator's Mac, and the rest stands.
 
+**Superseded in part** by [ADR-031](ADR-031-linux-platform-support.md): the release tool builds `linux-amd64` and `linux-arm64` archives beside `darwin-arm64`, not a darwin/arm64 binary only. It still runs, and releases are still built, accepted, signed and published, on the operator's Mac.
+
 ## Context
 
 **The brief asks for:**
