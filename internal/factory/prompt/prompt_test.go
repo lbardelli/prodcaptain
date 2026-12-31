@@ -134,6 +134,10 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 		"Run no checks",
 		"The registered check IDs: go-test go-vet.",
 		"No `git add`, commit, push, branch change or any `gh` write. They are not this\n  step's work: a workflow that delivers the change does them itself.\n",
+		// #68: a command no rule lists needs an approval nobody can give; the
+		// criterion goes to criteria_not_confirmed, the reason to unfixed_problems.
+		"A command the rules above don't list, such as a test command a project\n  document gives, needs an approval nobody can give in this step: don't run it,",
+		"`criteria_not_confirmed` and the reason in `unfixed_problems`.\n",
 		// The implementer is a delivery role: the documents decide, and an
 		// ambiguity is never a reason to block.
 		"\nDecision rules (never ask the operator a question or leave a decision to them):\n",
