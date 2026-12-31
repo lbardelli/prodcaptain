@@ -202,7 +202,7 @@ gh issue create \
   --milestone "<milestone>"
 ```
 
-Then add each issue of the plan to the target Project of Step 1 when it has one (the plan's, else `github.project`): the issues that deduplication reused for this plan as well as the ones just created, so that a retry after a failed placement still places them, and finish only when every one is on it. Set the Status to `github.project.status` (default `Backlog`) only on an item you just added or one that has no Status; never change a Status an item already has on the target Project (a reused issue may be `In progress`). Never add an issue of a plan that names a Project to the profile's Project:
+Then add each issue of the plan to the target Project of Step 1 when it has one (the plan's, else `github.project`): for a Project the plan chose, the issues that deduplication reused for this plan as well as the ones just created, so that a retry after a failed placement still places them, and finish only when every one is on it; for the profile's Project, only the issues just created, as before, never adding a reused issue or setting its Status. Set the Status to `github.project.status` (default `Backlog`) only on an item you just added or one that has no Status; never change a Status an item already has on the target Project (a reused issue may be `In progress`). Never add an issue of a plan that names a Project to the profile's Project:
 
 ```bash
 gh project item-add <number> --owner <owner> --url <issue-url>

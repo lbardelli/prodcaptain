@@ -681,3 +681,24 @@ func TestEnvGHOverridesThePath(t *testing.T) {
 		t.Errorf("Executable with no override = %q, want gh", got)
 	}
 }
+
+// #65: the token variable gh reads for the host in use, which a refresh of the
+// stored credentials can't change.
+func TestTokenVariable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		env  map[string]string
+		want string
+	}{
+		{nil, ""},
+		{map[string]string{"GH_TOKEN": "x"}, "GH_TOKEN"},
+		{map[string]string{"GITHUB_TOKEN": "x"}, "GITHUB_TOKEN"},
+		{map[string]string{"GH_HOST": "ghe.example.com", "GH_TOKEN": "x"}, ""},
+		{map[string]string{"GH_HOST": "ghe.example.com", "GITHUB_ENTERPRISE_TOKEN": "x"}, "GITHUB_ENTERPRISE_TOKEN"},
+		{map[string]string{"GH_HOST": "github.com", "GH_TOKEN": "x"}, "GH_TOKEN"},
+	} {
+		if got := ghx.TokenVariable(func(k string) string { return tc.env[k] }); got != tc.want {
+			t.Errorf("TokenVariable(%v) = %q, want %q", tc.env, got, tc.want)
+		}
+	}
+}

@@ -772,8 +772,8 @@ func oauthScopes(out []byte) (scopes []string, listed bool) {
 // refreshed, but GH_TOKEN and GITHUB_TOKEN override it, so refreshing leaves
 // the next resume reading the same token.
 func scopeNext(run string) string {
-	if os.Getenv("GH_TOKEN") != "" || os.Getenv("GITHUB_TOKEN") != "" {
-		return "replace GH_TOKEN or GITHUB_TOKEN with a token that has the project scope, then `prodcaptain resume " + run + "`"
+	if v := ghx.TokenVariable(os.Getenv); v != "" {
+		return "replace " + v + " with a token that has the project scope, then `prodcaptain resume " + run + "`"
 	}
 	return "add it with `gh auth refresh -s project`, then `prodcaptain resume " + run + "`"
 }

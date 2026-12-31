@@ -1624,13 +1624,20 @@ func TestChosenProjectNeedsProjectScope(t *testing.T) {
 // #65: an environment token overrides gh's stored credentials, so refreshing
 // them is no recovery; the refusal says to replace the token.
 func TestScopeNextForEnvironmentToken(t *testing.T) {
-	t.Setenv("GH_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "")
+	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
+		t.Setenv(k, "")
+	}
 	if got := scopeNext("run-1"); !strings.Contains(got, "gh auth refresh -s project") {
 		t.Errorf("stored credential: %q; want the refresh", got)
 	}
 	t.Setenv("GITHUB_TOKEN", "x")
-	if got := scopeNext("run-1"); strings.Contains(got, "gh auth refresh") || !strings.Contains(got, "replace GH_TOKEN or GITHUB_TOKEN") || !strings.Contains(got, "prodcaptain resume run-1") {
+	if got := scopeNext("run-1"); strings.Contains(got, "gh auth refresh") || !strings.Contains(got, "replace GITHUB_TOKEN") || !strings.Contains(got, "prodcaptain resume run-1") {
 		t.Errorf("environment token: %q; want to replace the token, then resume", got)
+	}
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_HOST", "ghe.example.com")
+	t.Setenv("GH_ENTERPRISE_TOKEN", "x")
+	if got := scopeNext("run-1"); !strings.Contains(got, "replace GH_ENTERPRISE_TOKEN") {
+		t.Errorf("enterprise host: %q; want to replace GH_ENTERPRISE_TOKEN", got)
 	}
 }

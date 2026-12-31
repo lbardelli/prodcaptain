@@ -789,6 +789,24 @@ func parseRetryAfter(v string, now time.Time) (time.Duration, bool) {
 	return 0, false
 }
 
+// TokenVariable is the environment variable whose token gh uses for the host
+// in use, which overrides the credentials gh stores, or "" when none is set:
+// GH_TOKEN and GITHUB_TOKEN for github.com, GH_ENTERPRISE_TOKEN and
+// GITHUB_ENTERPRISE_TOKEN for another host GH_HOST names. Refreshing the
+// stored credentials changes nothing while one is set.
+func TokenVariable(getenv func(string) string) string {
+	names := []string{"GH_TOKEN", "GITHUB_TOKEN"}
+	if host := getenv("GH_HOST"); host != "" && host != "github.com" {
+		names = []string{"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+	}
+	for _, n := range names {
+		if getenv(n) != "" {
+			return n
+		}
+	}
+	return ""
+}
+
 // permissionNext names the scope to add when gh or the command names one.
 func permissionNext(args []string, output string) string {
 	scope := ""
@@ -797,6 +815,12 @@ func permissionNext(args []string, output string) string {
 		scope = strings.Join(scopes, ",")
 	} else if len(args) > 0 && args[0] == "project" {
 		scope = "project"
+	}
+	if v := TokenVariable(os.Getenv); v != "" {
+		if scope == "" {
+			scope = "<scope>"
+		}
+		return fmt.Sprintf("%s overrides gh's stored credentials: replace it with a token that has the `%s` scope and can write to the repository, then resume the run", v, scope)
 	}
 	if scope != "" {
 		return fmt.Sprintf("add the `%s` scope with `gh auth refresh -s %s`, then resume the run", scope, scope)
