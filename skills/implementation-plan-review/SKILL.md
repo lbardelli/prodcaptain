@@ -21,7 +21,7 @@ When a `FACTORY CONTRACT` block is present, it runs as the read-only reviewer of
 - Take the plan, the approved manifest, the feature brief and the contract-doc update's summary from the contract block and its input manifest. Read GitHub only through files in the input manifest.
 - Review as the Workflow says, and decide the verdict by its rule: `blocked` when the review has any Blocker, `pass` otherwise.
 - From the second review of a plan on, the input manifest has the previous review, of an earlier revision: check it as step 7 says.
-- Output only one JSON object that conforms to `schemas/plan-review.json`: `verdict`, `blockers[]` (each Blocker on one line, and none when the verdict is `pass`) and `review`, the review in the Required output format without its frontmatter. No prose around it, no code fences.
+- Output only one JSON object that conforms to `schemas/plan-review.json`: `verdict`, `blockers[]` (each Blocker on one line of at most 1000 bytes, and none when the verdict is `pass`) and `review`, the review in the Required output format without its frontmatter. A longer Blocker fails the step: name there the requirement it breaks, the plan's line and what goes wrong, and put the full evidence and the fix in `review`. No prose around it, no code fences.
 - ProdCaptain writes the review file, with the frontmatter `plan_sha256` (the revision you reviewed, which the contract block names) and your `verdict`. Write no files, and run no `git` or `gh` writes.
 
 ## Inputs
