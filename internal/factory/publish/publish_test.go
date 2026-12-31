@@ -1620,3 +1620,17 @@ func TestChosenProjectNeedsProjectScope(t *testing.T) {
 		})
 	}
 }
+
+// #65: an environment token overrides gh's stored credentials, so refreshing
+// them is no recovery; the refusal says to replace the token.
+func TestScopeNextForEnvironmentToken(t *testing.T) {
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	if got := scopeNext("run-1"); !strings.Contains(got, "gh auth refresh -s project") {
+		t.Errorf("stored credential: %q; want the refresh", got)
+	}
+	t.Setenv("GITHUB_TOKEN", "x")
+	if got := scopeNext("run-1"); strings.Contains(got, "gh auth refresh") || !strings.Contains(got, "replace GH_TOKEN or GITHUB_TOKEN") || !strings.Contains(got, "prodcaptain resume run-1") {
+		t.Errorf("environment token: %q; want to replace the token, then resume", got)
+	}
+}

@@ -235,6 +235,6 @@ The output is good when:
 
 ## Safety Notes
 
-- Do not file issues until the user has either requested creation or approved the drafted issue list.
+- Do not file issues until the user has either requested creation or approved the drafted issue list. Any drafted list you show for approval, and the statement before placement when creation was already authorized, names the resolved target Project as `<owner>/<number>` with its Status (Step 1); this adds no approval step.
 - If the user asks to "write at the GitHub Project" or "create the issues", creation is approved after dedupe.
 - If `gh` is unauthenticated or project access is missing, draft issue bodies locally and report the blocker.
