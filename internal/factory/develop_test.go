@@ -457,7 +457,7 @@ func TestDevelopIssueWarnsOfACriterionItCantRun(t *testing.T) {
 	// Inside a check's own sandbox the seatbelt can't nest, so the implementer
 	// can run no check, and the section says so.
 	grants := "- Each registered check, with `prodcaptain check <id>`"
-	if sandbox.Probe(context.Background(), sandbox.Exec) != nil {
+	if os.Getenv(sandbox.EnvInSandbox) != "" || sandbox.Probe(context.Background(), sandbox.Exec) != nil {
 		grants = "- No check: the check sandbox can't apply where the run's driver runs"
 	}
 	if !strings.Contains(string(issue), "Make a.txt say fixed.") || !strings.Contains(drafter, given) ||
