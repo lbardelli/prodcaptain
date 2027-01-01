@@ -441,7 +441,9 @@ func (d delivery) attach(t *testing.T, r result) result {
 	if err != nil {
 		t.Fatalf("resume --attach: %v\n%s", err, out.String())
 	}
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+	// A delivery takes some 17 s alone, and over a minute while every package
+	// is tested at once, as in a release build.
+	for deadline := time.Now().Add(4 * time.Minute); ; time.Sleep(50 * time.Millisecond) {
 		info, err := runs.Status(r.Dir)
 		if err != nil {
 			t.Fatal(err)
@@ -450,7 +452,7 @@ func (d delivery) attach(t *testing.T, r result) result {
 			return d.result(t, "status", r.ID)
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("run %s still runs a minute after the attach", r.ID)
+			t.Fatalf("run %s still runs 4 minutes after the attach", r.ID)
 		}
 	}
 }
