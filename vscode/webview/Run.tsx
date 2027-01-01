@@ -1145,6 +1145,7 @@ const MILESTONE_STATES: Record<string, string> = {
   delivering: 'Being delivered',
   ready: 'Ready to merge',
   merged: 'Merged',
+  closed: 'Closed with its report',
   skipped: 'Skipped',
   set_aside: 'Set aside',
   waiting_approval: 'Waits for approval',

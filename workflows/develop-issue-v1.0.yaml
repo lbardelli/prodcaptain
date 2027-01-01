@@ -131,18 +131,22 @@ steps:
     with:
       issue: "{{issue}}"
       title: "{{fetched.title}}"
+    capture: committed
 
   - id: push
     builtin: deliver.push
+    skip_if: "{{committed.result}} == nochange"
 
   - id: pr
     builtin: deliver.pr
+    skip_if: "{{committed.result}} == nochange"
     with:
       issue: "{{issue}}"
       title: "{{fetched.title}}"
     capture: opened
 
   - id: review
+    skip_if: "{{committed.result}} == nochange"
     workflow: review-cycle-v1.0.yaml
     params:
       issue: "{{issue}}"
@@ -150,10 +154,12 @@ steps:
 
   - id: readiness
     builtin: review.readiness
+    skip_if: "{{committed.result}} == nochange"
     capture: ready
 
   - id: ready-comment
     builtin: comment.post
+    skip_if: "{{committed.result}} == nochange"
     with:
       pr: "{{opened.number}}"
       body: "{{ready.comment}}"

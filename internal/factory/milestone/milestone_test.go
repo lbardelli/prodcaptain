@@ -18,6 +18,7 @@ import (
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/criteria"
+	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/factory/secretscan"
@@ -216,7 +217,9 @@ func (c *fakeChildren) Drive(ctx context.Context, dir string) (runs.Info, error)
 	if c.drive != nil {
 		info = c.drive(ctx, dir, n)
 	}
-	if info.Status == runs.Completed {
+	// A closeout that found no change has no readiness record: its delivery
+	// ledger records the issue it closed with its report (#71).
+	if l, err := deliver.ReadLedger(dir); info.Status == runs.Completed && (err != nil || l.Closed == nil) {
 		ready(c.t, dir, 5, head)
 	}
 	c.mu.Lock()
@@ -1470,6 +1473,63 @@ func TestThreeInARow(t *testing.T) {
 	}
 	if res := deliver(9, failing); res.Outcome.Status != steps.StatusOK || f.ledger(t).InARow != 1 {
 		t.Errorf("#9 after the resume = %+v, in a row %d; want ok, the first of three", res.Outcome, f.ledger(t).InARow)
+	}
+}
+
+// TestCloseoutWithNoChangeIsDelivered: a closeout child that completes with no
+// change, its issue closed with its report and no pull request (J3.7, #71),
+// is delivered as closed (J3b.2): it is never set aside, is given no next
+// action, and starts the count of issues set aside in a row again, so two set
+// aside around it never make three. milestone.merge has nothing to merge.
+func TestCloseoutWithNoChangeIsDelivered(t *testing.T) {
+	f := newFixture(t, "", nil)
+	gittest.Git(t, f.worktree, "push", "-q", "origin", "main:refs/heads/"+rcStage6)
+	f.gh.On(t, "api --include repos/o/r/issues/", ok(`{"state": "open"}`))
+	failing := func(context.Context, string, int) runs.Info { return runs.Info{Status: runs.Failed, Reason: "boom"} }
+	closed := func(_ context.Context, dir string, _ int) runs.Info {
+		write(t, filepath.Join(dir, deliver.LedgerFile), `{"commits": [], "comments": [],
+  "closed": {"issue": 3, "report": {"marker": "<!-- factory:child-3:report -->", "id": 9, "url": "https://github.com/o/r/issues/3#issuecomment-9"}}}`)
+		return runs.Info{Status: runs.Completed}
+	}
+	deliverIssue := func(issue int, drive func(context.Context, string, int) runs.Info) steps.Result {
+		t.Helper()
+		led := f.ledger(t)
+		led.Repo, led.Milestone = "o/r", Milestone{Number: 6}
+		led.Items = append(led.Items, Item{Issue: issue, Title: fmt.Sprintf("Issue %d", issue), State: StateDelivering})
+		f.setLedger(t, led)
+		f.children.drive = drive
+		res, err := f.call(t, context.Background(), DeliverName, map[string]string{"issue": fmt.Sprint(issue)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	for _, issue := range []int{1, 2} {
+		if res := deliverIssue(issue, failing); res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("#%d = %+v, want ok", issue, res.Outcome)
+		}
+	}
+	res := deliverIssue(3, closed)
+	if res.Outcome.Status != steps.StatusOK || res.Captures["state"] != StateClosed {
+		t.Fatalf("the closeout = %+v, %v; want ok, closed", res.Outcome, res.Captures)
+	}
+	led := f.ledger(t)
+	it := led.Items[2]
+	if it.State != StateClosed || it.Next != "" || it.PR != nil || !strings.Contains(it.Reason, "https://github.com/o/r/issues/3#issuecomment-9") {
+		t.Errorf("#3 = %+v; want closed, with its report in the reason, no pull request and no next action", it)
+	}
+	if led.InARow != 0 {
+		t.Errorf("in a row after the closeout = %d, want 0", led.InARow)
+	}
+	if slices.Contains(f.children.abandoned, "child-3") {
+		t.Errorf("abandoned %v; want child-3 left as it completed", f.children.abandoned)
+	}
+	merged, err := f.call(t, context.Background(), MergeName, map[string]string{"issue": "3"})
+	if err != nil || merged.Outcome.Status != steps.StatusOK || merged.Captures["merged"] != "false" {
+		t.Errorf("merge of the closeout = %+v, %v; want ok, nothing merged", merged, err)
+	}
+	if res := deliverIssue(4, failing); res.Outcome.Status != steps.StatusOK || f.ledger(t).InARow != 1 {
+		t.Errorf("#4 after the closeout = %+v, in a row %d; want ok, the first of three", res.Outcome, f.ledger(t).InARow)
 	}
 }
 

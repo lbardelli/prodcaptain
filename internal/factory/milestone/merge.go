@@ -90,7 +90,7 @@ func ApproveMergeCommand(pr int) string {
 //
 // It reads the pull request first: one merged already, by the runner or by
 // hand, is recorded and not merged again (P15), so a resume never merges
-// twice. A skipped, set-aside or waiting issue has nothing to merge. With:
+// twice. A skipped, set-aside, waiting or closed issue has nothing to merge. With:
 // issue. Captures: issue, state, pr and merged.
 func (m *milestoneRun) merge(ctx context.Context) (steps.Result, error) {
 	it, err := m.picked()
@@ -101,7 +101,7 @@ func (m *milestoneRun) merge(ctx context.Context) (steps.Result, error) {
 	switch it.State {
 	case StateMerged:
 		return itemResult(it, map[string]string{"merged": "true"}), nil
-	case StateSkipped, StateSetAside, StateWaitingApproval:
+	case StateSkipped, StateSetAside, StateWaitingApproval, StateClosed:
 		return itemResult(it, notMerged), nil
 	case StateDelivering:
 		return steps.Result{}, fmt.Errorf("#%d is not delivered yet: milestone.deliver comes first", it.Issue)

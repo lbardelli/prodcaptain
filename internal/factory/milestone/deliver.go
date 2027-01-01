@@ -15,6 +15,7 @@ import (
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/profile"
@@ -383,9 +384,19 @@ func (m *milestoneRun) after(ctx context.Context, it *Item) (steps.Result, error
 }
 
 // completed records what the completed child delivered: its pull request, at
-// the head its readiness approved. An issue closed on GitHub meanwhile stops
-// the run, unless its pull request is merged.
+// the head its readiness approved; or, for a closeout that found no change to
+// make, the issue it closed with its report (#71). An issue closed on GitHub
+// meanwhile stops the run, unless its pull request is merged.
 func (m *milestoneRun) completed(ctx context.Context, it *Item, dir string) (steps.Result, error) {
+	if l, err := deliver.ReadLedger(dir); err == nil && l.Closed != nil && l.Closed.Issue == it.Issue && l.PR == nil {
+		it.State, it.Next = StateClosed, ""
+		it.Reason = fmt.Sprintf("the run %s found no change to make, so it opened no pull request: it closed #%d with its report, %s", it.Child, it.Issue, l.Closed.Report.URL)
+		m.ledger.InARow = 0
+		if err := m.save(); err != nil {
+			return steps.Result{}, err
+		}
+		return m.after(ctx, it)
+	}
 	ready, err := readReadiness(dir)
 	if err != nil {
 		return m.setAside(ctx, it, dir, false,

@@ -85,6 +85,10 @@ const (
 	StateReady = "ready"
 	// StateMerged is an issue whose pull request is merged.
 	StateMerged = "merged"
+	// StateClosed is a docs or tests closeout whose child run found no change
+	// to make: it commented its report on the issue and closed it, with no
+	// pull request (J3.7, #71). It is delivered.
+	StateClosed = "closed"
 	// StateSkipped is an issue whose child run was abandoned: the run goes on
 	// without it.
 	StateSkipped = "skipped"
