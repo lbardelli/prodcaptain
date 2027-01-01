@@ -1,17 +1,18 @@
 package doctor
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
-	"os/exec"
+	"path"
 	"slices"
 	"strings"
 	"sync"
+
+	"gopkg.in/yaml.v3"
 
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/profile"
@@ -299,7 +300,7 @@ func VariableConfirm(repo, mode string) *Confirm {
 // requests, without which Local CI has nothing to replace; the Actions
 // variable profile.LocalCIVariable set to local, which the workflow reads to
 // leave the jobs ProdCaptain ran on the Mac to it; a workflow on
-// origin/<base> that reads the commit status profile.LocalCIContext, so the
+// origin/<base> that runs on pull requests and reads the commit status profile.LocalCIContext, so the
 // base branch's required check passes only on a passing local result for the
 // pull request's head; and a ruleset that requires a status check on the
 // base branch, whose absence is a warning. It changes nothing.
@@ -313,11 +314,12 @@ func RepositorySteps(ctx context.Context, e Env, p *profile.Profile) []CIStep {
 	}
 	guide := "the user guide's Local CI setup"
 
-	switch found, err := workflowReads(p.Worktree, base, "pull_request"); {
+	workflows, err := pullRequestWorkflows(p.Worktree, base)
+	switch {
 	case err != nil:
 		return []CIStep{{ID: StepWorkflow, Status: StepMissing, Message: fmt.Sprintf("cannot read the workflows of origin/%s: %v", base, err),
 			Fix: "fetch it with git fetch origin " + base + " in " + p.Worktree}}
-	case !found:
+	case len(workflows) == 0:
 		return []CIStep{{
 			ID:     StepWorkflow,
 			Status: StepMissing,
@@ -349,22 +351,27 @@ func RepositorySteps(ctx context.Context, e Env, p *profile.Profile) []CIStep {
 		steps = append(steps, CIStep{ID: StepVariable, Status: StepDone, Message: fmt.Sprintf("the Actions variable %s of %s is %s", profile.LocalCIVariable, repo, profile.CILocal)})
 	}
 
-	switch found, err := workflowReads(p.Worktree, base, profile.LocalCIContext); {
-	case err != nil:
-		steps = append(steps, CIStep{ID: StepGate, Status: StepMissing, Message: fmt.Sprintf("cannot read the workflows of origin/%s: %v", base, err),
-			Fix: "fetch it with git fetch origin " + base + " in " + p.Worktree})
-	case !found:
+	// The gate counts only in a workflow that runs on pull requests: the text anywhere else gates nothing.
+	var gated []string
+	for file, text := range workflows {
+		if strings.Contains(text, profile.LocalCIContext) {
+			gated = append(gated, file)
+		}
+	}
+	slices.Sort(gated)
+	switch {
+	case len(gated) == 0:
 		steps = append(steps, CIStep{
 			ID:     StepGate,
 			Status: StepMissing,
-			Message: fmt.Sprintf("no workflow on origin/%s reads ProdCaptain's local result, the commit status %s, so the base branch's checks can't accept it; "+
+			Message: fmt.Sprintf("no workflow on origin/%s that runs on pull requests reads ProdCaptain's local result, the commit status %s, so the base branch's checks can't accept it; "+
 				"adding the gate takes a pull request into %s", base, profile.LocalCIContext, base),
 			Fix:         fmt.Sprintf("add the Local CI gate to the repository's workflow as %s shows, merge it into %s, then git fetch origin %s", guide, base, base),
 			PullRequest: true,
 			Text:        LocalCIGate,
 		})
 	default:
-		steps = append(steps, CIStep{ID: StepGate, Status: StepDone, Message: fmt.Sprintf("a workflow on origin/%s reads the commit status %s", base, profile.LocalCIContext)})
+		steps = append(steps, CIStep{ID: StepGate, Status: StepDone, Message: fmt.Sprintf("%s on origin/%s runs on pull requests and reads the commit status %s", gated[0], base, profile.LocalCIContext)})
 	}
 
 	rules, err := readRules(ctx, e, p, repo, base)
@@ -406,18 +413,25 @@ const LocalCIGate = `# In each job whose checks are the profile's required check
       statuses: read
     steps:
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          # Each job by its name, one line each: those with the condition above in ON_MAC, every other job in ON_GITHUB.
+          ON_MAC: >-
+            ${{ needs.<job with the condition>.result }}
+          ON_GITHUB: >-
+            ${{ needs.<every other job>.result }}
           LOCAL: ${{ vars.PRODCAPTAIN_CI == 'local' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          for result in $RESULTS; do
+          for result in $ON_MAC; do
             case "$result" in
               success) ;;
               skipped) test "$LOCAL" = true ;;
               *) exit 1 ;;
             esac
+          done
+          for result in $ON_GITHUB; do
+            test "$result" = success
           done
           if [ "$LOCAL" != true ]; then
             exit
@@ -431,9 +445,11 @@ const LocalCIGate = `# In each job whose checks are the profile's required check
 `
 
 // SetVariable sets the Actions variable profile.LocalCIVariable of p's
-// repository repo for mode: local sets it to local, hosted deletes it, and a
-// variable that is already gone is deleted. It changes the repository on
-// GitHub: only the operator's confirmed command calls it.
+// repository repo for mode: local sets it to local, hosted deletes it. A
+// deletion GitHub answers with 404 is done only when a read of the
+// repository's variables shows it gone, as 404 is also GitHub's answer for a
+// repository the token can't see. It changes the repository on GitHub: only
+// the operator's confirmed command calls it.
 func SetVariable(ctx context.Context, e Env, p *profile.Profile, repo, mode string) error {
 	gh := ghx.Client{Dir: p.Worktree, Env: childEnv(e)}
 	if mode == profile.CILocal {
@@ -443,7 +459,10 @@ func SetVariable(ctx context.Context, e Env, p *profile.Profile, repo, mode stri
 	_, err := gh.Write(ctx, "variable", "delete", profile.LocalCIVariable, "--repo", repo)
 	var ce *ghx.CommandError
 	if errors.As(err, &ce) && strings.Contains(ce.Message(), "HTTP 404") {
-		return nil
+		vars, readErr := readVariables(ctx, e, p, repo)
+		if readErr == nil && !slices.ContainsFunc(vars, func(v variable) bool { return v.Name == profile.LocalCIVariable }) {
+			return nil
+		}
 	}
 	return err
 }
@@ -502,19 +521,50 @@ func hasRule(rules []branchRule, kind string) bool {
 	return false
 }
 
-// workflowReads reports whether a workflow file on origin/<base> in the
-// checkout dir names text, as git last fetched it.
-func workflowReads(dir, base, text string) (bool, error) {
-	cmd := gitCommand(dir, "", "grep", "-q", "-F", "-e", text, "refs/remotes/origin/"+base, "--", ".github/workflows")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.As(err, &exit) && exit.ExitCode() == 1 && stderr.Len() == 0:
-		return false, nil
+// pullRequestWorkflows are the workflow files on origin/<base> in the
+// checkout dir, as git last fetched it, whose on: triggers include
+// pull_request, each by its path with its text. GitHub runs only the YAML
+// files right in .github/workflows, and one that isn't valid YAML runs on
+// nothing.
+func pullRequestWorkflows(dir, base string) (map[string]string, error) {
+	ref := "refs/remotes/origin/" + base
+	files, err := gitOutput(dir, "", "ls-tree", "--name-only", ref, "--", ".github/workflows/")
+	if err != nil {
+		return nil, err
 	}
-	return false, gitError("grep", stderr.String(), err)
+	found := map[string]string{}
+	for _, file := range strings.Fields(files) {
+		if ext := path.Ext(file); ext != ".yml" && ext != ".yaml" {
+			continue
+		}
+		text, err := gitOutput(dir, "", "show", ref+":"+file)
+		if err != nil {
+			return nil, err
+		}
+		var doc struct {
+			On yaml.Node `yaml:"on"`
+		}
+		if yaml.Unmarshal([]byte(text), &doc) == nil && triggers(&doc.On, "pull_request") {
+			found[file] = text
+		}
+	}
+	return found, nil
+}
+
+// triggers reports whether a workflow's on: value names event, in any of its
+// forms: one event, a list of them, or a map from each to its filters.
+func triggers(on *yaml.Node, event string) bool {
+	switch on.Kind {
+	case yaml.ScalarNode:
+		return on.Value == event
+	case yaml.SequenceNode:
+		return slices.ContainsFunc(on.Content, func(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.Value == event })
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(on.Content); i += 2 {
+			if on.Content[i].Value == event {
+				return true
+			}
+		}
+	}
+	return false
 }

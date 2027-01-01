@@ -163,6 +163,15 @@ func TestChoosingCIModeReadsEachProjectsSetup(t *testing.T) {
 	if w := writes(); d.Error != nil || !slices.Equal(w, []string{"variable set PRODCAPTAIN_CI --repo o/alpha --body local"}) {
 		t.Errorf("ci variable local, confirmed: %+v; want the variable set on o/alpha only, got %q", d.Error, w)
 	}
+	// An empty --profile= names no project: refused, and the open folder's project keeps its permissions.
+	if d, _ = cli(alpha, "setup", "--allow=hosted_ci", "--profile="); d.Error == nil || d.Error.Kind != KindInvalidInput || !strings.Contains(d.Error.Message, "--profile= names no profile") {
+		t.Errorf("setup --allow=hosted_ci --profile= in alpha's folder: %+v; want it refused, naming the empty --profile=", d.Error)
+	}
+	if alphaProfile, _ := profile.Load(home, "alpha"); alphaProfile != nil {
+		if perm, _ := alphaProfile.Permissions(); perm.Allows(profile.UseHostedCI) {
+			t.Errorf("the open folder's project alpha after setup --allow=hosted_ci --profile=: hosted_ci allowed; want it unchanged")
+		}
+	}
 	// hosted_ci, for a project that is not the open folder's.
 	if d, _ = cli(alpha, "setup", "--allow=hosted_ci", "--profile=gamma"); d.Error != nil {
 		t.Fatalf("setup --allow=hosted_ci --profile=gamma: %+v", d.Error)
@@ -176,7 +185,7 @@ func TestChoosingCIModeReadsEachProjectsSetup(t *testing.T) {
 	}
 	if alphaProfile, _ := profile.Load(home, "alpha"); alphaProfile != nil {
 		if perm, _ := alphaProfile.Permissions(); perm.Allows(profile.UseHostedCI) {
-			t.Errorf("the open folder's project alpha: hosted_ci allowed; want only beta changed")
+			t.Errorf("the open folder's project alpha: hosted_ci allowed; want only gamma changed")
 		}
 	}
 	if d, _ = cli(home, "setup", "--profile=gamma", "--diagnose"); d.Error == nil || d.Error.Kind != KindInvalidInput {
@@ -221,11 +230,25 @@ func TestChoosingCIModeReadsEachProjectsSetup(t *testing.T) {
 		"ci.mode = local\n",
 		"In Local CI, every pull request from the repository's own branches waits for a passing local result",
 		"project alpha (o/alpha): Local CI is not ready\n",
-		"  missing: no workflow on origin/main reads ProdCaptain's local result",
+		"  missing: no workflow on origin/main that runs on pull requests reads ProdCaptain's local result",
 		"    text to add, in a pull request:\n# In each job whose checks",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("config set ci.mode local printed %q; want it to hold %q", text, want)
 		}
+	}
+	// The notice comes before the change is saved, and so before the line that says it was.
+	notice := "In Local CI, every pull request from the repository's own branches waits for a passing local result"
+	if n, saved := strings.Index(text, notice), strings.Index(text, "ci.mode = local\n"); n < 0 || saved < 0 || n > saved {
+		t.Errorf("config set ci.mode local printed %q; want the notice before ci.mode = local", text)
+	}
+	// A project that drops its own mode while the settings choose Local CI is told first too.
+	_, text, _ = invoke(t, "darwin", "arm64", vars, home, "profile", "set", "ci.mode", "--profile=gamma", "--", "")
+	if n, saved := strings.Index(text, notice), strings.Index(text, "ci.mode is not set in "); n < 0 || saved < 0 || n > saved {
+		t.Errorf("profile set ci.mode \"\" for gamma, with the settings on Local CI, printed %q; want the notice before the saved line", text)
+	}
+	// Going back to GitHub-hosted CI tells nothing of Local CI.
+	if _, text, _ = invoke(t, "darwin", "arm64", vars, home, "profile", "set", "ci.mode", "--profile=gamma", "--", "hosted"); strings.Contains(text, notice) {
+		t.Errorf("profile set ci.mode hosted printed %q; want no Local CI notice", text)
 	}
 }

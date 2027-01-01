@@ -211,12 +211,28 @@ func allProfiles(home string) ([]*profile.Profile, error) {
 	return list, nil
 }
 
-// reportText prints a change of ci.mode's report: the notice, then each
-// affected project's setup.
-func (a *app) reportText(r *ciReport, all bool) {
-	if r.Notice != "" {
-		a.text("%s", r.Notice)
+// noticeFirst prints, before a ci.mode command saves value, what Local CI
+// means for the repository's pull requests, when the value makes a run use
+// it: local, or, for a project (own), no mode of its own while the settings
+// choose local. Settings asks first, with the same notice in the report.
+func (a *app) noticeFirst(home, value string, own bool) error {
+	local := value == profile.CILocal
+	if !local && own && value == "" {
+		settings, err := profile.LoadSettings(home)
+		if err != nil {
+			return profileError(err)
+		}
+		local = settings.CI.Mode == profile.CILocal
 	}
+	if local {
+		a.text("%s", doctor.LocalCINotice)
+	}
+	return nil
+}
+
+// reportText prints a change of ci.mode's report: each affected project's
+// setup. noticeFirst printed the notice before the change.
+func (a *app) reportText(r *ciReport, all bool) {
 	if all && len(r.Projects) == 0 {
 		a.text("no project takes ci.mode from your settings: each sets its own")
 	}

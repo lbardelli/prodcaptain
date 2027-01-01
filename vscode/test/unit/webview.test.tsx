@@ -1195,6 +1195,19 @@ describe('webview', function () {
           ['config', 'set', 'ci.mode', '--json', '--', 'hosted'],
           ['ci', 'variable', 'hosted', '--profile=other', '--confirm=o/other', '--json'],
         ]);
+
+        // A deletion that fails changes nothing shown; one that succeeds shows the setup it answered, with nothing left to do.
+        const card = () => m.container.querySelector('[data-scope="all"] .ci-setup[data-project="other"]');
+        const last = () => (m.posted.filter((p) => p.type === 'action').pop() as Extract<WebviewMessage, { type: 'action' }>).id;
+        const deleting = last();
+        deliver({ type: 'result', envelope: { v: 1, error: { kind: 'invalid_input', message: 'HTTP 403' } }, id: deleting });
+        assert.equal(card()?.querySelector('[data-step="variable"] button')?.textContent, 'Delete the variable');
+        click(card()!.querySelector('[data-step="variable"] button')!);
+        click(m.container.querySelector('.dialog .confirm-ci-variable')!);
+        const deleted = last();
+        deliver({ type: 'result', envelope: { v: 1, result: { project: 'other', repo: 'o/other', mode: 'hosted', ready: true, steps: [] } }, id: deleted });
+        assert.equal(card()?.querySelector('h3')?.textContent, 'other: GitHub-hosted CI');
+        assert.equal(card()?.querySelector('.ci-step') === null, true, 'no warning and no button once the variable is deleted');
       });
 
       it('says under All projects which settings the project overrides, with its value, and goes to it', () => {

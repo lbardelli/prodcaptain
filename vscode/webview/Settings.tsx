@@ -24,7 +24,7 @@
 //
 // This project's Review setup opens the project's setup view, inside
 // Settings (J1.7, issue 350): Setup.tsx.
-import { useContext, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Host } from './App';
 import type { CIReport, CISetup, CIStep, Connection, ConfigProject, ConfigView, ValueSource } from './protocol';
@@ -433,10 +433,19 @@ const STEP_WORDS: Record<CIStep['status'], string> = { done: 'Done', missing: 'M
  * One project's CI setup: Local CI ready or not ready, never simply on, and
  * each step with its status and fix. A step ProdCaptain can do has a button,
  * which asks first, in Go's words, when it changes the repository on GitHub;
- * a step that needs a pull request shows the text to add.
+ * a step that needs a pull request shows the text to add. A step's action
+ * that answers with the project's setup, as ci variable does, shows that
+ * setup until a later read of it comes in.
  */
-function CISetupCard({ setup, send }: { setup: CISetup; send?: Send }) {
+function CISetupCard({ setup: read, send }: { setup: CISetup; send?: Send }) {
+  const results = useContext(ActionResults);
   const [asking, setAsking] = useState<CIStep>();
+  const [sent, setSent] = useState<number>();
+  const answered = sent === undefined ? undefined : results.get(sent);
+  const setup = isSetupOf(answered, read.project) ? answered : read;
+  // A read that comes in after the action's answer is the later one; one that comes in before it is not.
+  useEffect(() => setSent((id) => (id !== undefined && results.has(id) ? undefined : id)), [read]);
+  const act = (argv: string[]) => setSent(send?.(argv));
   const title =
     setup.mode === 'local'
       ? `${setup.project}: Local CI is ${setup.ready ? 'ready' : 'not ready'}`
@@ -464,7 +473,7 @@ function CISetupCard({ setup, send }: { setup: CISetup; send?: Send }) {
               </>
             ) : null}
             {st.status !== 'done' && st.action && st.action.length > 0 && send ? (
-              <button className="ci-step-action" data-action={st.id} onClick={() => (st.confirm ? setAsking(st) : send(st.action!))}>
+              <button className="ci-step-action" data-action={st.id} onClick={() => (st.confirm ? setAsking(st) : act(st.action!))}>
                 {st.label ?? 'Do it'}
               </button>
             ) : null}
@@ -477,13 +486,19 @@ function CISetupCard({ setup, send }: { setup: CISetup; send?: Send }) {
           action={`ci-${asking.id}`}
           onYes={() => {
             setAsking(undefined);
-            send(asking.action!);
+            act(asking.action!);
           }}
           onKeep={() => setAsking(undefined)}
         />
       ) : null}
     </div>
   );
+}
+
+/** Whether an action's answer is the CI setup of project. */
+function isSetupOf(answer: unknown, project: string): answer is CISetup {
+  const s = answer as CISetup | undefined;
+  return typeof s === 'object' && s !== null && s.project === project && Array.isArray(s.steps) && typeof s.ready === 'boolean';
 }
 
 /** The note on a setting the open project overrides: its value there, and the way to it. */

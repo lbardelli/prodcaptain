@@ -329,6 +329,11 @@ func (a *app) profileSet(args []string) (any, error) {
 	if err != nil {
 		return nil, profileError(err)
 	}
+	if key == profile.CIModeKey {
+		if err := a.noticeFirst(home, value, true); err != nil {
+			return nil, err
+		}
+	}
 	if err := profile.SetProject(home, p, key, value); err != nil {
 		return nil, profileError(err)
 	}
@@ -423,6 +428,11 @@ func (a *app) config(args []string) (any, error) {
 		return nil, errf(KindInvalidInput, "%s", configUsage)
 	}
 	if set {
+		if args[1] == profile.CIModeKey {
+			if err := a.noticeFirst(home, args[2], false); err != nil {
+				return nil, err
+			}
+		}
 		if err := profile.Set(home, args[1], args[2]); err != nil {
 			return nil, profileError(err)
 		}

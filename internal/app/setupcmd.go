@@ -117,7 +117,10 @@ func (a *app) setupCommand(args []string) (any, error) {
 		case strings.HasPrefix(s, "--profile="):
 			// Another project's permission, as Settings' Local CI setup
 			// allows hosted_ci for each project it lists (#81).
-			profileID = strings.TrimPrefix(s, "--profile=")
+			// An empty ID names no profile: it never falls back to the open one.
+			if profileID = strings.TrimPrefix(s, "--profile="); profileID == "" {
+				return nil, errf(KindInvalidInput, "--profile= names no profile: give its id, as in --profile=<id>\n%s", setupUsage)
+			}
 		case strings.HasPrefix(s, "--confirm="):
 			err = set("confirm", strings.TrimPrefix(s, "--confirm="))
 		case strings.HasPrefix(s, "--allow="):

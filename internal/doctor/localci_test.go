@@ -142,7 +142,7 @@ func TestLocalCICheckNamesTheMissingSetup(t *testing.T) {
 	setupFixes := []string{"gh variable set PRODCAPTAIN_CI --repo o/r --body local", "add the Local CI gate to the repository's workflow"}
 	out := preflight(unset, localRun)
 	if out.Status != steps.StatusBlocked || !strings.Contains(out.Reason, LocalCICheck+": project demo: the Actions variable PRODCAPTAIN_CI of o/r is not local") ||
-		!strings.Contains(out.Reason, "no workflow on origin/main reads ProdCaptain's local result") {
+		!strings.Contains(out.Reason, "no workflow on origin/main that runs on pull requests reads ProdCaptain's local result") {
 		t.Errorf("a local run's preflight with no setup: %+v; want it blocked by %s, naming the variable and the workflow", out, LocalCICheck)
 	}
 	for _, fix := range setupFixes {
@@ -196,9 +196,9 @@ func TestSetupForNamesEachStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	e := testEnv(t, os.Getenv("PATH"))
-	project := func(id, workflow, permissions string) *profile.Profile {
+	files := func(id string, workflows map[string]string, permissions string) *profile.Profile {
 		t.Helper()
-		root := gitTree(t, map[string]string{".github/workflows/ci.yml": workflow}, nil)
+		root := gitTree(t, workflows, nil)
 		git(t, root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "c")
 		git(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
 		write(t, e.Home, map[string]string{"projects/" + id + ".json": `{"version": 1, "id": "` + id + `", "worktree": ` + strconv.Quote(root) +
@@ -210,6 +210,10 @@ func TestSetupForNamesEachStep(t *testing.T) {
 		}
 		return p
 	}
+	project := func(id, workflow, permissions string) *profile.Profile {
+		t.Helper()
+		return files(id, map[string]string{".github/workflows/ci.yml": workflow}, permissions)
+	}
 	gated := "on: pull_request\n# reads " + profile.LocalCIContext + "\n"
 	allowed := `, "permissions": {"uses": ["hosted_ci"]}`
 	gh := ghtest.New(t)
@@ -219,6 +223,14 @@ func TestSetupForNamesEachStep(t *testing.T) {
 	gh.On(t, "variable list --repo o/gone", ghtest.Reply{Stdout: `[]`})
 	gh.On(t, "api --include repos/o/ready/rules/branches/main", ghtest.Reply{Stdout: `[{"type": "required_status_checks"}]`})
 	gh.On(t, "api --include repos/o/nothing/rules/branches/main", ghtest.Reply{Stdout: `[]`})
+	for _, id := range []string{"novar", "nogate", "split", "forms"} {
+		variables := `[{"name": "PRODCAPTAIN_CI", "value": "local"}]`
+		if id == "novar" {
+			variables = `[]`
+		}
+		gh.On(t, "variable list --repo o/"+id, ghtest.Reply{Stdout: variables})
+		gh.On(t, "api --include repos/o/"+id+"/rules/branches/main", ghtest.Reply{Stdout: `[{"type": "required_status_checks"}]`})
+	}
 	env := withGH(e, gh)
 	steps := func(s CISetup) map[string]CIStep {
 		out := map[string]CIStep{}
@@ -268,7 +280,40 @@ func TestSetupForNamesEachStep(t *testing.T) {
 		t.Errorf("the repository set up, hosted_ci not allowed: %+v; want not ready, naming hosted_ci", s)
 	}
 
-	noWorkflow := SetupFor(ctx, env, project("none", "on: push\n", allowed), profile.CILocal)
+	// One step missing and every other done: not ready, naming that step alone.
+	missing := func(s CISetup) []string {
+		var out []string
+		for _, st := range s.Steps {
+			if st.Status != StepDone {
+				out = append(out, st.ID+" "+st.Status)
+			}
+		}
+		return out
+	}
+	if s := SetupFor(ctx, env, project("novar", gated, allowed), profile.CILocal); s.Ready || !slices.Equal(missing(s), []string{"variable missing"}) {
+		t.Errorf("only the variable missing: %+v; want not ready, with the variable alone missing", s)
+	}
+	if s := SetupFor(ctx, env, project("nogate", "on: [push, pull_request]\n", allowed), profile.CILocal); s.Ready || !slices.Equal(missing(s), []string{"gate missing"}) {
+		t.Errorf("only the gate missing: %+v; want not ready, with the gate alone missing", s)
+	}
+	// The gate counts only in a workflow that runs on pull requests.
+	split := files("split", map[string]string{
+		".github/workflows/ci.yml":     "on: pull_request\njobs: {}\n",
+		".github/workflows/status.yml": "on: push\n# reads " + profile.LocalCIContext + " on pull_request\n",
+	}, allowed)
+	if s := SetupFor(ctx, env, split, profile.CILocal); s.Ready || !slices.Equal(missing(s), []string{"gate missing"}) {
+		t.Errorf("the gate in a workflow that runs only on push, next to an ungated one on pull requests: %+v; want the gate missing", s)
+	}
+	// on: as a map of events to their filters, in a .yaml file.
+	forms := files("forms", map[string]string{
+		".github/workflows/ci.yaml": "on:\n  push:\n  pull_request:\n    branches: [main]\n# reads " + profile.LocalCIContext + "\n",
+	}, allowed)
+	if s := SetupFor(ctx, env, forms, profile.CILocal); !s.Ready || !strings.Contains(steps(s)[StepGate].Message, ".github/workflows/ci.yaml on origin/main runs on pull requests") {
+		t.Errorf("a workflow whose on: is a map naming pull_request, with the gate: %+v; want ready, naming the file", s)
+	}
+
+	// pull_request_target, and pull_request named only in a comment or an expression, don't run the workflow on pull requests.
+	noWorkflow := SetupFor(ctx, env, project("none", "on: [push, pull_request_target]\n# if: github.event.pull_request, on: pull_request\n", allowed), profile.CILocal)
 	if noWorkflow.Ready || len(noWorkflow.Steps) != 1 || noWorkflow.Steps[0].ID != StepWorkflow ||
 		!strings.Contains(noWorkflow.Steps[0].Message, "Local CI has no hosted job to replace in o/none") ||
 		!strings.Contains(noWorkflow.Steps[0].Message, "GitHub-hosted CI already uses only the checks ProdCaptain runs on the Mac") ||
@@ -295,6 +340,28 @@ func TestSetupForNamesEachStep(t *testing.T) {
 	for _, c := range gh.Calls(t) {
 		if args := strings.Join(c.Args, " "); !strings.HasPrefix(args, "variable list ") && !strings.HasPrefix(args, "api --include repos/o/") {
 			t.Errorf("reading the setup ran gh %s; want only reads", args)
+		}
+	}
+}
+
+// ci variable hosted deletes the variable. GitHub answers 404 both for a
+// variable that is already gone and for a repository the token can't see, so
+// a 404 is a deletion only when a read of the variables shows it gone (#81).
+func TestSetVariableDeletesOnlyWhatIsGone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	gh := ghtest.New(t)
+	notFound := ghtest.Reply{Stderr: "HTTP 404: Not Found\n", Code: 1}
+	gh.On(t, "variable delete PRODCAPTAIN_CI --repo o/deleted", ghtest.Reply{})
+	gh.On(t, "variable delete PRODCAPTAIN_CI --repo o/", notFound)
+	gh.On(t, "variable list --repo o/gone", ghtest.Reply{Stdout: `[{"name": "OTHER", "value": "x"}]`})
+	gh.On(t, "variable list --repo o/unseen", notFound)
+	gh.On(t, "variable list --repo o/still", ghtest.Reply{Stdout: `[{"name": "PRODCAPTAIN_CI", "value": "local"}]`})
+	env := withGH(testEnv(t, os.Getenv("PATH")), gh)
+	p := &profile.Profile{ID: "p", Worktree: t.TempDir()}
+	for repo, deleted := range map[string]bool{"o/deleted": true, "o/gone": true, "o/unseen": false, "o/still": false} {
+		if err := SetVariable(ctx, env, p, repo, profile.CIHosted); (err == nil) != deleted {
+			t.Errorf("deleting the variable of %s: %v; want deleted %v", repo, err, deleted)
 		}
 	}
 }
