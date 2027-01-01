@@ -77,7 +77,11 @@ args=$(printf '%%s\n' "$@")
 # own beside its child's.
 run=.prodcaptain/runs/$(printf '%%s\n' "$args" | sed -n 's/^Run: //p' | head -1)/
 if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
-  case "$args" in
+  # The contract block's role line: the skills' text names roles too.
+  role=$(printf '%%s\n' "$args" | sed -n 's/^Role: //p' | head -1)
+  case "$role:$args" in
+  # A reviewer on Claude answers with $stub/reviewer.json.
+  reviewer:*"Skill: code-review"*) answer=$(cat "$stub/reviewer.json") ;;
   *"Role: challenger"*)
     id=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/challenge/findings.json" | head -1)
     answer='{"decisions":[{"finding_id":"'$id'","decision":"accepted","rationale":"real","invariant":"a.txt says fixed","narrowed_remedy":null,"assumptions":[],"follow_ups":[]}]}'
@@ -428,8 +432,23 @@ func TestDevelopIssueWarnsOfACriterionItCantRun(t *testing.T) {
 	if warned < 0 || started < 0 || warned > started {
 		t.Errorf("the warning is event %d and the implementation's start event %d; want the warning first:\n%s", warned, started, data)
 	}
-	if launches := d.recorded(t, "launches"); !strings.Contains(launches, "Don't try the command or a variant of it") || !strings.Contains(launches, "- "+line) {
+	launches := d.recorded(t, "launches")
+	if !strings.Contains(launches, "Don't try the command or a variant of it") || !strings.Contains(launches, "- "+line) {
 		t.Errorf("the implementer was not told of the criterion:\n%s", launches)
+	}
+	// The drafter was given the issue, by its path and sha256 in the input
+	// manifest, and the commands the implementer's step grants.
+	_, drafter, _ := strings.Cut(launches, "Skill: criteria-commands")
+	drafter, _, _ = strings.Cut(drafter, "\nSkill: ")
+	issue, err := os.ReadFile(filepath.Join(r.Dir, fetch.IssueFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(issue)
+	given := "- `.prodcaptain/runs/" + r.ID + "/" + fetch.IssueFile + "` sha256:" + hex.EncodeToString(sum[:])
+	if !strings.Contains(string(issue), "Make a.txt say fixed.") || !strings.Contains(drafter, given) ||
+		!strings.Contains(drafter, "Commands the implementer can execute in its edit step") || !strings.Contains(drafter, "says-fixed") {
+		t.Errorf("the drafter's prompt lacks the issue (%s) or the implementer's commands:\n%s", given, drafter)
 	}
 
 	// The command line shows it, and the Run screen's view has it.
@@ -455,6 +474,45 @@ func TestDevelopIssueWarnsOfACriterionItCantRun(t *testing.T) {
 	}
 	if !strings.Contains(text, "1 criteria not confirmed") || !strings.Contains(text, "1. "+line+": not confirmed") {
 		t.Errorf("status doesn't list the criterion as not confirmed:\n%s", text)
+	}
+}
+
+// #68: the drafter's check of the criteria only warns, so a drafter that
+// can't run, as when its CLI is missing, holds nothing: preflight doesn't
+// check its CLI, the run warns that the criteria weren't checked, and it
+// delivers. Every other role is on Claude, and the drafter on Codex, which
+// isn't installed.
+func TestDevelopIssueGoesOnWhenTheDrafterCantRun(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	profilePath := filepath.Join(filepath.Dir(d.stub), "home", "projects", "demo.json")
+	prof, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const docs = `"context": {"docs": []},`
+	write(t, profilePath, strings.Replace(string(prof), docs, docs+` "roles": {"reviewer": {"cli": "claude"}, "drafter": {"cli": "codex"}},`, 1), 0o600)
+	if err := os.Remove(filepath.Join(d.stub, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	// The reviewer, on Claude: the finding the Codex stub gives.
+	write(t, filepath.Join(d.stub, "reviewer.json"), `{"reviewed":null,"findings":[{"id":null,"path":"a.txt","line":1,"severity":"high","evidence":"a.txt says broken","contract_ref":null,"problem":"it is broken","remedy":"say fixed twice"}],"assumptions":[],"follow_ups":[],"reported_problems":[]}`, 0o600)
+	d.phase(t, "implement", repairFixed+handoffDone("Made a.txt say it.", "[]"))
+	d.phase(t, "remediate", remediate)
+
+	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Completed, "", "", "")
+
+	if launches := d.recorded(t, "launches"); strings.Contains(launches, "Skill: criteria-commands") {
+		t.Errorf("the criteria check ran on Claude, not on the drafter's Codex:\n%s", launches)
+	}
+	status := d.result(t, "status", r.ID)
+	if c := status.CriteriaCommands; c == nil || c.Checked || !strings.Contains(c.Warning, "the acceptance criteria were not checked") {
+		t.Errorf("criteria commands = %+v; want not checked, with the warning", c)
+	}
+	if text := d.prodcaptain(t, "status", r.ID); !strings.Contains(text, "  warning: the acceptance criteria were not checked") {
+		t.Errorf("status doesn't warn that the criteria weren't checked:\n%s", text)
 	}
 }
 

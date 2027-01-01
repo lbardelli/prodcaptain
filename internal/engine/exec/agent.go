@@ -183,6 +183,22 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 
 	prefix := audit.BuildPrefix(nestingToAudit(ctx), step.ID)
 	startTime := time.Now()
+	// A read-only step's paths are resolved, and an answer an earlier attempt
+	// left removed, before anything can fail: a step that fails before its
+	// session starts, as when its CLI is missing, must not leave that answer
+	// for a later step to take as this attempt's (#68).
+	if step.ReadOnly != nil {
+		readOnly, err := resolveReadOnly(step, ctx)
+		if err != nil {
+			emitAgentFailure(ctx, prefix, startTime, "", step, err.Error(), log)
+			return OutcomeFailed, nil
+		}
+		resolved.ReadOnly = readOnly
+		if err := removeAnswers(step); err != nil {
+			emitAgentFailure(ctx, prefix, startTime, "", step, err.Error(), log)
+			return OutcomeFailed, nil
+		}
+	}
 	profile, profileErr := resolveStepProfile(step, ctx)
 	if profileErr != nil {
 		emitAgentFailure(ctx, prefix, startTime, "", step, profileErr.Error(), log)
@@ -210,15 +226,6 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 		if turn, outcome, handled = beginBox(ctx, step, prefix, startTime, log); handled {
 			return outcome, nil
 		}
-	}
-
-	if step.ReadOnly != nil {
-		readOnly, err := resolveReadOnly(step, ctx)
-		if err != nil {
-			emitAgentFailure(ctx, prefix, startTime, string(mode), step, err.Error(), log)
-			return OutcomeFailed, nil
-		}
-		resolved.ReadOnly = readOnly
 	}
 
 	intakeDelivery := newIntakeHandoffDelivery(ctx)

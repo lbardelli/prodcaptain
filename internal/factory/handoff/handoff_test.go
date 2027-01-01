@@ -204,12 +204,15 @@ func TestHandoffValidateAddsTheCriteriaFoundBefore(t *testing.T) {
 	}}
 	line := found.NotConfirmed()
 	own := strings.Replace(done, `"criteria_not_confirmed":[]`, `"criteria_not_confirmed":["The app opens on a real Mac.","`+line[1]+`"]`, 1)
+	// R1-4: the agent names a criterion the run found in words of its own.
+	named := strings.Replace(done, `"criteria_not_confirmed":[]`, `"criteria_not_confirmed":["Not run: The  DB test\npasses. It needs Docker."]`, 1)
 	for _, tc := range []struct {
 		name, doc, record string
 		found             bool
 		want              []string
 	}{
 		{"the implementation", own, "", true, []string{"The app opens on a real Mac.", line[1], line[0]}},
+		{"the agent named one in its own words", named, "", true, []string{"Not run: The  DB test\npasses. It needs Docker.", line[1]}},
 		{"a fix round", own, RoundRecord(1), true, []string{"The app opens on a real Mac.", line[1]}},
 		{"no criterion found", own, "", false, []string{"The app opens on a real Mac.", line[1]}},
 		{"blocked", blocked, "", true, []string{}},

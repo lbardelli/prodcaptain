@@ -8,9 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/schema"
@@ -46,9 +49,15 @@ type Unrunnable struct {
 }
 
 // Line is the criterion on one line, with its command and the reason, as the
-// run's warning and the criteria not confirmed give it.
+// run's warning and the criteria not confirmed give it. The command is the
+// drafter's, unchanged: one with a line break or another control character is
+// written as a Go quoted string, which keeps every character.
 func (u Unrunnable) Line() string {
-	return oneLine(u.Criterion) + ": needs `" + oneLine(u.Command) + "`, which the implementer can't execute: " + oneLine(u.Reason)
+	command := u.Command
+	if strings.ContainsFunc(command, unicode.IsControl) {
+		command = strconv.Quote(command)
+	}
+	return oneLine(u.Criterion) + ": needs `" + command + "`, which the implementer can't execute: " + oneLine(u.Reason)
 }
 
 // Commands is CommandsFile: whether the step that reads the criteria
@@ -126,8 +135,10 @@ func Register() {
 // records the criteria the answer lists in CommandsFile, and never stops the
 // run (#68):
 //
-//   - a criterion that is not, word for word, in the issue's body is left out,
-//     and the warning names it;
+//   - a criterion that is not, word for word, one of the issue's acceptance
+//     criteria is left out, and the warning names it: a whole task list item,
+//     its wrapped lines joined, when the issue has any, else text of its
+//     body. Each is recorded once, however its whitespace differs;
 //   - with no valid answer, as when its step failed or hit a usage limit, it
 //     records that the criteria were not checked, as a warning;
 //   - its ok outcome's reason is the warning, which the run's events and
@@ -193,20 +204,61 @@ func read(runDir, name string) (Commands, error) {
 	if err := json.Unmarshal(data, &issue); err != nil {
 		return c, fmt.Errorf("%s: %w", filepath.Join(runDir, issueFile), err)
 	}
+	items := checkboxItems(issue.Body)
 	body := oneLine(issue.Body)
 	var others []string
+	seen := map[string]bool{}
 	c.Checked = true
 	for _, u := range got.Criteria {
-		if !strings.Contains(body, oneLine(u.Criterion)) {
-			others = append(others, strconv.Quote(oneLine(u.Criterion)))
-			continue
+		key := oneLine(u.Criterion)
+		of := strings.Contains(body, key)
+		if len(items) > 0 {
+			of = slices.Contains(items, key)
 		}
-		c.Criteria = append(c.Criteria, u)
+		switch {
+		case !of:
+			others = append(others, strconv.Quote(key))
+		case !seen[key]:
+			// Once each, however its whitespace differs.
+			seen[key] = true
+			c.Criteria = append(c.Criteria, u)
+		}
 	}
 	if len(others) > 0 {
-		c.Warning = "left out, as not word for word in the issue: " + strings.Join(others, ", ")
+		c.Warning = "left out, as not word for word an acceptance criterion of the issue: " + strings.Join(others, ", ")
 	}
 	return c, nil
+}
+
+// checkboxItem is a task list item's first line: its marker, checked or
+// not, and its text.
+var checkboxItem = regexp.MustCompile(`^\s*[-*+]\s+\[[ xX]\]\s+(.*)$`)
+
+// listOrBlock starts a line that ends a task list item's text: another list
+// item, a heading, a fence or a quote.
+var listOrBlock = regexp.MustCompile(`^\s*(?:[-*+]\s|\d+[.)]\s|#|` + "```" + `|~~~|>)`)
+
+// checkboxItems is the acceptance criteria of an issue that has task list
+// items: each item's text, with the lines it wraps onto joined, whitespace
+// collapsed. It is nil for an issue with none.
+func checkboxItems(body string) []string {
+	var items []string
+	open := false
+	for _, line := range strings.Split(body, "\n") {
+		if m := checkboxItem.FindStringSubmatch(line); m != nil {
+			items = append(items, oneLine(m[1]))
+			open = true
+			continue
+		}
+		if strings.TrimSpace(line) == "" || listOrBlock.MatchString(line) {
+			open = false
+			continue
+		}
+		if open {
+			items[len(items)-1] = oneLine(items[len(items)-1] + " " + line)
+		}
+	}
+	return items
 }
 
 // note is what the implementer's prompt says of the criteria: each one, and
@@ -217,7 +269,8 @@ func (c Commands) note() string {
 	}
 	var s strings.Builder
 	s.WriteString("Before this step, ProdCaptain found that these acceptance criteria need a command you can't execute in this step. ")
-	s.WriteString("Don't try the command or a variant of it. ProdCaptain adds each one to `criteria_not_confirmed` itself: don't list them again. ")
+	s.WriteString("Don't try the command or a variant of it. ProdCaptain adds each one to `criteria_not_confirmed` itself, with its command and reason. ")
+	s.WriteString("The rule on a command you can't run doesn't apply to these criteria: list them in neither `criteria_not_confirmed` nor `unfixed_problems`. ")
 	s.WriteString("Still make every change the issue asks for, these criteria's included: only their verification is out of this step's reach.\n")
 	for _, u := range c.Criteria {
 		s.WriteString("- " + u.Line() + "\n")

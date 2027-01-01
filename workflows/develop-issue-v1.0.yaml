@@ -23,11 +23,13 @@ steps:
   - id: claim
     builtin: claim.take
 
+  # Not the drafter's CLI: its check of the criteria (#68) only warns, so a
+  # drafter that can't run never holds the delivery.
   - id: preflight
     builtin: preflight.run
     with:
       class: edit
-      roles: implementer,reviewer,challenger,verifier,drafter
+      roles: implementer,reviewer,challenger,verifier
       checks: gh.auth,checks.required,contracts.approved
       issue: "{{issue}}"
 

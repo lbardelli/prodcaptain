@@ -425,16 +425,20 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 // criterion the run found before the implementation to need a command the
 // implementer can't execute (criteria.CommandsFile, #68) added to its
 // criteria not confirmed, once: the run reports it as not confirmed, whatever
-// the agent listed. Without such a criterion, data is returned unchanged.
+// the agent listed. An entry of the agent's that holds the criterion's text,
+// in whatever words around it, is that criterion, so the operator records one
+// outcome for it (J3.10). Without such a criterion, data is returned
+// unchanged.
 func withUnrunnable(runDir string, data []byte, h *Handoff) ([]byte, error) {
 	c, ok, err := criteria.ReadCommands(runDir)
 	if err != nil || !ok {
 		return data, err
 	}
 	added := false
-	for _, line := range c.NotConfirmed() {
-		if !slices.ContainsFunc(h.CriteriaNotConfirmed, func(s string) bool { return flat(s) == line }) {
-			h.CriteriaNotConfirmed = append(h.CriteriaNotConfirmed, line)
+	for _, u := range c.Criteria {
+		criterion := flat(u.Criterion)
+		if !slices.ContainsFunc(h.CriteriaNotConfirmed, func(s string) bool { return strings.Contains(flat(s), criterion) }) {
+			h.CriteriaNotConfirmed = append(h.CriteriaNotConfirmed, u.Line())
 			added = true
 		}
 	}

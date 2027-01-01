@@ -1,6 +1,8 @@
 package exec
 
 import (
+	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -129,6 +131,48 @@ func TestReadOnlyStep(t *testing.T) {
 			}
 			if !os.IsNotExist(readErr) {
 				t.Errorf("a failed read-only step left an answer: %q", got)
+			}
+		})
+	}
+}
+
+// A read-only step that fails before its session starts, as when its CLI
+// can't launch or its agent has no profile, leaves no answer either: not the
+// earlier attempt's, which a later step would take as this one's (#68).
+func TestReadOnlyStepFailingBeforeItsSessionLeavesNoAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(ctx *model.ExecutionContext)
+	}{
+		{"the launch check fails", func(ctx *model.ExecutionContext) {
+			ctx.AgentLaunch = func(context.Context, string) (model.AgentLaunch, error) {
+				return model.AgentLaunch{}, errors.New("claude is not installed")
+			}
+		}},
+		{"the agent has no profile", func(ctx *model.ExecutionContext) {
+			ctx.ProfileStore = &config.Config{ActiveAgents: map[string]*config.Agent{}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step, ctx, answer := readOnlyStep(t)
+			tc.setup(ctx)
+			staged := answer + ".staged"
+			if err := os.WriteFile(staged, []byte(`{"stale":true}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runner := readOnlyRunner{tools: readOnlyTools, worktree: ctx.WorkingDir}
+
+			outcome, err := ExecuteAgentStep(step, ctx, &runner, &mockLogger{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome != OutcomeFailed || len(runner.calls) != 0 {
+				t.Fatalf("outcome %s after %d launches; want failed, and no session", outcome, len(runner.calls))
+			}
+			for _, path := range []string{answer, staged} {
+				if got, err := os.ReadFile(path); !os.IsNotExist(err) {
+					t.Errorf("the step left the earlier attempt's answer %s: %q", path, got)
+				}
 			}
 		})
 	}
