@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,9 +56,11 @@ type Item struct {
 	Finding   string
 }
 
-// Line is a criterion as the readiness comment and status list it.
+// Line is a criterion as the readiness comment and status list it. Its text
+// is joined onto one line, and spaces within it are kept: a command it
+// names, as one criteria.commands records (#68), reads as it was given.
 func (x Criterion) Line() string {
-	text := oneLine(x.Criterion)
+	text := JoinLines(x.Criterion)
 	if x.Finding != "" {
 		text += " (finding " + x.Finding + ")"
 	}
@@ -228,8 +231,17 @@ func SaveItems(home, project, repo string, issue, pr int, run string, items []It
 	for i, item := range items {
 		x := Criterion{N: i + 1, Criterion: item.Criterion, Finding: item.Finding}
 		if same {
+			// The outcome of the same criterion and finding; else of the
+			// same criterion before it gained or lost its findings' IDs, as
+			// when a moved finding names a recorded criterion (#68).
 			for _, o := range old.Criteria {
 				if o.Criterion == item.Criterion && o.Finding == item.Finding {
+					x.Outcome, x.Note, x.Recorded = o.Outcome, o.Note, o.Recorded
+				}
+			}
+			for _, o := range old.Criteria {
+				if x.Outcome == nil && o.Criterion == item.Criterion && (o.Finding == "" || item.Finding == "" || strings.HasPrefix(item.Finding, o.Finding+", ")) &&
+					!slices.ContainsFunc(items, func(y Item) bool { return y.Criterion == o.Criterion && y.Finding == o.Finding }) {
 					x.Outcome, x.Note, x.Recorded = o.Outcome, o.Note, o.Recorded
 				}
 			}
@@ -333,3 +345,13 @@ func lock(home, project string) (func(), error) {
 
 // oneLine is text on one line, its runs of white space each one space.
 func oneLine(text string) string { return strings.Join(strings.Fields(text), " ") }
+
+// lineBreaks is a line break with the whitespace around it.
+var lineBreaks = regexp.MustCompile(`[ \t]*[\r\n][\s]*`)
+
+// JoinLines is text on one line: each line break, with the whitespace around
+// it, becomes one space, and the ends are trimmed. Unlike oneLine, it keeps
+// the spaces within a line.
+func JoinLines(text string) string {
+	return strings.TrimSpace(lineBreaks.ReplaceAllString(text, " "))
+}

@@ -432,7 +432,8 @@ func replayOpen(ctx *model.ExecutionContext) bool {
 // scope. A quota failure, which ctx's step failure names, always does, even
 // on a step whose continue_on_failure or warn_on_failure tolerates other
 // failures: the run parks at the step until the limit resets (ADR-008). Only
-// a step with warn_on_quota as well makes it a warning (ADR-021).
+// a step with warn_on_quota as well makes it a warning (ADR-021). A read-only
+// step's permission violation always does, with no exception.
 func isBlockingOutcome(ctx *model.ExecutionContext, step *model.Step, outcome StepOutcome) bool {
 	if outcome == OutcomeAborted {
 		return true
@@ -440,7 +441,19 @@ func isBlockingOutcome(ctx *model.ExecutionContext, step *model.Step, outcome St
 	if quotaFailure(ctx, step, outcome) {
 		return true
 	}
+	// A read-only step that wrote always stops the scope (P7).
+	if permissionFailure(ctx, outcome) {
+		return true
+	}
 	return outcome == OutcomeFailed && !step.ContinueOnFailure && !IsWarningOutcome(step, outcome)
+}
+
+// permissionFailure reports whether a failed outcome is one ctx's step
+// failure names as a read-only step's permission violation, or a write check
+// that couldn't run: no flow control tolerates it, and no loop break or
+// repair replay goes on past it (P7).
+func permissionFailure(ctx *model.ExecutionContext, outcome StepOutcome) bool {
+	return outcome == OutcomeFailed && ctx.StepFailure.Kind == model.FailurePermission
 }
 
 // quotaFailure reports whether a failed outcome of step is one ctx's step
@@ -648,9 +661,14 @@ func AbsorbReplayFailure(ctx *model.ExecutionContext, checkStep *model.Step, fai
 	})
 
 	// A quota failure ends the cycle whatever budget is left: no further
-	// replay runs on an account that hit its usage limit (ADR-008).
-	if frame.Attempts >= frame.Budget || ctx.StepFailure.Kind == model.FailureQuota {
-		if frame.LastAttemptCrashed && frame.LastCrashPrefix != "" {
+	// replay runs on an account that hit its usage limit (ADR-008). A
+	// read-only step's write ends it too, with its kind kept: no replay runs
+	// again past the write (P7).
+	violated := ctx.StepFailure.Kind == model.FailurePermission
+	if frame.Attempts >= frame.Budget || ctx.StepFailure.Kind == model.FailureQuota || violated {
+		if violated {
+			// Kept: the run fails on the write, never on the budget.
+		} else if frame.LastAttemptCrashed && frame.LastCrashPrefix != "" {
 			ctx.StepFailure = model.CrashFailure(ctx.Crashes.FindPrefix(frame.LastCrashPrefix))
 		} else {
 			ctx.StepFailure = model.StepFailure{Kind: model.FailureStep}

@@ -77,7 +77,11 @@ args=$(printf '%%s\n' "$@")
 # own beside its child's.
 run=.prodcaptain/runs/$(printf '%%s\n' "$args" | sed -n 's/^Run: //p' | head -1)/
 if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
-  case "$args" in
+  # The contract block's role line: the skills' text names roles too.
+  role=$(printf '%%s\n' "$args" | sed -n 's/^Role: //p' | head -1)
+  case "$role:$args" in
+  # A reviewer on Claude answers with $stub/reviewer.json.
+  reviewer:*"Skill: code-review"*) answer=$(cat "$stub/reviewer.json") ;;
   *"Role: challenger"*)
     id=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/challenge/findings.json" | head -1)
     answer='{"decisions":[{"finding_id":"'$id'","decision":"accepted","rationale":"real","invariant":"a.txt says fixed","narrowed_remedy":null,"assumptions":[],"follow_ups":[]}]}'
@@ -87,8 +91,17 @@ if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
     n=$(ls -d "$run"verify-* | sed 's/.*verify-//' | sort -n | tail -1)
     id=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/verify-$n/accepted.json" | head -1)
     shas=$(printf '%%s\n' "$args" | sed -n 's/.*Return baseline_sha \([0-9a-f]*\), head_sha \([0-9a-f]*\),.*/\1 \2/p' | head -1)
-    answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$id'","verdict":"resolved","evidence":"a.txt holds on every path","criterion":null}],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}' ;;
+    answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$id'","verdict":"resolved","evidence":"a.txt holds on every path","criterion":null}],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}'
+    # $stub/verifier.sh may change the verdict.
+    [ -e "$stub/verifier.sh" ] && . "$stub/verifier.sh" ;;
   *"Skill: implementation-plan-review"*) answer=$(cat "$stub/plan-review.json") ;;
+  # #68: the criteria that need a command the implementer can't execute;
+  # none unless $stub/criteria-commands.json lists some.
+  *"Skill: criteria-commands"*)
+    answer='{"criteria":[]}'
+    [ -e "$stub/criteria-commands.json" ] && answer=$(cat "$stub/criteria-commands.json")
+    # $stub/criteria-commands.sh may do more, as in writing a file.
+    [ -e "$stub/criteria-commands.sh" ] && . "$stub/criteria-commands.sh" ;;
   *) answer=$(cat "$stub/drafter.json") ;;
   esac
   echo '{"type":"system","subtype":"init","session_id":"ro","tools":["Read","Grep","Glob","StructuredOutput"]}'
@@ -303,8 +316,8 @@ func TestDevelopIssue(t *testing.T) {
 	if !strings.Contains(launches, "--resume\n") {
 		t.Errorf("the repair started a new session; want it to resume the implementer's:\n%s", launches)
 	}
-	if n := strings.Count(launches, "--json-schema\n"); n != 2 {
-		t.Errorf("%d read-only Claude launches, want the challenger's and the verifier's", n)
+	if n := strings.Count(launches, "--json-schema\n"); n != 3 {
+		t.Errorf("%d read-only Claude launches, want the criteria check's, the challenger's and the verifier's", n)
 	}
 	if codex := d.recorded(t, "codex-launches"); !strings.Contains(codex, "--ephemeral\n") || !strings.Contains(codex, "--output-schema\n") {
 		t.Errorf("the reviewer ran without the read-only transport:\n%s", codex)
@@ -342,9 +355,18 @@ func TestDevelopIssue(t *testing.T) {
 		t.Errorf("comments = %q, want the remediation's, then the readiness", posts)
 	}
 
-	s := d.result(t, "status", r.ID).Summary
+	status := d.result(t, "status", r.ID)
+	s := status.Summary
 	if s == nil || s.PR == nil || s.PR.Number != 12 || s.HeadSHA == nil || *s.HeadSHA != head || len(s.UnresolvedIDs) != 0 {
 		t.Errorf("summary = %+v, want PR #12 at %s with nothing unresolved", s, head)
+	}
+	// #68: the criteria were checked before the implementation, and none
+	// needs a command the implementer can't execute: no warning.
+	if c := status.CriteriaCommands; c == nil || !c.Checked || len(c.Criteria) != 0 || c.Warning != "" {
+		t.Errorf("criteria commands = %+v, want checked, with none", c)
+	}
+	if text := d.prodcaptain(t, "status", r.ID); strings.Contains(text, "warning:") {
+		t.Errorf("status warns of a run with no criterion it can't run:\n%s", text)
 	}
 	if owner := d.claimedBy(t); owner != "" {
 		t.Errorf("the completed run left the worktree claimed by %s", owner)
@@ -362,6 +384,245 @@ func TestDevelopIssue(t *testing.T) {
 		if !slices.ContainsFunc(writes, func(s string) bool { return strings.HasPrefix(s, w) }) {
 			t.Errorf("no write %q was recorded; writes:\n%s", w, strings.Join(writes, "\n"))
 		}
+	}
+}
+
+// #68: before the implementer makes any edit, the run reports each
+// acceptance criterion that needs a command it can't execute, with the
+// command and the reason, in its events, its status and the implementer's
+// prompt. It then goes on without waiting for the operator, and delivers the
+// criterion as not confirmed: the pull request names the issue as Part of #7,
+// and the criterion waits for its outcome. TestDevelopIssue is the run with no
+// such criterion.
+func TestDevelopIssueWarnsOfACriterionItCantRun(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	const command = `printf 'x' > /tmp/o.yml && docker compose -f /tmp/o.yml run --rm app`
+	write(t, filepath.Join(d.stub, "criteria-commands.json"),
+		`{"criteria":[{"criterion":"Make a.txt say fixed.","command":"`+strings.ReplaceAll(command, `"`, `\"`)+`","reason":"No check or task runs it, and the project has no runtime."}]}`, 0o600)
+	d.phase(t, "implement", repairFixed+handoffDone("Made a.txt say it.", "[]"))
+	d.phase(t, "remediate", remediate)
+
+	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Completed, "", "", "")
+
+	line := "Make a.txt say fixed.: needs `" + command + "`, which the implementer can't execute: No check or task runs it, and the project has no runtime."
+	// Reported before the implementer started: the warning is in the events
+	// before the implement step's start.
+	data, err := os.ReadFile(filepath.Join(r.Dir, audit.EventsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	warned, started := -1, -1
+	for i, raw := range bytes.Split(data, []byte("\n")) {
+		var e struct {
+			Type string         `json:"type"`
+			Path []string       `json:"path"`
+			Data map[string]any `json:"data"`
+		}
+		if json.Unmarshal(raw, &e) != nil {
+			continue
+		}
+		reason, _ := e.Data["reason"].(string)
+		step := strings.Join(e.Path, "/")
+		switch {
+		case e.Type == string(audit.EventStepEnd) && step == "unrunnable" && strings.Contains(reason, "warning: 1 acceptance criterion needs a command the implementer can't execute") && strings.Contains(reason, line):
+			warned = i
+		case e.Type == string(audit.EventStepStart) && step == "implement" && started < 0:
+			started = i
+		}
+	}
+	if warned < 0 || started < 0 || warned > started {
+		t.Errorf("the warning is event %d and the implementation's start event %d; want the warning first:\n%s", warned, started, data)
+	}
+	launches := d.recorded(t, "launches")
+	if !strings.Contains(launches, "Don't try the command or a variant of it") || !strings.Contains(launches, "- "+line) {
+		t.Errorf("the implementer was not told of the criterion:\n%s", launches)
+	}
+	// The drafter was given the issue, by its path and sha256 in the input
+	// manifest, and the commands the implementer's step grants.
+	_, drafter, _ := strings.Cut(launches, "Skill: criteria-commands")
+	drafter, _, _ = strings.Cut(drafter, "\nSkill: ")
+	issue, err := os.ReadFile(filepath.Join(r.Dir, fetch.IssueFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(issue)
+	given := "- `.prodcaptain/runs/" + r.ID + "/" + fetch.IssueFile + "` sha256:" + hex.EncodeToString(sum[:])
+	// The command section itself lists the registered check: the profile,
+	// which the block holds too, names it elsewhere (R2-4).
+	_, section, _ := strings.Cut(drafter, "Commands the implementer can execute in its edit step")
+	section, _, _ = strings.Cut(section, "Tool and output rules:")
+	if !strings.Contains(string(issue), "Make a.txt say fixed.") || !strings.Contains(drafter, given) ||
+		!strings.Contains(section, "- Each registered check, with `prodcaptain check <id>`") || !strings.Contains(section, ": says-fixed.\n") {
+		t.Errorf("the drafter's prompt lacks the issue (%s) or the implementer's commands:\n%s", given, drafter)
+	}
+
+	// The command line shows it, and the Run screen's view has it.
+	status := d.result(t, "status", r.ID)
+	if c := status.CriteriaCommands; c == nil || !c.Checked || len(c.Criteria) != 1 || c.Criteria[0].Line() != line {
+		t.Errorf("criteria commands = %+v, want the criterion", c)
+	}
+	text := d.prodcaptain(t, "status", r.ID)
+	if !strings.Contains(text, "  warning: 1 acceptance criterion needs a command the implementer can't execute: the run goes on, and reports it as not confirmed\n    "+line+"\n") {
+		t.Errorf("status doesn't warn of the criterion:\n%s", text)
+	}
+
+	// Delivered as not confirmed: Part of #7, and the criterion waits for
+	// its outcome.
+	var body string
+	for _, c := range d.gh.Calls(t) {
+		if strings.HasPrefix(strings.Join(c.Args, " "), "pr create") {
+			body = c.Stdin
+		}
+	}
+	if !strings.Contains(body, "Part of #7") || strings.Contains(body, "Closes #7") || !strings.Contains(body, line) {
+		t.Errorf("the pull request's body doesn't name the issue as Part of #7 with the criterion not confirmed:\n%s", body)
+	}
+	if !strings.Contains(text, "1 criteria not confirmed") || !strings.Contains(text, "1. "+line+": not confirmed") {
+		t.Errorf("status doesn't list the criterion as not confirmed:\n%s", text)
+	}
+}
+
+// #68 (R3-1): a review finding whose only gap is proof from the command the
+// run recorded before the implementation never parks the run for the
+// operator, even when the fix step asks the operator for that proof. The
+// fix step and the verifier are told of the recorded criterion. Here the
+// fix step fixes F-1 and, for F-2, asks the operator to run the command; the
+// verifier, given the criterion, names it. The run's record is the other
+// side of the agreement (J3.8): F-2 goes to the criterion, which is listed
+// once, with F-2's ID, and the run delivers without waiting.
+func TestDevelopIssueLeavesARecordedCriterionsProofToItsOutcome(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	profilePath := filepath.Join(filepath.Dir(d.stub), "home", "projects", "demo.json")
+	prof, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const docs = `"context": {"docs": []},`
+	write(t, profilePath, strings.Replace(string(prof), docs, docs+` "roles": {"reviewer": {"cli": "claude"}},`, 1), 0o600)
+	const command = "docker compose run --rm app"
+	write(t, filepath.Join(d.stub, "criteria-commands.json"),
+		`{"criteria":[{"criterion":"Make a.txt say fixed.","command":"`+command+`","reason":"No check or task runs it, and the project has no runtime."}]}`, 0o600)
+	write(t, filepath.Join(d.stub, "reviewer.json"), `{"reviewed":null,"findings":[`+
+		`{"id":null,"path":"a.txt","line":1,"severity":"high","evidence":"a.txt says broken","contract_ref":null,"problem":"it is broken","remedy":"say fixed twice"},`+
+		`{"id":null,"path":"a.txt","line":1,"severity":"medium","evidence":"no result of `+command+` is given","contract_ref":null,"problem":"the criterion is not shown to pass","remedy":"give the result of `+command+`"}`+
+		`],"assumptions":[],"follow_ups":[],"reported_problems":[]}`, 0o600)
+	// Both findings accepted.
+	write(t, filepath.Join(d.stub, "challenger.sh"), `answer='{"decisions":['
+sep=
+for f in $(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/challenge/findings.json"); do
+  answer="$answer$sep"'{"finding_id":"'$f'","decision":"accepted","rationale":"real","invariant":"i","narrowed_remedy":null,"assumptions":[],"follow_ups":[]}'
+  sep=,
+done
+answer="$answer"']}'
+`, 0o644)
+	d.phase(t, "implement", repairFixed+handoffDone("Made a.txt say it.", "[]"))
+	// The fallback: whatever its prompt says, the fix step fixes the first
+	// finding and asks the operator for the second's proof.
+	d.phase(t, "remediate", `ids=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run"remediate-*/accepted.json)
+f1=$(echo "$ids" | sed -n 1p); f2=$(echo "$ids" | sed -n 2p)
+echo 'fixed twice' > a.txt
+review='{"description":null,"proof":[],"corrections":[],"missing_evidence":[],"operator_needed":[{"finding_id":"'$f2'","action":"run `+command+` and give its result"}]}'
+printf '%s' '{"status":"done","reason":null,"summary":"Fixed F-1; F-2 needs the operator.","addressed_ids":["'$f1'"],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":{"status":"not_needed","detail":"no change"},"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[],"review":'"$review"'}' > "$handoff"
+`)
+	// The verifier resolves F-1, and names the recorded criterion for F-2
+	// only when its prompt tells it of that criterion.
+	write(t, filepath.Join(d.stub, "verifier.sh"), `ids=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/verify-$n/accepted.json")
+f1=$(echo "$ids" | sed -n 1p); f2=$(echo "$ids" | sed -n 2p)
+second='{"finding_id":"'$f2'","verdict":"unresolved","evidence":"no proof","criterion":null}'
+case "$args" in
+*"already listed as not confirmed: \"Make a.txt say fixed.\";"*"review.missing_evidence or review.operator_needed lists"*)
+  second='{"finding_id":"'$f2'","verdict":"not_confirmable","evidence":"only the recorded command can show it","criterion":"Make a.txt say fixed."}' ;;
+esac
+answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$f1'","verdict":"resolved","evidence":"a.txt says fixed twice","criterion":null},'"$second"'],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}'
+`, 0o644)
+
+	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Completed, "", "", "")
+	if phases := d.recorded(t, "phases"); strings.Count(phases, "remediate") != 1 {
+		t.Fatalf("phases %q; want one fix round", phases)
+	}
+	// The fix step was told of the criterion.
+	if launches := d.recorded(t, "launches"); !strings.Contains(launches, "For a finding all that is left of which is proof from one of them, give `review.missing_evidence` naming that criterion") {
+		t.Errorf("the fix step was not told of the recorded criterion:\n%s", launches)
+	}
+
+	line := "Make a.txt say fixed.: needs `" + command + "`, which the implementer can't execute: No check or task runs it, and the project has no runtime."
+	text := d.prodcaptain(t, "status", r.ID)
+	if !strings.Contains(text, "1 criteria not confirmed") || !regexp.MustCompile(`1\. `+regexp.QuoteMeta(line)+` \(finding F-[0-9a-f]+-2\): not confirmed`).MatchString(text) || strings.Contains(text, "\n    2. ") {
+		t.Errorf("status doesn't list the criterion once as not confirmed, with F-2's ID:\n%s", text)
+	}
+	var body string
+	for _, c := range d.gh.Calls(t) {
+		if args := strings.Join(c.Args, " "); strings.HasPrefix(args, "pr create") || strings.HasPrefix(args, "pr edit") {
+			body = c.Stdin
+		}
+	}
+	if !strings.Contains(body, "Part of #7") || strings.Count(body, "Make a.txt say fixed.") != 1 {
+		t.Errorf("the description doesn't list the criterion once, as Part of #7:\n%s", body)
+	}
+}
+
+// #68: the drafter's check of the criteria only warns, so a drafter that
+// can't run, as when its CLI is missing, holds nothing: preflight doesn't
+// check its CLI, the run warns that the criteria weren't checked, and it
+// delivers. Every other role is on Claude, and the drafter on Codex, which
+// isn't installed.
+func TestDevelopIssueGoesOnWhenTheDrafterCantRun(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	profilePath := filepath.Join(filepath.Dir(d.stub), "home", "projects", "demo.json")
+	prof, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const docs = `"context": {"docs": []},`
+	write(t, profilePath, strings.Replace(string(prof), docs, docs+` "roles": {"reviewer": {"cli": "claude"}, "drafter": {"cli": "codex"}},`, 1), 0o600)
+	if err := os.Remove(filepath.Join(d.stub, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	// The reviewer, on Claude: the finding the Codex stub gives.
+	write(t, filepath.Join(d.stub, "reviewer.json"), `{"reviewed":null,"findings":[{"id":null,"path":"a.txt","line":1,"severity":"high","evidence":"a.txt says broken","contract_ref":null,"problem":"it is broken","remedy":"say fixed twice"}],"assumptions":[],"follow_ups":[],"reported_problems":[]}`, 0o600)
+	d.phase(t, "implement", repairFixed+handoffDone("Made a.txt say it.", "[]"))
+	d.phase(t, "remediate", remediate)
+
+	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Completed, "", "", "")
+
+	if launches := d.recorded(t, "launches"); strings.Contains(launches, "Skill: criteria-commands") {
+		t.Errorf("the criteria check ran on Claude, not on the drafter's Codex:\n%s", launches)
+	}
+	status := d.result(t, "status", r.ID)
+	if c := status.CriteriaCommands; c == nil || c.Checked || !strings.Contains(c.Warning, "the acceptance criteria were not checked") {
+		t.Errorf("criteria commands = %+v; want not checked, with the warning", c)
+	}
+	if text := d.prodcaptain(t, "status", r.ID); !strings.Contains(text, "  warning: the acceptance criteria were not checked") {
+		t.Errorf("status doesn't warn that the criteria weren't checked:\n%s", text)
+	}
+}
+
+// R2-1, P7: the drafter's check of the criteria is a warning when it fails,
+// but not when it wrote to the worktree: the run stops there, and the
+// implementer never starts on top of the drafter's edit.
+func TestDevelopIssueStopsWhenTheDrafterWrites(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	write(t, filepath.Join(d.stub, "criteria-commands.sh"), "echo drafted > b.txt\n", 0o600)
+	d.phase(t, "implement", repairFixed+handoffDone("Made a.txt say it.", "[]"))
+
+	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Failed, "commands", "", "")
+	if phases := d.recorded(t, "phases"); strings.Contains(phases, "implement") {
+		t.Errorf("agent phases = %q; want no implementation after the drafter wrote", phases)
+	}
+	if log, _ := os.ReadFile(filepath.Join(r.Dir, runs.DriverLog)); !strings.Contains(string(log), "permission_violation") || strings.Contains(string(log), `step "commands" failed (warning`) {
+		t.Errorf("the driver log doesn't fail the step on the write:\n%s", log)
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/factory/sandbox"
@@ -166,6 +167,9 @@ type result struct {
 	runs.Info
 	Summary       *review.Summary `json:"summary"`
 	ClaimReleased bool            `json:"claim_released"`
+	// CriteriaCommands is what status shows of the criteria a delivery found
+	// to need a command the implementer can't execute (#68).
+	CriteriaCommands *criteria.Commands `json:"criteria_commands"`
 }
 
 func (p project) result(t *testing.T, args ...string) result {

@@ -183,6 +183,22 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 
 	prefix := audit.BuildPrefix(nestingToAudit(ctx), step.ID)
 	startTime := time.Now()
+	// A read-only step's paths are resolved, and an answer an earlier attempt
+	// left removed, before anything can fail: a step that fails before its
+	// session starts, as when its CLI is missing, must not leave that answer
+	// for a later step to take as this attempt's (#68).
+	if step.ReadOnly != nil {
+		readOnly, err := resolveReadOnly(step, ctx)
+		if err != nil {
+			emitAgentFailure(ctx, prefix, startTime, "", step, err.Error(), log)
+			return OutcomeFailed, nil
+		}
+		resolved.ReadOnly = readOnly
+		if err := removeAnswers(step); err != nil {
+			emitAgentFailure(ctx, prefix, startTime, "", step, err.Error(), log)
+			return OutcomeFailed, nil
+		}
+	}
 	profile, profileErr := resolveStepProfile(step, ctx)
 	if profileErr != nil {
 		emitAgentFailure(ctx, prefix, startTime, "", step, profileErr.Error(), log)
@@ -210,15 +226,6 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 		if turn, outcome, handled = beginBox(ctx, step, prefix, startTime, log); handled {
 			return outcome, nil
 		}
-	}
-
-	if step.ReadOnly != nil {
-		readOnly, err := resolveReadOnly(step, ctx)
-		if err != nil {
-			emitAgentFailure(ctx, prefix, startTime, string(mode), step, err.Error(), log)
-			return OutcomeFailed, nil
-		}
-		resolved.ReadOnly = readOnly
 	}
 
 	intakeDelivery := newIntakeHandoffDelivery(ctx)
@@ -373,6 +380,7 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 				// A step that broke its read-only check fails on that, never
 				// as quota: the run must not park and resume past the write.
 				invocation.Quota = nil
+				invocation.Violation = agentcli.IsPermissionViolation(err) || errors.Is(err, errWriteUnchecked)
 				invocation.Outcome = OutcomeFailed
 				invocation.Stderr = strings.TrimSpace(invocation.Stderr + "\n" + err.Error())
 				RecordPreStartFailure(ctx, step, prefix, err)
@@ -514,6 +522,9 @@ func finishAgentStep(
 	if invocation.Crashed {
 		recordAgentCrash(ctx, step, prefix, attempt, invocation, runErr)
 	}
+	if invocation.Violation {
+		ctx.StepFailure = model.StepFailure{Kind: model.FailurePermission}
+	}
 	emitAgentEnd(ctx, prefix, startTime, step, cliName, sessionID, invocationContext, isResume, invocation.CLILaunched, discoveredID, invocation.Outcome, invocation.Response, invocation.Stderr, &invocation.ExitCode, runErr, &extraction, invocation.UsageError)
 	if runErr == nil {
 		publishLastAgentExecution(ctx, prefix, attempt, invocation.Response)
@@ -525,6 +536,14 @@ func finishAgentStep(
 	// An interrupted run stops cleanly; returning the error would fail it.
 	if errors.Is(runErr, ErrRunInterrupted) {
 		return invocation.Outcome, nil
+	}
+	// A CLI that passed its launch check but whose process never started ran
+	// no session, as a missing CLI runs none: the step fails, and its own
+	// flow control, such as warn_on_failure, decides whether the run goes on
+	// (#68). A canceled or timed-out session stays an error.
+	if runErr != nil && !invocation.CLILaunched && invocation.Outcome == OutcomeFailed &&
+		!errors.Is(runErr, context.Canceled) && !errors.Is(runErr, context.DeadlineExceeded) && ToleratedFailure(ctx, step, OutcomeFailed) {
+		return OutcomeFailed, nil
 	}
 	return invocation.Outcome, runErr
 }

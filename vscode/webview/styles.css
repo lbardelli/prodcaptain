@@ -226,6 +226,12 @@ input, select, textarea {
 /* The review of a run's secret-scan findings, in red (J3.11, issue 322). */
 .secret-review { margin: var(--pc-space-3) var(--pc-space-6) 0; border: 2px solid var(--pc-danger); border-radius: var(--pc-radius-card); background: var(--pc-danger-soft); padding: var(--pc-space-4); }
 .secret-review h3 { margin: 0 0 var(--pc-space-2); color: var(--pc-danger); }
+.criteria-commands { margin: var(--pc-space-3) var(--pc-space-6) 0; border: 1px solid var(--pc-attention); border-radius: var(--pc-radius-card); background: var(--pc-attention-soft); padding: var(--pc-space-3) var(--pc-space-4); }
+.criteria-commands h3 { margin: 0 0 var(--pc-space-2); }
+/* The command as it was given: its spaces kept (issue 68). */
+.criteria-commands code { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A criterion's line holds the command it needs: its spaces kept (issue 68). */
+.run-criteria .criterion-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .secret-findings { border: 1px solid var(--pc-danger); border-radius: var(--pc-radius-card); margin: var(--pc-space-3) 0; padding: 0; list-style: none; }
 .secret-findings > li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pc-space-3); padding: var(--pc-space-3) var(--pc-space-4); }
 .secret-findings > li + li { border-top: 1px solid var(--pc-danger); }

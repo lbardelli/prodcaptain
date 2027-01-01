@@ -95,3 +95,37 @@ func TestSetOutcome(t *testing.T) {
 		t.Errorf("Comment = %q; want the marker first, and that the issue closes", body)
 	}
 }
+
+// R1-6 (#68): a criterion as the readiness comment and status list it keeps
+// the spaces of the command it names, on one line.
+func TestCriterionLineKeepsTheSpaces(t *testing.T) {
+	t.Parallel()
+	x := Criterion{N: 1, Criterion: "The DB test passes.: needs `grep -q \"a  b\" out.txt`,\n  which no step runs."}
+	if got, want := x.Line(), "1. The DB test passes.: needs `grep -q \"a  b\" out.txt`, which no step runs.: not confirmed"; got != want {
+		t.Errorf("Line() = %q; want %q", got, want)
+	}
+}
+
+// R4-3 (#68): a recorded criterion that gains a moved finding's ID, as one
+// item, keeps the outcome the operator already recorded for it.
+func TestSaveItemsKeepsTheOutcomeOfACriterionThatGainsAFinding(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	line := "The DB test passes.: needs `make db`, which the implementer can't execute: r"
+	if _, err := SaveItems(home, "demo", "o/r", 7, 12, "run-1", []Item{{Criterion: line}, {Criterion: "The menu opens"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetOutcome(home, "demo", 7, "run-1", 1, NotMet, "fails on the CI box"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := SaveItems(home, "demo", "o/r", 7, 12, "run-1", []Item{{Criterion: line, Finding: "F-1"}, {Criterion: "The menu opens"}})
+	if err != nil || len(r.Criteria) != 2 || r.Criteria[0].Finding != "F-1" || r.Criteria[0].Outcome == nil || *r.Criteria[0].Outcome != NotMet ||
+		r.Criteria[0].Note != "fails on the CI box" || r.Criteria[1].Outcome != nil {
+		t.Fatalf("SaveItems = %+v, %v; want criterion 1 with F-1, still not met with its note, and criterion 2 open", r, err)
+	}
+	// Another finding joins it: the outcome stays.
+	r, err = SaveItems(home, "demo", "o/r", 7, 12, "run-1", []Item{{Criterion: line, Finding: "F-1, F-2"}, {Criterion: "The menu opens"}})
+	if err != nil || r.Criteria[0].Outcome == nil || *r.Criteria[0].Outcome != NotMet {
+		t.Fatalf("SaveItems = %+v, %v; want criterion 1 still not met", r, err)
+	}
+}

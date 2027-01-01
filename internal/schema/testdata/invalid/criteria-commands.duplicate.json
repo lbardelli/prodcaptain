@@ -1,0 +1,4 @@
+{"criteria": [
+  {"criterion": "The test passes.", "command": "make test-db", "reason": "No check runs it."},
+  {"criterion": "The test passes.", "command": "make test-db2", "reason": "No check runs it."}
+]}

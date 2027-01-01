@@ -440,6 +440,14 @@ func (r *reviewRun) recordCriteria(issue, pr int, c *Cycle) (criteria.Record, er
 	for _, u := range c.Unconfirmed {
 		items = append(items, criteria.Item{Criterion: u.Criterion, Finding: u.FindingID})
 	}
+	// A criterion the run recorded before the implementation, which the
+	// implementation's handoff lists, gets one outcome, whichever fix round
+	// or moved finding names it again; it keeps those findings' IDs (#68).
+	found, _, err := criteria.ReadCommands(r.in.RunDir)
+	if err != nil {
+		return criteria.Record{}, err
+	}
+	items = found.Consolidate(items)
 	if !implemented && len(items) == 0 {
 		return criteria.Record{}, nil
 	}

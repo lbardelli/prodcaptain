@@ -25,6 +25,7 @@ var kinds = map[string]kind{
 	"challenge":           {rules: challenge},
 	"check-result":        {rules: checkResult},
 	"contract-manifest":   {rules: contractManifest},
+	"criteria-commands":   {rules: criteriaCommands},
 	"feature-brief":       {rules: featureBrief},
 	"findings":            {rules: findings},
 	"handoff":             {rules: handoff},
@@ -470,6 +471,22 @@ func issueReport(c *checker, n node) {
 		c.oneLine(i.at("why"), 1000)
 	}
 	c.distinct(issues, "issue")
+}
+
+// criteriaCommands is the answer of the step that reads, before an issue's
+// implementation, which of its acceptance criteria need a command the
+// implementer can't execute (#68): each criterion once, on one line, with
+// the command and the reason.
+func criteriaCommands(c *checker, n node) {
+	criteria := n.at("criteria").items()
+	for _, x := range criteria {
+		c.oneLine(x.at("criterion"), 1000)
+		c.oneLine(x.at("reason"), 1000)
+		if command := x.at("command"); command.isBlank() || len(command.text()) > 4000 {
+			c.fail(command, "must be a non-blank string of at most 4000 bytes")
+		}
+	}
+	c.distinct(criteria, "criterion")
 }
 
 // roundLists are a milestone round's lists (J3b.8, #288): the issues that

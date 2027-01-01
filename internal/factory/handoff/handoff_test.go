@@ -6,12 +6,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"prodcaptain"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/steps"
 )
 
@@ -187,6 +189,124 @@ func TestHandoffValidateRecordsWhereTold(t *testing.T) {
 	in.With = map[string]string{"record": "../handoff.json"}
 	if _, err := validate(context.Background(), in); err == nil {
 		t.Fatal("handoff.validate recorded a handoff outside the run folder")
+	}
+}
+
+// #68: a done implementation's record lists, as not confirmed, each
+// criterion the run found before it to need a command the implementer can't
+// execute, once, after the agent's own, and keeps the rest of what the agent
+// wrote. A fix round's record, a blocked handoff and a run with no such
+// criterion are recorded as written.
+func TestHandoffValidateAddsTheCriteriaFoundBefore(t *testing.T) {
+	found := criteria.Commands{Checked: true, Criteria: []criteria.Unrunnable{
+		{Criterion: "The DB test passes.", Command: "docker compose run --rm db-test", Reason: "No check runs it."},
+		{Criterion: "The  page\nis saved.", Command: "make save", Reason: "No task runs it."},
+	}}
+	line := found.NotConfirmed()
+	own := strings.Replace(done, `"criteria_not_confirmed":[]`, `"criteria_not_confirmed":["The app opens on a real Mac.","`+line[1]+`"]`, 1)
+	// R1-4: the agent names a criterion the run found in words of its own.
+	named := strings.Replace(done, `"criteria_not_confirmed":[]`, `"criteria_not_confirmed":["Not run: The  DB test\npasses. It needs Docker."]`, 1)
+	for _, tc := range []struct {
+		name, doc, record string
+		found             bool
+		want              []string
+	}{
+		{"the implementation", own, "", true, []string{"The app opens on a real Mac.", line[1], line[0]}},
+		{"the agent named one in its own words", named, "", true, []string{"Not run: The  DB test\npasses. It needs Docker.", line[1]}},
+		{"a fix round", own, RoundRecord(1), true, []string{"The app opens on a real Mac.", line[1]}},
+		{"no criterion found", own, "", false, []string{"The app opens on a real Mac.", line[1]}},
+		{"blocked", blocked, "", true, []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := setupWith(t, tc.doc, map[string]string{"record": tc.record})
+			if tc.found {
+				if err := stateio.WriteJSONDurable(filepath.Join(in.RunDir, criteria.CommandsFile), found); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := validate(context.Background(), in); err != nil {
+				t.Fatal(err)
+			}
+			record := tc.record
+			if record == "" {
+				record = File
+			}
+			data, err := os.ReadFile(filepath.Join(in.RunDir, record))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var h Handoff
+			if err := json.Unmarshal(data, &h); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(h.CriteriaNotConfirmed, tc.want) {
+				t.Errorf("criteria not confirmed = %q; want %q", h.CriteriaNotConfirmed, tc.want)
+			}
+			if h.Summary != "go test: PASS" && tc.doc == own {
+				t.Errorf("summary = %q; want the agent's", h.Summary)
+			}
+		})
+	}
+}
+
+// R1-4, J3.10: recorded criteria that hold each other's text are each
+// reported once. A line the run adds never stands for another criterion, and
+// one entry of the agent's stands for one criterion only, the longest whose
+// text it holds.
+func TestHandoffValidateReportsNestedCriteriaOnce(t *testing.T) {
+	found := criteria.Commands{Checked: true, Criteria: []criteria.Unrunnable{
+		// The longer first, as the review found: added first, its line
+		// held the shorter one's text.
+		{Criterion: "The smoke test passes on Linux", Command: "make smoke-linux", Reason: "No runtime."},
+		{Criterion: "The smoke test passes", Command: "make smoke", Reason: "No check runs it."},
+	}}
+	line := found.NotConfirmed()
+	listed := func(entries ...string) string {
+		quoted, _ := json.Marshal(append([]string{}, entries...))
+		return strings.Replace(done, `"criteria_not_confirmed":[]`, `"criteria_not_confirmed":`+string(quoted), 1)
+	}
+	// R1-4: an entry for another criterion that holds the recorded one's
+	// text is not that criterion.
+	shorter := criteria.Commands{Checked: true, Criteria: found.Criteria[1:]}
+	period := criteria.Commands{Checked: true, Criteria: []criteria.Unrunnable{{Criterion: "The page is saved.", Command: "make e2e", Reason: "No check runs it."}}}
+	for _, tc := range []struct {
+		name, doc string
+		want      []string
+		found     *criteria.Commands
+	}{
+		{"none listed", listed(), []string{line[0], line[1]}, nil},
+		{"only another criterion holding it listed", listed("The smoke test passes on Linux: not run."),
+			[]string{"The smoke test passes on Linux: not run.", shorter.NotConfirmed()[0]}, &shorter},
+		{"listed without its period", listed("The page is saved: not run."), []string{"The page is saved: not run."}, &period},
+		{"listed in quotes", listed(`"The page is saved." — not run.`), []string{`"The page is saved." — not run.`}, &period},
+		{"the longer listed", listed("The smoke test passes on Linux: not run."), []string{"The smoke test passes on Linux: not run.", line[1]}, nil},
+		{"both listed", listed("The smoke test passes on Linux: not run.", "The smoke test passes: not run."),
+			[]string{"The smoke test passes on Linux: not run.", "The smoke test passes: not run."}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := setupWith(t, tc.doc, map[string]string{"record": ""})
+			recorded := found
+			if tc.found != nil {
+				recorded = *tc.found
+			}
+			if err := stateio.WriteJSONDurable(filepath.Join(in.RunDir, criteria.CommandsFile), recorded); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := validate(context.Background(), in); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(in.RunDir, File))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var h Handoff
+			if err := json.Unmarshal(data, &h); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(h.CriteriaNotConfirmed, tc.want) {
+				t.Errorf("criteria not confirmed = %q; want %q", h.CriteriaNotConfirmed, tc.want)
+			}
+		})
 	}
 }
 

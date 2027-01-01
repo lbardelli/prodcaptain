@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/ghx"
@@ -249,6 +250,13 @@ const SkippedFile = "description-skipped.txt"
 // confirmed.
 func (d *delivery) edits(round, issue int) (blockEdit, error) {
 	e := blockEdit{issue: issue, skipped: new([]string)}
+	// A criterion the run recorded before the implementation is listed once,
+	// by the implementation's line the description already has: a fix round
+	// or a moved finding that names it again adds no line (#68).
+	found, _, err := criteria.ReadCommands(d.in.RunDir)
+	if err != nil {
+		return e, err
+	}
 	last := round
 	if last == 0 {
 		last = schema.Budgets["remediation"].Ceiling
@@ -264,8 +272,11 @@ func (d *delivery) edits(round, issue int) (blockEdit, error) {
 		if n == round && h.Review != nil && h.Review.Description != nil {
 			e.summary = h.Review.Description
 		}
+		// The spaces of a command a criterion names are kept (#68).
 		for _, c := range h.CriteriaNotConfirmed {
-			e.criteria = append(e.criteria, oneLine(c))
+			if !found.Holds(c) {
+				e.criteria = append(e.criteria, criteria.JoinLines(c))
+			}
 		}
 		if h.GuideDisposition != nil && h.GuideDisposition.Status == handoff.GuideUpdated {
 			e.guide = append(e.guide, fmt.Sprintf("fix round %d: %s", n, h.GuideDisposition.Line()))
@@ -306,7 +317,9 @@ func (d *delivery) edits(round, issue int) (blockEdit, error) {
 		return e, err
 	}
 	for _, u := range moved {
-		e.criteria = append(e.criteria, u.Line())
+		if !found.Holds(u.Criterion) {
+			e.criteria = append(e.criteria, u.Line())
+		}
 	}
 	return e, nil
 }
