@@ -99,7 +99,7 @@ steps:
       # The accepted findings, with their narrowed remedies, go to
       # remediate-<n>/accepted.json in the agents' run folder.
       - id: remediation-input
-        builtin: review.prompt
+        builtin: review.prompt@2
         with:
           index: "{{index}}"
         capture: cycle
@@ -112,6 +112,8 @@ steps:
           class: edit
           args: "#{{pr}}"
           inputs: "{{cycle.input}}"
+          # The criteria recorded before the implementation (#68).
+          note: "{{cycle.note}}"
           checks_after: "true"
         capture: remediatep
 
