@@ -314,21 +314,28 @@ func RepositorySteps(ctx context.Context, e Env, p *profile.Profile) []CIStep {
 	}
 	guide := "the user guide's Local CI setup"
 
-	workflows, err := pullRequestWorkflows(p.Worktree, base)
+	workflows, others, err := pullRequestWorkflows(p.Worktree, base)
+	hosted := CIStep{
+		ID:     StepWorkflow,
+		Status: StepMissing,
+		Fix:    fmt.Sprintf("choose GitHub-hosted CI for the project with prodcaptain profile set ci.mode %s --profile=%s", profile.CIHosted, p.ID),
+		Action: []string{"profile", "set", profile.CIModeKey, "--profile=" + p.ID, "--", profile.CIHosted},
+		Label:  "Use GitHub-hosted CI",
+	}
 	switch {
 	case err != nil:
 		return []CIStep{{ID: StepWorkflow, Status: StepMissing, Message: fmt.Sprintf("cannot read the workflows of origin/%s: %v", base, err),
 			Fix: "fetch it with git fetch origin " + base + " in " + p.Worktree}}
+	case len(workflows) == 0 && len(others) > 0:
+		// Another pull-request event runs its jobs whatever the mode: Local CI skips none of them.
+		hosted.Message = fmt.Sprintf("no workflow on origin/%s runs on pull_request, the event whose jobs Local CI replaces in %s; "+
+			"%s run on pull requests on another event, whatever the mode", base, repo, strings.Join(others, ", "))
+		hosted.Fix = fmt.Sprintf("run the pull requests' checks in a workflow on pull_request, with the Local CI gate as %s shows; or %s", guide, hosted.Fix)
+		return []CIStep{hosted}
 	case len(workflows) == 0:
-		return []CIStep{{
-			ID:     StepWorkflow,
-			Status: StepMissing,
-			Message: fmt.Sprintf("no workflow on origin/%s runs on pull requests, so Local CI has no hosted job to replace in %s: "+
-				"GitHub-hosted CI already uses only the checks ProdCaptain runs on the Mac there", base, repo),
-			Fix:    fmt.Sprintf("choose GitHub-hosted CI for the project with prodcaptain profile set ci.mode %s --profile=%s", profile.CIHosted, p.ID),
-			Action: []string{"profile", "set", profile.CIModeKey, "--profile=" + p.ID, "--", profile.CIHosted},
-			Label:  "Use GitHub-hosted CI",
-		}}
+		hosted.Message = fmt.Sprintf("no workflow on origin/%s runs on pull requests, so Local CI has no hosted job to replace in %s: "+
+			"GitHub-hosted CI already uses only the checks ProdCaptain runs on the Mac there", base, repo)
+		return []CIStep{hosted}
 	}
 
 	var steps []CIStep
@@ -460,7 +467,7 @@ func SetVariable(ctx context.Context, e Env, p *profile.Profile, repo, mode stri
 	var ce *ghx.CommandError
 	if errors.As(err, &ce) && strings.Contains(ce.Message(), "HTTP 404") {
 		vars, readErr := readVariables(ctx, e, p, repo)
-		if readErr == nil && !slices.ContainsFunc(vars, func(v variable) bool { return v.Name == profile.LocalCIVariable }) {
+		if readErr == nil && !slices.ContainsFunc(vars, func(v variable) bool { return strings.EqualFold(v.Name, profile.LocalCIVariable) }) {
 			return nil
 		}
 	}
@@ -523,48 +530,60 @@ func hasRule(rules []branchRule, kind string) bool {
 
 // pullRequestWorkflows are the workflow files on origin/<base> in the
 // checkout dir, as git last fetched it, whose on: triggers include
-// pull_request, each by its path with its text. GitHub runs only the YAML
-// files right in .github/workflows, and one that isn't valid YAML runs on
-// nothing.
-func pullRequestWorkflows(dir, base string) (map[string]string, error) {
+// pull_request, each by its path with its text; and, as others, the files
+// that run on another pull-request event, such as pull_request_target, and
+// not on pull_request. GitHub runs only the YAML files right in
+// .github/workflows, and one that isn't valid YAML runs on nothing.
+func pullRequestWorkflows(dir, base string) (map[string]string, []string, error) {
 	ref := "refs/remotes/origin/" + base
 	files, err := gitOutput(dir, "", "ls-tree", "--name-only", ref, "--", ".github/workflows/")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	found := map[string]string{}
+	var others []string
 	for _, file := range strings.Fields(files) {
 		if ext := path.Ext(file); ext != ".yml" && ext != ".yaml" {
 			continue
 		}
 		text, err := gitOutput(dir, "", "show", ref+":"+file)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var doc struct {
 			On yaml.Node `yaml:"on"`
 		}
-		if yaml.Unmarshal([]byte(text), &doc) == nil && triggers(&doc.On, "pull_request") {
+		if yaml.Unmarshal([]byte(text), &doc) != nil {
+			continue
+		}
+		events := triggers(&doc.On)
+		switch {
+		case slices.Contains(events, "pull_request"):
 			found[file] = text
+		case slices.ContainsFunc(events, func(e string) bool { return strings.HasPrefix(e, "pull_request") }):
+			others = append(others, file)
 		}
 	}
-	return found, nil
+	return found, others, nil
 }
 
-// triggers reports whether a workflow's on: value names event, in any of its
-// forms: one event, a list of them, or a map from each to its filters.
-func triggers(on *yaml.Node, event string) bool {
+// triggers are the events a workflow's on: value names, in any of its forms:
+// one event, a list of them, or a map from each to its filters.
+func triggers(on *yaml.Node) []string {
+	var events []string
 	switch on.Kind {
 	case yaml.ScalarNode:
-		return on.Value == event
+		events = append(events, on.Value)
 	case yaml.SequenceNode:
-		return slices.ContainsFunc(on.Content, func(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.Value == event })
-	case yaml.MappingNode:
-		for i := 0; i+1 < len(on.Content); i += 2 {
-			if on.Content[i].Value == event {
-				return true
+		for _, n := range on.Content {
+			if n.Kind == yaml.ScalarNode {
+				events = append(events, n.Value)
 			}
 		}
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(on.Content); i += 2 {
+			events = append(events, on.Content[i].Value)
+		}
 	}
-	return false
+	return events
 }

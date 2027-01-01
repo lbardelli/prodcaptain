@@ -1142,6 +1142,16 @@ describe('webview', function () {
           ['ci', 'variable', 'local', '--profile=sample', '--confirm=o/sample', '--json'],
           ['setup', '--allow=hosted_ci', '--profile=sample', '--json'],
         ]);
+        // The variable's answer shows on the card though hosted_ci was sent after it, and stays once hosted_ci answers.
+        const [setting, allowing] = m.posted.filter((p) => p.type === 'action').map((p) => (p as Extract<WebviewMessage, { type: 'action' }>).id);
+        const answer = structuredClone(view.local_ci[0]);
+        answer.steps[0] = { id: 'variable', status: 'done', message: 'the Actions variable PRODCAPTAIN_CI of o/sample is local' };
+        deliver({ type: 'result', envelope: { v: 1, result: answer }, id: setting });
+        const variableStatus = () => card('project', 'sample')?.querySelector('[data-step="variable"] .ci-step-status')?.textContent;
+        assert.equal(variableStatus(), 'Done');
+        assert.equal(card('project', 'sample')?.querySelector('[data-step="variable"] button') === null, true, 'no button once the variable is set');
+        deliver({ type: 'result', envelope: { v: 1, result: { allowed: 'hosted_ci' } }, id: allowing });
+        assert.equal(variableStatus(), 'Done');
 
         // All projects lists every project on Local CI.
         allProjects(m);

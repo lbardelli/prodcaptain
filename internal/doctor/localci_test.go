@@ -312,13 +312,24 @@ func TestSetupForNamesEachStep(t *testing.T) {
 		t.Errorf("a workflow whose on: is a map naming pull_request, with the gate: %+v; want ready, naming the file", s)
 	}
 
-	// pull_request_target, and pull_request named only in a comment or an expression, don't run the workflow on pull requests.
-	noWorkflow := SetupFor(ctx, env, project("none", "on: [push, pull_request_target]\n# if: github.event.pull_request, on: pull_request\n", allowed), profile.CILocal)
+	// pull_request named only in a comment or an expression doesn't run the workflow on pull requests.
+	noWorkflow := SetupFor(ctx, env, project("none", "on: push\n# if: github.event.pull_request, on: pull_request\n", allowed), profile.CILocal)
 	if noWorkflow.Ready || len(noWorkflow.Steps) != 1 || noWorkflow.Steps[0].ID != StepWorkflow ||
 		!strings.Contains(noWorkflow.Steps[0].Message, "Local CI has no hosted job to replace in o/none") ||
 		!strings.Contains(noWorkflow.Steps[0].Message, "GitHub-hosted CI already uses only the checks ProdCaptain runs on the Mac") ||
 		!slices.Equal(noWorkflow.Steps[0].Action, []string{"profile", "set", "ci.mode", "--profile=none", "--", "hosted"}) {
 		t.Errorf("a repository with no workflow on pull requests: %+v; want only that step, with the command that goes back to GitHub-hosted CI", noWorkflow)
+	}
+
+	// A workflow on another pull-request event runs its jobs whatever the mode: named, and hosted CI isn't said to use only the Mac's checks.
+	target := SetupFor(ctx, env, project("target", "on:\n  push:\n  pull_request_target:\n# pull_request\n", allowed), profile.CILocal)
+	if target.Ready || len(target.Steps) != 1 || target.Steps[0].ID != StepWorkflow || target.Steps[0].Status != StepMissing ||
+		!strings.Contains(target.Steps[0].Message, "no workflow on origin/main runs on pull_request") ||
+		!strings.Contains(target.Steps[0].Message, ".github/workflows/ci.yml run on pull requests on another event, whatever the mode") ||
+		strings.Contains(target.Steps[0].Message, "already uses only the checks") ||
+		!strings.Contains(target.Steps[0].Fix, "run the pull requests' checks in a workflow on pull_request") ||
+		!slices.Equal(target.Steps[0].Action, []string{"profile", "set", "ci.mode", "--profile=target", "--", "hosted"}) {
+		t.Errorf("a repository whose only pull-request workflow is on pull_request_target: %+v; want the workflow step missing, naming the file, and not saying hosted CI uses only the Mac's checks", target)
 	}
 
 	back := SetupFor(ctx, env, project("back", gated, ""), profile.CIHosted)
@@ -357,9 +368,11 @@ func TestSetVariableDeletesOnlyWhatIsGone(t *testing.T) {
 	gh.On(t, "variable list --repo o/gone", ghtest.Reply{Stdout: `[{"name": "OTHER", "value": "x"}]`})
 	gh.On(t, "variable list --repo o/unseen", notFound)
 	gh.On(t, "variable list --repo o/still", ghtest.Reply{Stdout: `[{"name": "PRODCAPTAIN_CI", "value": "local"}]`})
+	// GitHub gives variable names in any case; the same name, whatever its value, is still there.
+	gh.On(t, "variable list --repo o/lower", ghtest.Reply{Stdout: `[{"name": "prodcaptain_ci", "value": "hosted"}]`})
 	env := withGH(testEnv(t, os.Getenv("PATH")), gh)
 	p := &profile.Profile{ID: "p", Worktree: t.TempDir()}
-	for repo, deleted := range map[string]bool{"o/deleted": true, "o/gone": true, "o/unseen": false, "o/still": false} {
+	for repo, deleted := range map[string]bool{"o/deleted": true, "o/gone": true, "o/unseen": false, "o/still": false, "o/lower": false} {
 		if err := SetVariable(ctx, env, p, repo, profile.CIHosted); (err == nil) != deleted {
 			t.Errorf("deleting the variable of %s: %v; want deleted %v", repo, err, deleted)
 		}

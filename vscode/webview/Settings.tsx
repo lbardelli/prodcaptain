@@ -440,12 +440,21 @@ const STEP_WORDS: Record<CIStep['status'], string> = { done: 'Done', missing: 'M
 function CISetupCard({ setup: read, send }: { setup: CISetup; send?: Send }) {
   const results = useContext(ActionResults);
   const [asking, setAsking] = useState<CIStep>();
-  const [sent, setSent] = useState<number>();
-  const answered = sent === undefined ? undefined : results.get(sent);
-  const setup = isSetupOf(answered, read.project) ? answered : read;
-  // A read that comes in after the action's answer is the later one; one that comes in before it is not.
-  useEffect(() => setSent((id) => (id !== undefined && results.has(id) ? undefined : id)), [read]);
-  const act = (argv: string[]) => setSent(send?.(argv));
+  // The last action sent for each step, so that another step's action never drops its answer.
+  const [sent, setSent] = useState<Record<string, number>>({});
+  const answered = Object.values(sent)
+    .sort((a, b) => b - a)
+    .map((id) => results.get(id))
+    .find((r): r is CISetup => isSetupOf(r, read.project));
+  const setup = answered ?? read;
+  // A read that comes in after an action's answer is the later one; one that comes in before it is not.
+  useEffect(() => setSent((s) => Object.fromEntries(Object.entries(s).filter(([, id]) => !results.has(id)))), [read]);
+  const act = (step: string, argv: string[]) => {
+    const id = send?.(argv);
+    if (id !== undefined) {
+      setSent((s) => ({ ...s, [step]: id }));
+    }
+  };
   const title =
     setup.mode === 'local'
       ? `${setup.project}: Local CI is ${setup.ready ? 'ready' : 'not ready'}`
@@ -473,7 +482,7 @@ function CISetupCard({ setup: read, send }: { setup: CISetup; send?: Send }) {
               </>
             ) : null}
             {st.status !== 'done' && st.action && st.action.length > 0 && send ? (
-              <button className="ci-step-action" data-action={st.id} onClick={() => (st.confirm ? setAsking(st) : act(st.action!))}>
+              <button className="ci-step-action" data-action={st.id} onClick={() => (st.confirm ? setAsking(st) : act(st.id, st.action!))}>
                 {st.label ?? 'Do it'}
               </button>
             ) : null}
@@ -486,7 +495,7 @@ function CISetupCard({ setup: read, send }: { setup: CISetup; send?: Send }) {
           action={`ci-${asking.id}`}
           onYes={() => {
             setAsking(undefined);
-            act(asking.action!);
+            act(asking.id, asking.action!);
           }}
           onKeep={() => setAsking(undefined)}
         />
