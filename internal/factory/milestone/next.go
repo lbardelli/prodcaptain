@@ -401,6 +401,10 @@ func (m *milestoneRun) outOfRun(i issue, statuses map[string]string, earlier ear
 		for k, x := range open {
 			lines[k] = x.Line()
 		}
+		if r.PR == 0 {
+			return fmt.Sprintf("its closeout with no change left criteria not confirmed (%s): record each outcome with `prodcaptain criteria %s <n> %s|%s`: once every criterion has an outcome, #%d is closed when all are confirmed, and a new run delivers it again when one is not met",
+				strings.Join(lines, "; "), r.Run, criteria.Confirmed, criteria.NotMet, i.Number)
+		}
 		return fmt.Sprintf("merged pull request #%d left criteria not confirmed (%s): record each outcome with `prodcaptain criteria %s <n> %s|%s`: once every criterion has an outcome, #%d is closed when all are confirmed, and a new run delivers it again when one is not met",
 			r.PR, strings.Join(lines, "; "), r.Run, criteria.Confirmed, criteria.NotMet, i.Number)
 	}
@@ -454,10 +458,16 @@ func (m *milestoneRun) earlierWork(ctx context.Context) (earlierWork, error) {
 		return earlierWork{}, err
 	}
 	for _, r := range records {
-		if len(r.Open()) == 0 || r.PR <= 0 || !strings.EqualFold(r.Repo, m.ledger.Repo) {
+		if len(r.Open()) == 0 || r.PR < 0 || !strings.EqualFold(r.Repo, m.ledger.Repo) {
 			continue
 		}
 		if _, ok := open[r.Issue]; ok {
+			continue
+		}
+		if r.PR == 0 {
+			// A closeout with no change left them (#84): no pull request to
+			// wait for, so they wait for their outcomes at once.
+			w.unconfirmed[r.Issue] = r
 			continue
 		}
 		out, err := m.gh.Read(ctx, "api", "repos/"+m.ledger.Repo+"/pulls/"+strconv.Itoa(r.PR))

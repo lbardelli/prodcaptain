@@ -206,6 +206,10 @@ type Item struct {
 	// interrupted: at most once (J3b.2).
 	Resumed int    `json:"resumed"`
 	Reason  string `json:"reason,omitempty"`
+	// Criteria is a StateClosed closeout that left criteria not confirmed
+	// (#84): its issue stays open, and a new run doesn't deliver it again
+	// until each has its outcome.
+	Criteria bool `json:"criteria,omitempty"`
 	// Next is the operator's next action for the issue, once the run left it:
 	// set aside, waiting for approval, or ready but not merged.
 	Next string `json:"next,omitempty"`

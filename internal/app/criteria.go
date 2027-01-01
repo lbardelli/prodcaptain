@@ -115,6 +115,9 @@ func (a *app) recordCriterion(home string, args []string) (any, error) {
 // record of the run in dir, until its promotion (J3b.9); "" when the run
 // delivered to the base branch, or the change was promoted there.
 func (a *app) stagedIn(home, dir, project string, r criteria.Record) (string, error) {
+	if r.PR == 0 { // a closeout with no change: nothing is staged (#84)
+		return "", nil
+	}
 	target, err := runs.ReadTarget(dir)
 	if err != nil || target == nil {
 		return "", err
