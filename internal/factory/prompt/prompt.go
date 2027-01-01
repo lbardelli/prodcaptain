@@ -38,6 +38,10 @@ import (
 // ComposeName is the built-in that writes an agent's prompt.
 const ComposeName = "prompt.compose"
 
+// Compose2Name is ComposeName with the input commands_of (#68), which only it
+// takes (ADR-003): the shipped snapshots keep ComposeName's inputs.
+const Compose2Name = "prompt.compose@2"
+
 // File is the composed prompt's name in the run folder.
 const File = "prompt.md"
 
@@ -66,13 +70,23 @@ var registerOnce sync.Once
 // call more than once.
 func Register() {
 	registerOnce.Do(func() {
-		steps.Register(ComposeName, compose)
+		steps.Register(ComposeName, compose1)
+		steps.Register(Compose2Name, compose)
 	})
+}
+
+// compose1 is ComposeName: compose, without commands_of.
+func compose1(ctx context.Context, in steps.Input) (steps.Result, error) {
+	if in.With["commands_of"] != "" {
+		return steps.Result{}, fmt.Errorf("with.commands_of needs %s", Compose2Name)
+	}
+	return compose(ctx, in)
 }
 
 var skillRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-// compose is prompt.compose. Its inputs:
+// compose is prompt.compose@2, and prompt.compose without commands_of. Its
+// inputs:
 //
 //   - skill: the skill's name; its SKILL.md is read from the run's snapshot;
 //   - class: edit, read-only or interactive. Any other is refused, and so is
@@ -92,7 +106,10 @@ var skillRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 //     by commas, listed with their sha256;
 //   - args (optional): the skill's arguments;
 //   - note (optional): what the role's inputs ask of its answer, as
-//     review.inputs gives it.
+//     review.inputs gives it;
+//   - commands_of (optional, read-only class, Compose2Name only): an edit
+//     role whose edit step's commands the block lists, as that step's block would grant them, for a
+//     step that reads what that role can execute before it starts (#68).
 //
 // It writes <run>/prompt.md and captures it as prompt, with file (its path)
 // and handoff (where an edit role writes its handoff, in the worktree). A
@@ -135,6 +152,8 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{}, fmt.Errorf("with.schema %q: an edit role writes a handoff", kind)
 	case !skillRe.MatchString(kind):
 		return steps.Result{}, fmt.Errorf("with.schema %q must be a schema's kind", kind)
+	case in.With["commands_of"] != "" && (!readOnly || !slices.Contains(selection.EditRoles, in.With["commands_of"])):
+		return steps.Result{}, fmt.Errorf("with.commands_of %q must be an edit role (%s), in the read-only class", in.With["commands_of"], strings.Join(selection.EditRoles, ", "))
 	}
 	schemaPath := filepath.Join(in.RunDir, stateio.SnapshotDir, "schemas", kind+".json")
 	if info, err := os.Stat(schemaPath); err != nil || !info.Mode().IsRegular() {
@@ -237,36 +256,31 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{Outcome: steps.Failed(err.Error(), "correct context.contracts_project in "+prof.Path+", then `prodcaptain resume "+run.ID+"`")}, nil
 	}
 	b.docs = append(b.docs, linked...)
-	if len(b.checks) > 0 && !readOnly {
-		b.checkCommand = CheckCommand(ctx, pin.Provider)
-	}
-	// The tasks, and the project's VM, are reached through the same check
-	// service as the checks (ADR-024).
-	if b.checkCommand != "" {
-		tasks, err := prof.Tasks()
+	switch of := in.With["commands_of"]; {
+	case !readOnly:
+		if err := b.grant(ctx, prof, pin.Provider); err != nil {
+			return steps.Result{}, err
+		}
+	case of != "":
+		// What the edit role's step will grant, from its own pin (#68).
+		ofPin, err := selection.Role(pins, of)
 		if err != nil {
 			return steps.Result{}, err
 		}
-		for _, t := range tasks {
-			b.tasks = append(b.tasks, t.ID)
+		if err := b.grant(ctx, prof, ofPin.Provider); err != nil {
+			return steps.Result{}, err
 		}
-		if len(b.tasks) > 0 {
-			b.taskCommand = runnerCommand(agentcli.RunnerCommandTask)
-		}
-		rt, err := prof.Runtime()
+		b.commandsOf = of
+		// A check with a not_applicable_reason never runs, in the step or
+		// after it: it verifies no criterion (R3-2).
+		registered, err := prof.Checks()
 		if err != nil {
 			return steps.Result{}, err
 		}
-		if rt != nil {
-			b.execCommand = runnerCommand(agentcli.RunnerCommandExec)
-		}
-		// The test devices of the profile's mobile checks (ADR-025).
-		list, err := prof.Checks()
-		if err != nil {
-			return steps.Result{}, err
-		}
-		if b.platforms = profile.MobilePlatforms(list); len(b.platforms) > 0 {
-			b.deviceCommand = runnerCommand(agentcli.RunnerCommandDevice)
+		for _, c := range registered {
+			if c.NotApplicableReason != nil {
+				b.unrun = append(b.unrun, c.ID)
+			}
 		}
 	}
 	if kind == "handoff" {
@@ -326,6 +340,44 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		captures["schema"], captures["kind"], captures["answer"] = schemaPath, kind, answer
 	}
 	return steps.Result{Outcome: steps.OK(), Output: output, Captures: captures}, nil
+}
+
+// grant sets the commands an edit role on provider runs through the run's
+// check service: the registered checks, where the check sandbox applies, and
+// with them the tasks, the project's VM and the test devices, which the same
+// service reaches (ADR-024, ADR-025). b.checks must be set.
+func (b *block) grant(ctx context.Context, prof *profile.Profile, provider string) error {
+	if len(b.checks) > 0 {
+		b.checkCommand = CheckCommand(ctx, provider)
+	}
+	if b.checkCommand == "" {
+		return nil
+	}
+	tasks, err := prof.Tasks()
+	if err != nil {
+		return err
+	}
+	for _, t := range tasks {
+		b.tasks = append(b.tasks, t.ID)
+	}
+	if len(b.tasks) > 0 {
+		b.taskCommand = runnerCommand(agentcli.RunnerCommandTask)
+	}
+	rt, err := prof.Runtime()
+	if err != nil {
+		return err
+	}
+	if rt != nil {
+		b.execCommand = runnerCommand(agentcli.RunnerCommandExec)
+	}
+	list, err := prof.Checks()
+	if err != nil {
+		return err
+	}
+	if b.platforms = profile.MobilePlatforms(list); len(b.platforms) > 0 {
+		b.deviceCommand = runnerCommand(agentcli.RunnerCommandDevice)
+	}
+	return nil
 }
 
 // sandboxUsable reports whether the check sandbox can be applied where the
@@ -736,6 +788,9 @@ type block struct {
 	profileJSON string
 	docs        []contractDoc
 	checks      []string
+	// unrun are the checks, of checks, with a not_applicable_reason, which
+	// never run; set only for commandsOfRole.
+	unrun       []string
 	checksAfter bool
 	inputs      []input
 	handoff     string
@@ -761,6 +816,9 @@ type block struct {
 	// deviceCommand the command the agent operates one with.
 	platforms     []string
 	deviceCommand string
+	// commandsOf is the edit role whose edit step's commands a read-only
+	// block lists (#68), "" for none.
+	commandsOf string
 	// handoffSchema is what the block says of the handoff schema, when the
 	// output is a handoff; handoffCheck, the command an edit role checks its
 	// handoff with; retry, what was wrong with the handoff this agent step's
@@ -830,6 +888,7 @@ func (b block) String() string {
 			p("%s", b.handoffSchema)
 			p("")
 		}
+		b.commandsOfRole(p)
 		p("Tool and output rules:")
 		p("- This role is read-only: it edits no file, runs no project code or check,")
 		p("  and uses no network. A write fails the step.")
@@ -924,6 +983,54 @@ func (b block) String() string {
 	b.blocked(p)
 	b.retryNote(p)
 	return s.String()
+}
+
+// commandsOfRole lists, in a read-only block, the commands the edit role
+// commandsOf can execute in its edit step, as that step's block grants them
+// (#68); nothing when the block names no such role.
+func (b block) commandsOfRole(p func(string, ...any)) {
+	if b.commandsOf == "" {
+		return
+	}
+	p("Commands the %s can execute in its edit step (it runs no other: any other", b.commandsOf)
+	p("command is refused, for an approval nobody can give in an unattended step):")
+	p("- Reading, searching and editing the worktree's files.")
+	checks := slices.DeleteFunc(slices.Clone(b.checks), func(id string) bool { return slices.Contains(b.unrun, id) })
+	switch {
+	case len(b.checks) == 0:
+		p("- No check: the profile registers none.")
+	case len(checks) == 0:
+		p("- No check: every registered check is not applicable here, so none runs.")
+	case b.checkCommand == "":
+		p("- No check: the check sandbox can't apply where the run's driver runs, so the")
+		p("  %s runs none. ProdCaptain runs the registered checks after the step: %s.", b.commandsOf, strings.Join(checks, " "))
+	default:
+		p("- Each registered check, with `prodcaptain check <id>`, in the check sandbox,")
+		p("  with no network, no git metadata and no credentials: %s.", strings.Join(checks, " "))
+	}
+	if len(b.unrun) > 0 {
+		p("- Never a check registered as not applicable here, which no step runs, in the")
+		p("  step or after it, so it verifies no criterion: %s.", strings.Join(b.unrun, " "))
+	}
+	if b.taskCommand != "" {
+		p("- Each registered task, with `prodcaptain task <id>`: %s.", strings.Join(b.tasks, " "))
+	} else {
+		p("- No task: the profile registers none the %s can run.", b.commandsOf)
+	}
+	if b.execCommand != "" {
+		p("- Any command in the project's VM, with `prodcaptain exec -- <command>`: it sees")
+		p("  the worktree's files, without git metadata, the guest's own disk, such as its")
+		p("  /tmp, which it can read and write, and the services the run started; and of")
+		p("  the network only what the project's runtime allows (ADR-024). It never reaches")
+		p("  the operator's Docker, a host network or the host's files outside the worktree.")
+	} else {
+		p("- No command in a VM: the project has no runtime the %s can use.", b.commandsOf)
+	}
+	if b.deviceCommand != "" {
+		p("- The run's test devices (%s), with `prodcaptain device`: install, launch,", strings.Join(b.platforms, ", "))
+		p("  drive and look at the app; never a real device.")
+	}
+	p("")
 }
 
 // retryNote ends the block of an agent step that runs again for its invalid

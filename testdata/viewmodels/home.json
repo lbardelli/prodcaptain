@@ -443,7 +443,7 @@
       {
         "name": "develop-issue",
         "file": "workflows/develop-issue-v1.0.yaml",
-        "description": "Deliver one GitHub issue (J3). The run claims the worktree, checks its prerequisites and the issue's contracts, and puts the worktree on the issue's branch. The implementer runs develop-gh between the git-move guards; the required checks then run, with up to budgets.check_repair repairs. ProdCaptain commits, pushes and opens the pull request, and the review cycle reviews, challenges, remediates and verifies it. The run ends with the readiness comment on the pull request and the summary.",
+        "description": "Deliver one GitHub issue (J3). The run claims the worktree, checks its prerequisites and the issue's contracts, and puts the worktree on the issue's branch. A read-only drafter then lists each acceptance criterion that needs a command the implementer can't execute, which the run warns of and reports as not confirmed. The implementer runs develop-gh between the git-move guards; the required checks then run, with up to budgets.check_repair repairs. ProdCaptain commits, pushes and opens the pull request, and the review cycle reviews, challenges, remediates and verifies it. The run ends with the readiness comment on the pull request and the summary.",
         "params": [
           {
             "name": "issue"
@@ -1212,6 +1212,7 @@
                   "challenge-cr",
                   "code-review",
                   "contract-doc-update",
+                  "criteria-commands",
                   "develop-gh",
                   "feature-intake",
                   "implement-cr",
@@ -1726,7 +1727,7 @@
               "state": "Approve the contracts",
               "next_step": {
                 "headline": "This run needs you: approve the contracts",
-                "line": "Step 26 of 57. The run goes on once you approve them.",
+                "line": "Step 29 of 60. The run goes on once you approve them.",
                 "tone": "attention",
                 "main": {
                   "id": "review",
@@ -1785,7 +1786,7 @@
               "state": "Running implement",
               "next_step": {
                 "headline": "Working on implement",
-                "line": "Step 9 of 58. Nothing for you to do.",
+                "line": "Step 12 of 61. Nothing for you to do.",
                 "tone": "working"
               },
               "inline": "stop",
@@ -2515,7 +2516,7 @@
           "state": "Approve the contracts",
           "next_step": {
             "headline": "This run needs you: approve the contracts",
-            "line": "Step 26 of 57. The run goes on once you approve them.",
+            "line": "Step 29 of 60. The run goes on once you approve them.",
             "tone": "attention",
             "main": {
               "id": "review",
@@ -2783,7 +2784,7 @@
           "state": "Running implement",
           "next_step": {
             "headline": "Working on implement",
-            "line": "Step 9 of 58. Nothing for you to do.",
+            "line": "Step 12 of 61. Nothing for you to do.",
             "tone": "working"
           },
           "inline": "stop",

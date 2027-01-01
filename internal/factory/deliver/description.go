@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/ghx"
@@ -264,8 +265,9 @@ func (d *delivery) edits(round, issue int) (blockEdit, error) {
 		if n == round && h.Review != nil && h.Review.Description != nil {
 			e.summary = h.Review.Description
 		}
+		// The spaces of a command a criterion names are kept (#68).
 		for _, c := range h.CriteriaNotConfirmed {
-			e.criteria = append(e.criteria, oneLine(c))
+			e.criteria = append(e.criteria, criteria.JoinLines(c))
 		}
 		if h.GuideDisposition != nil && h.GuideDisposition.Status == handoff.GuideUpdated {
 			e.guide = append(e.guide, fmt.Sprintf("fix round %d: %s", n, h.GuideDisposition.Line()))
@@ -305,8 +307,15 @@ func (d *delivery) edits(round, issue int) (blockEdit, error) {
 	if err != nil {
 		return e, err
 	}
+	// One line for a recorded criterion, as in the record (#68).
+	found, _, err := criteria.ReadCommands(d.in.RunDir)
+	if err != nil {
+		return e, err
+	}
 	for _, u := range moved {
-		e.criteria = append(e.criteria, u.Line())
+		if !found.Holds(u.Criterion) {
+			e.criteria = append(e.criteria, u.Line())
+		}
 	}
 	return e, nil
 }

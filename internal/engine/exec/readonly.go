@@ -55,15 +55,24 @@ func removeStagedAnswer(step *model.Step) {
 	_ = os.Remove(stagedAnswer(step.ReadOnly.Answer))
 }
 
+// removeAnswers removes a read-only step's answer, staged or saved, which
+// only an earlier attempt can have left.
+func removeAnswers(step *model.Step) error {
+	for _, path := range []string{step.ReadOnly.Answer, stagedAnswer(step.ReadOnly.Answer)} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("read-only step: remove the earlier answer: %w", err)
+		}
+	}
+	return nil
+}
+
 // prepareReadOnly readies a read-only step's launch: it removes an answer,
 // staged or saved, an earlier attempt left, so only this session's can be
 // taken, and records the worktree's state, which the session must leave
 // unchanged.
 func prepareReadOnly(ctx context.Context, step *model.Step, claimedByOther func() string) (readOnlyStart, error) {
-	for _, path := range []string{step.ReadOnly.Answer, stagedAnswer(step.ReadOnly.Answer)} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return readOnlyStart{}, fmt.Errorf("read-only step: remove the earlier answer: %w", err)
-		}
+	if err := removeAnswers(step); err != nil {
+		return readOnlyStart{}, err
 	}
 	if err := os.MkdirAll(filepath.Dir(step.ReadOnly.Answer), 0o700); err != nil {
 		return readOnlyStart{}, fmt.Errorf("read-only step: %w", err)
@@ -98,6 +107,11 @@ func validateAnswer(schemaPath string, answer []byte) error {
 	return nil
 }
 
+// errWriteUnchecked is a read-only step whose worktree's state can't be read
+// after its session: no write is ruled out, so it fails as a permission
+// violation does, and nothing tolerates it (P7).
+var errWriteUnchecked = errors.New("read-only step: the worktree's state can't be read, so no write could be ruled out")
+
 // finishReadOnly fails a read-only step that wrote (P7): HEAD or the
 // worktree's git status changed, or its session ran with tools able to
 // write. A change while another run held the worktree's claim, at the start
@@ -110,7 +124,7 @@ func finishReadOnly(ctx context.Context, step *model.Step, adapter agentcli.Adap
 	inv *AgentInvocationResult, log Logger) error {
 	after, err := agentcli.CaptureWorktreeState(ctx, step.Workdir)
 	if err != nil {
-		return fmt.Errorf("read-only step: the worktree's state can't be read, so no write could be ruled out: %w", err)
+		return fmt.Errorf("%w: %w", errWriteUnchecked, err)
 	}
 	if err := start.state.CheckUnchanged(after); err != nil {
 		run := start.editor

@@ -1,0 +1,14 @@
+{
+  "criteria": [
+    {
+      "criterion": "The scraper test passes against the local database.",
+      "command": "printf 'services:\\n  scraper:\\n    network_mode: host\\n' > /tmp/override.yml && docker compose -f docker-compose.yml -f /tmp/override.yml run --rm scraper go test ./...",
+      "reason": "The profile registers no check or task that runs it, and the project has no runtime for prodcaptain exec."
+    },
+    {
+      "criterion": "The app opens on a real iPhone.",
+      "command": "xcrun devicectl device install app --device <udid> build/App.app",
+      "reason": "Only the simulator the run assigns is reachable, through prodcaptain device."
+    }
+  ]
+}

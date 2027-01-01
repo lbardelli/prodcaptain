@@ -17,6 +17,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
@@ -542,6 +543,13 @@ func (r *reviewRun) verifierFiles(n int) ([]inputFile, string, error) {
 			" a finding whose remedy is evidence, only when the proof in fix-handoff.json's review.proof shows it." +
 			" Give the verdict not_confirmable, with criterion naming the issue's acceptance criterion it leaves unproven, only when fix-handoff.json's review.missing_evidence lists the finding," +
 			" no file edit is left to make, and no step of the run, a registered check of checks.json included, can produce the evidence; otherwise criterion is null."
+		found, _, err := criteria.ReadCommands(r.in.RunDir)
+		if err != nil {
+			return nil, "", err
+		}
+		if extra := found.VerifyNote(); extra != "" {
+			note += " " + extra
+		}
 	}
 	return files, note, nil
 }

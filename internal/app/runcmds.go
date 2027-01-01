@@ -656,6 +656,33 @@ type runView struct {
 	// SecretReview is the review of the secret-scan findings the run waits
 	// on, or was set aside on (J3.11, #322).
 	SecretReview *secretReviewView `json:"secret_review,omitempty"`
+	// CriteriaCommands are the acceptance criteria the run found, before the
+	// implementation, to need a command the implementer can't execute, or
+	// why it couldn't check them (#68): a warning, shown while the run goes
+	// on and after it. Absent in a run that didn't check them.
+	CriteriaCommands *criteria.Commands `json:"criteria_commands,omitempty"`
+}
+
+// showCriteriaCommands adds to view, and prints as a warning, the criteria the
+// run found before the implementation to need a command the implementer
+// can't execute, and what kept it from checking them (#68). It prints
+// nothing for a run that found none.
+func (a *app) showCriteriaCommands(view *runView, dir string) error {
+	c, ok, err := criteria.ReadCommands(dir)
+	if err != nil || !ok {
+		return err
+	}
+	view.CriteriaCommands = &c
+	if n := len(c.Criteria); n > 0 {
+		a.text("  warning: %s", c.Lines()[0])
+		for _, u := range c.Criteria {
+			a.text("    %s", u.Line())
+		}
+	}
+	if c.Warning != "" {
+		a.text("  warning: %s", c.Warning)
+	}
+	return nil
 }
 
 // showDelivered adds to view, and prints, what the run's delivery proved and
@@ -749,6 +776,9 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 		// What the run delivered, as its headline says it (#203).
 		done := milestoneDone(info, m, nil)
 		a.text("  %s. %s", done.Headline, done.Line)
+	}
+	if err := a.showCriteriaCommands(&view, dir); err != nil {
+		return view, err
 	}
 	a.printOutput(view)
 	if view.SecretReview = secretReviewOf(info); view.SecretReview != nil {

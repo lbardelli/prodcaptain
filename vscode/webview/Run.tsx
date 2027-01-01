@@ -14,7 +14,7 @@ import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
 import { AddCheckForm, ChecksPanel, isChecksPark } from './Checks';
 import { isPermissionsPark, PermissionsPanel } from './Permissions';
-import type { Action, Explained, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestonePromotion, MilestoneRound, Publication, PublishedIssue, RunContract, RunForm, RunView, SecretReview, UnconfirmedCriterion } from './protocol';
+import type { Action, CriteriaCommands, Explained, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestonePromotion, MilestoneRound, Publication, PublishedIssue, RunContract, RunForm, RunView, SecretReview, UnconfirmedCriterion } from './protocol';
 import type { Host } from './App';
 import { criterionText, skippedText } from './protocol';
 
@@ -164,6 +164,7 @@ export function Run({
         ) : null}
       </NextStepBar>
       {view.secret_review ? <SecretReviewPanel runId={view.run_id} review={view.secret_review} pending={pending} send={send} host={host} /> : null}
+      {view.criteria_commands ? <CriteriaCommandsWarning commands={view.criteria_commands} /> : null}
       {adding ? <AddCheckForm main={adding} pending={pending} send={send} onDone={() => setAdding(undefined)} /> : null}
       {confirming ? (
         <ConfirmDialog
@@ -742,6 +743,41 @@ const DECISIONS: [string, string, string][] = [
  * which opens its line in the editor, or says only the scanned tree holds it.
  * Rescan and resume is the run's main action.
  */
+/**
+ * The warning a delivery gives before its implementation (issue 68): each
+ * acceptance criterion that needs a command the implementer can't execute,
+ * with the command and the reason, which the run reports as not confirmed
+ * while it goes on; and what kept it from checking them. Nothing when it
+ * found none.
+ */
+export function CriteriaCommandsWarning({ commands }: { commands: CriteriaCommands }) {
+  const { criteria, warning } = commands;
+  if (criteria.length === 0 && !warning) {
+    return null;
+  }
+  const one = criteria.length === 1;
+  return (
+    <section className="criteria-commands" aria-label="Criteria the implementer can't verify">
+      {criteria.length > 0 ? (
+        <>
+          <h3>
+            {criteria.length} acceptance {one ? 'criterion needs' : 'criteria need'} a command the implementer can't execute
+          </h3>
+          <p className="quiet">The run goes on without waiting for you, and reports {one ? 'it' : 'them'} as not confirmed.</p>
+          <ul className="bullets">
+            {criteria.map((c, i) => (
+              <li key={i} data-unrunnable={i + 1}>
+                <span className="criterion-text">{c.criterion}</span> needs <code>{c.command}</code>: <span className="unrunnable-reason">{c.reason}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {warning ? <p className="criteria-commands-warning">{warning}</p> : null}
+    </section>
+  );
+}
+
 export function SecretReviewPanel({ runId, review, pending, send, host }: { runId: string; review: SecretReview; pending: boolean; send: Send; host?: Host }) {
   return (
     <section className="secret-review" aria-label={review.title}>

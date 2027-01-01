@@ -36,4 +36,11 @@ func TestBodyNamesTheIssueByWhatItConfirmed(t *testing.T) {
 			t.Errorf("the body lacks %q:\n%s", want, got)
 		}
 	}
+
+	// R1-6 (#68): a criterion's command keeps its spaces; a line break
+	// joins onto one line.
+	h.CriteriaNotConfirmed = []string{"The DB test passes.: needs `grep -q \"a  b\" out.txt`, which the implementer\n  can't execute: no runtime."}
+	if got := body(7, h); !strings.Contains(got, "\n- The DB test passes.: needs `grep -q \"a  b\" out.txt`, which the implementer can't execute: no runtime.\n") {
+		t.Errorf("the body doesn't keep the command's spaces on one line:\n%s", got)
+	}
 }

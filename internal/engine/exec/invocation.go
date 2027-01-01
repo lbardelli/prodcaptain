@@ -61,6 +61,9 @@ type AgentInvocationResult struct {
 	// Quota is set when a crashed headless turn's adapter classified it as
 	// quota (E4).
 	Quota *model.Quota
+	// Violation is set when a read-only step wrote to the worktree or ran
+	// with tools able to (P7): its failure is never a warning.
+	Violation bool
 
 	CLI                 string
 	Model               string

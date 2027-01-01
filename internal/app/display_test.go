@@ -116,7 +116,10 @@ func TestRerunFromReason(t *testing.T) {
 		readFixture(t, "status-"+state, &struct{ Result *graphView }{&v})
 		found := false
 		for _, n := range v.Graph.Nodes {
-			if slices.Contains(n.Badges, badgeReadOnly) {
+			// A reached one in a running run, such as develop-issue's
+			// criteria check before the implementation (#68), is
+			// TestRerunFromOnceStopped's.
+			if slices.Contains(n.Badges, badgeReadOnly) && (state != "running" || n.State == nodePending) {
 				found = true
 				if got := n.Unavailable[actionResumeFrom]; got != reason {
 					t.Errorf("%s: read-only step %s says %q, want %q", state, n.ID, got, reason)

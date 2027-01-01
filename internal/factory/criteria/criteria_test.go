@@ -95,3 +95,13 @@ func TestSetOutcome(t *testing.T) {
 		t.Errorf("Comment = %q; want the marker first, and that the issue closes", body)
 	}
 }
+
+// R1-6 (#68): a criterion as the readiness comment and status list it keeps
+// the spaces of the command it names, on one line.
+func TestCriterionLineKeepsTheSpaces(t *testing.T) {
+	t.Parallel()
+	x := Criterion{N: 1, Criterion: "The DB test passes.: needs `grep -q \"a  b\" out.txt`,\n  which no step runs."}
+	if got, want := x.Line(), "1. The DB test passes.: needs `grep -q \"a  b\" out.txt`, which no step runs.: not confirmed"; got != want {
+		t.Errorf("Line() = %q; want %q", got, want)
+	}
+}

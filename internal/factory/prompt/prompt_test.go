@@ -714,6 +714,9 @@ func TestPromptComposeRefuses(t *testing.T) {
 		{"a missing input", map[string]string{"skill": "develop-gh", "inputs": "issue.json, gone.json"}, "missing inputs: gone.json", "`prodcaptain resume "},
 		{"an input outside the worktree", map[string]string{"skill": "develop-gh", "inputs": "../x"}, "", ""},
 		{"no word on later checks", map[string]string{"skill": "develop-gh", "checks_after": ""}, "", ""},
+		// #68: only a read-only step lists an edit role's commands.
+		{"commands of, in the edit class", map[string]string{"skill": "develop-gh", "commands_of": "implementer"}, "", ""},
+		{"commands of a read-only role", map[string]string{"skill": "develop-gh", "class": "read-only", "commands_of": "reviewer"}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := setup(t, "claude")
@@ -791,6 +794,103 @@ func TestPromptComposeReadOnly(t *testing.T) {
 				t.Errorf("answer = %q, want %q", got, answer)
 			}
 		})
+	}
+}
+
+// #68: a read-only step that reads, before the implementation, which criteria
+// need a command the implementer can't execute is told what the implementer's
+// edit step will grant: the checks where the check sandbox applies, with the
+// tasks and the project's VM, and no check where it doesn't. An edit step's
+// block never lists another role's commands.
+func TestPromptComposeListsTheImplementersCommands(t *testing.T) {
+	t.Cleanup(func() { sandboxUsable = func(context.Context) bool { return false } })
+	for _, tc := range []struct {
+		name           string
+		usable, extras bool
+		want, absent   []string
+		unrun          []string // checks given a not_applicable_reason
+	}{
+		{"sandbox usable, a task and a runtime", true, true,
+			[]string{"Commands the implementer can execute in its edit step", "`prodcaptain check <id>`, in the check sandbox,\n  with no network, no git metadata and no credentials: go-test go-vet.",
+				"`prodcaptain task <id>`: db-reset.", "Any command in the project's VM, with `prodcaptain exec -- <command>`",
+				// R2-2, ADR-024: the guest's own disk is in reach; only the host's files outside the worktree are not.
+				"the guest's own disk, such as its\n  /tmp, which it can read and write", "It never reaches\n  the operator's Docker, a host network or the host's files outside the worktree."},
+			[]string{"No check:", "No task:", "No command in a VM", "not applicable"}, nil},
+		{"sandbox usable, no task or runtime", true, false,
+			[]string{"`prodcaptain check <id>`", "No task: the profile registers none the implementer can run.", "No command in a VM: the project has no runtime the implementer can use."},
+			[]string{"No check:", "prodcaptain exec"}, nil},
+		{"no sandbox", false, true,
+			[]string{"No check: the check sandbox can't apply where the run's driver runs", "runs the registered checks after the step: go-test go-vet.", "No task:", "No command in a VM"},
+			[]string{"prodcaptain check <id>", "prodcaptain exec"}, nil},
+		// R3-2: a check that never runs is no way to verify a criterion.
+		{"a check not applicable", true, false,
+			[]string{"with no network, no git metadata and no credentials: go-test.",
+				"- Never a check registered as not applicable here, which no step runs, in the\n  step or after it, so it verifies no criterion: go-vet."},
+			[]string{"credentials: go-test go-vet."}, []string{"go-vet"}},
+		{"every check not applicable", true, false,
+			[]string{"- No check: every registered check is not applicable here, so none runs.", "verifies no criterion: go-test go-vet."},
+			[]string{"prodcaptain check <id>"}, []string{"go-test", "go-vet"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sandboxUsable = func(context.Context) bool { return tc.usable }
+			schema, err := fs.ReadFile(prodcaptain.Content, "schemas/criteria-commands.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			worktree := t.TempDir()
+			if out, err := exec.Command("git", "init", "-q", worktree).CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v: %s", err, out)
+			}
+			in := setupIn(t, "claude", worktree, fstest.MapFS{"schemas/criteria-commands.json": {Data: schema}})
+			if tc.extras {
+				path := filepath.Join(homeOf(in.RunDir), "projects", "demo.json")
+				doc, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				extra := `"runtime": {"kind": "lima"}, "tasks": [{"id": "db-reset", "command": "reset", "timeout_s": 60, "runtime": true}], "checks":`
+				if err := os.WriteFile(path, []byte(strings.Replace(string(doc), `"checks":`, extra, 1)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, id := range tc.unrun {
+				path := filepath.Join(homeOf(in.RunDir), "projects", "demo.json")
+				doc, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(strings.Replace(string(doc), `{"id": "`+id+`",`, `{"id": "`+id+`", "not_applicable_reason": "not on this machine",`, 1)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			in.With = map[string]string{"skill": "develop-gh", "class": "read-only", "role": "drafter", "schema": "criteria-commands",
+				"answer": "criteria-commands.json", "inputs": "issue.json", "commands_of": "implementer"}
+			res, err := compose(context.Background(), in)
+			if err != nil || res.Outcome.Status != steps.StatusOK {
+				t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
+			}
+			text := res.Captures["prompt"]
+			for _, w := range tc.want {
+				if !strings.Contains(text, w) {
+					t.Errorf("the prompt lacks %q:\n%s", w, text)
+				}
+			}
+			for _, w := range tc.absent {
+				if strings.Contains(text, w) {
+					t.Errorf("the prompt has %q:\n%s", w, text)
+				}
+			}
+		})
+	}
+	// The implementer's own block grants its commands, and names no other
+	// role's.
+	in := setup(t, "claude")
+	res, err := compose(context.Background(), in)
+	if err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
+	}
+	if text := res.Captures["prompt"]; strings.Contains(text, "can execute in its edit step") {
+		t.Errorf("an edit step's block lists a role's commands:\n%s", text)
 	}
 }
 
@@ -954,5 +1054,21 @@ func TestPromptComposeListsLinkedContracts(t *testing.T) {
 		t.Errorf("prompt.compose with a link to no profile = %+v; want it refused", res.Outcome)
 	} else if text := fmt.Sprint(err) + res.Outcome.Reason + res.Outcome.Next; !strings.Contains(text, "context.contracts_project") {
 		t.Errorf("the refusal %q names no context.contracts_project to correct", text)
+	}
+}
+
+// R2-5, ADR-003: commands_of is an input of prompt.compose@2 only; the name
+// the shipped snapshots use keeps its inputs, and refuses it.
+func TestPromptComposeTakesCommandsOfAsVersion2Only(t *testing.T) {
+	t.Parallel()
+	in := steps.Input{RunDir: t.TempDir(), With: map[string]string{"skill": "criteria-commands", "role": "drafter", "class": ClassReadOnly, "commands_of": "implementer"}}
+	if _, err := compose1(context.Background(), in); err == nil || !strings.Contains(err.Error(), "with.commands_of needs prompt.compose@2") {
+		t.Errorf("prompt.compose with commands_of = %v; want a refusal naming prompt.compose@2", err)
+	}
+	Register()
+	for name, want := range map[string]bool{ComposeName: true, Compose2Name: true} {
+		if _, ok := steps.Lookup(name); ok != want {
+			t.Errorf("%s registered %v; want %v", name, ok, want)
+		}
 	}
 }

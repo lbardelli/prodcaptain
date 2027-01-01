@@ -17,7 +17,9 @@ import (
 // to the step that wrote it. Sent back, that step runs again with only the
 // steps that make its prompt: no delivery built-in and no other agent step,
 // which would refuse its uncommitted edits or decide anew what it is given.
-// develop-issue's implement runs again from its prompt, after the branch.
+// develop-issue's implement runs again from criteria.commands, whose record
+// of the criteria found before the implementation its prompt reads (#68),
+// after the read-only step that found them.
 func TestEveryHandoffCheckNamesItsAgentStep(t *testing.T) {
 	files, err := fs.Glob(prodcaptain.Content, "workflows/*.yaml")
 	if err != nil {
@@ -56,8 +58,8 @@ func TestEveryHandoffCheckNamesItsAgentStep(t *testing.T) {
 	for _, f := range files {
 		walk(f, parse(t, prodcaptain.Content, f).Steps)
 	}
-	if starts["prompt"] != 1 || len(starts) != 1 {
-		t.Errorf("develop-issue's implement runs again from %v; want its prompt", starts)
+	if starts["unrunnable"] != 1 || len(starts) != 1 {
+		t.Errorf("develop-issue's implement runs again from %v; want criteria.commands, which its prompt reads", starts)
 	}
 	if checked == 0 {
 		t.Fatal("no workflow checks a handoff")

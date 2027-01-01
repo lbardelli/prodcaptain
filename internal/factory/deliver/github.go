@@ -313,8 +313,10 @@ func body(issue int, h handoff.Handoff) string {
 	fmt.Fprintf(&b, "## Summary\n%s\n", h.Summary)
 	if len(h.CriteriaNotConfirmed) > 0 {
 		b.WriteString("\n## Criteria not confirmed\n")
+		// One line each, with the spaces of a command a criterion names
+		// kept (#68).
 		for _, c := range h.CriteriaNotConfirmed {
-			fmt.Fprintf(&b, "- %s\n", oneLine(c))
+			fmt.Fprintf(&b, "- %s\n", criteria.JoinLines(c))
 		}
 	}
 	fmt.Fprintf(&b, "\n## User guide\n%s\n", h.GuideDisposition.Line())

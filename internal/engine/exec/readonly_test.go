@@ -1,6 +1,8 @@
 package exec
 
 import (
+	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -23,10 +25,14 @@ type readOnlyRunner struct {
 	tools    string // the init event's tools, as JSON
 	result   string // the result event
 	exit     int    // the exit code
+	startErr error  // the process's start error: no session runs
 }
 
 func (r *readOnlyRunner) RunAgent(o *AgentProcessOptions) (ProcessResult, error) {
 	r.calls = append(r.calls, o.Args)
+	if r.startErr != nil {
+		return ProcessResult{}, r.startErr
+	}
 	if r.work != nil {
 		r.work(r.worktree)
 	}
@@ -134,6 +140,95 @@ func TestReadOnlyStep(t *testing.T) {
 	}
 }
 
+// R2-1, P7: a read-only step that wrote, or ran with a tool able to, fails
+// as a permission violation, which no warn_on_failure, warn_on_quota or
+// continue_on_failure tolerates: the run never goes on past the write. Its
+// other failures, as no answer, stay warnings.
+func TestReadOnlyStepViolationIsNeverAWarning(t *testing.T) {
+	answered := `{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":` + validFindings + `}`
+	for _, tc := range []struct {
+		name      string
+		runner    readOnlyRunner
+		tolerated bool
+	}{
+		{"wrote a file", readOnlyRunner{tools: readOnlyTools, result: answered, work: func(w string) {
+			_ = os.WriteFile(filepath.Join(w, "x.md"), []byte("x\n"), 0o600)
+		}}, false},
+		{"ran with Bash", readOnlyRunner{tools: `["Read","Grep","Glob","Bash","StructuredOutput"]`, result: answered}, false},
+		{"gave no answer", readOnlyRunner{tools: readOnlyTools, result: `{"type":"result","subtype":"success","is_error":false,"result":"done"}`}, true},
+		// R2-1: a write no check could rule out is never tolerated.
+		{"left a worktree whose state can't be read", readOnlyRunner{tools: readOnlyTools, result: answered, work: func(w string) {
+			_ = os.RemoveAll(filepath.Join(w, ".git"))
+		}}, false},
+		// R1-1: a CLI whose process never started ran no session, as a
+		// missing CLI runs none: the step's own flow control decides.
+		{"its CLI's process never started", readOnlyRunner{startErr: errors.New("fork/exec claude: exec format error")}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step, ctx, _ := readOnlyStep(t)
+			step.WarnOnFailure, step.WarnOnQuota, step.ContinueOnFailure = true, true, true
+			runner := tc.runner
+			runner.worktree = ctx.WorkingDir
+
+			outcome, err := RunClassified(ctx, func() (StepOutcome, error) { return ExecuteAgentStep(step, ctx, &runner, &mockLogger{}) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome != OutcomeFailed {
+				t.Fatalf("outcome %s; want failed", outcome)
+			}
+			if got := ToleratedFailure(ctx, step, outcome); got != tc.tolerated {
+				t.Errorf("tolerated = %v with failure kind %q; want %v", got, ctx.StepFailure.Kind, tc.tolerated)
+			}
+			if violation := ctx.StepFailure.Kind == model.FailurePermission; violation == tc.tolerated {
+				t.Errorf("failure kind %q; want a permission violation %v", ctx.StepFailure.Kind, !tc.tolerated)
+			}
+		})
+	}
+}
+
+// A read-only step that fails before its session starts, as when its CLI
+// can't launch or its agent has no profile, leaves no answer either: not the
+// earlier attempt's, which a later step would take as this one's (#68).
+func TestReadOnlyStepFailingBeforeItsSessionLeavesNoAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(ctx *model.ExecutionContext)
+	}{
+		{"the launch check fails", func(ctx *model.ExecutionContext) {
+			ctx.AgentLaunch = func(context.Context, string) (model.AgentLaunch, error) {
+				return model.AgentLaunch{}, errors.New("claude is not installed")
+			}
+		}},
+		{"the agent has no profile", func(ctx *model.ExecutionContext) {
+			ctx.ProfileStore = &config.Config{ActiveAgents: map[string]*config.Agent{}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step, ctx, answer := readOnlyStep(t)
+			tc.setup(ctx)
+			staged := answer + ".staged"
+			if err := os.WriteFile(staged, []byte(`{"stale":true}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runner := readOnlyRunner{tools: readOnlyTools, worktree: ctx.WorkingDir}
+
+			outcome, err := ExecuteAgentStep(step, ctx, &runner, &mockLogger{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome != OutcomeFailed || len(runner.calls) != 0 {
+				t.Fatalf("outcome %s after %d launches; want failed, and no session", outcome, len(runner.calls))
+			}
+			for _, path := range []string{answer, staged} {
+				if got, err := os.ReadFile(path); !os.IsNotExist(err) {
+					t.Errorf("the step left the earlier attempt's answer %s: %q", path, got)
+				}
+			}
+		})
+	}
+}
+
 // R1-2: a read-only session that hit its account's usage limit and also
 // changed the worktree fails on the change, never as quota, so the run fails
 // instead of parking to resume past the write; the same limit with no change
@@ -146,7 +241,8 @@ func TestReadOnlyStepQuotaWithAWriteFails(t *testing.T) {
 		write bool
 		kind  model.FailureKind
 	}{
-		{"with a write", true, model.FailureInfrastructure},
+		// A permission violation, which no warning tolerates (R2-1).
+		{"with a write", true, model.FailurePermission},
 		{"without one", false, model.FailureQuota},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -305,4 +401,35 @@ func TestReadOnlyStepValidation(t *testing.T) {
 			t.Errorf("%s: Validate = %v, want a read_only error", name, err)
 		}
 	}
+}
+
+// R2-1 (#68): a read-only step's permission violation ends neither a loop as
+// a success, through a break_if on failure, nor leaves a rerun cycle budget
+// to replay past the write; it stops both with its kind kept (P7).
+func TestReadOnlyViolationStopsLoopsAndReplays(t *testing.T) {
+	t.Run("a loop's break_if", func(t *testing.T) {
+		iterCtx := makeCtx()
+		iterCtx.StepFailure = model.StepFailure{Kind: model.FailurePermission}
+		step := &model.Step{ID: "draft", Prompt: "p", BreakIf: "failure", WarnOnFailure: true}
+		result, done := finishIterationBodyStep(iterCtx, "loop", intPtr(0), step, OutcomeFailed, func(*model.Step, bool) {})
+		if !done || !result.failed || result.breakTriggered {
+			t.Errorf("result %+v, done %v; want the loop failed, not broken out of", result, done)
+		}
+		if iterCtx.StepFailure.Kind != model.FailurePermission {
+			t.Errorf("failure kind %q; want %q kept", iterCtx.StepFailure.Kind, model.FailurePermission)
+		}
+	})
+	t.Run("a rerun cycle with budget left", func(t *testing.T) {
+		ctx := makeCtx()
+		ctx.AuditLogger = &mockAuditLogger{}
+		ctx.StepFailure = model.StepFailure{Kind: model.FailurePermission}
+		ctx.RepairFrame = &model.RepairFrame{CheckID: "check", Form: string(model.RepairRerun), Target: "draft", Budget: 3, Phase: model.RepairPhaseReplaying}
+		if stop := AbsorbReplayFailure(ctx, &model.Step{ID: "check", Command: "check-it"}, "draft", OutcomeFailed); !stop {
+			t.Fatal("the cycle goes on past the write; want it stopped")
+		}
+		if ctx.StepFailure.Kind != model.FailurePermission || ctx.RepairFrame.Phase != model.RepairPhaseFailed || ctx.PendingRewind != nil {
+			t.Errorf("failure %q, frame %+v, rewind %+v; want the permission violation kept, the frame failed and no replay",
+				ctx.StepFailure.Kind, ctx.RepairFrame, ctx.PendingRewind)
+		}
+	})
 }

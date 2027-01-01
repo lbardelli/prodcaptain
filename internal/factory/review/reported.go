@@ -437,8 +437,17 @@ func (r *reviewRun) recordCriteria(issue, pr int, c *Cycle) (criteria.Record, er
 			}
 		}
 	}
+	// A finding moved to a criterion the run recorded before the
+	// implementation is that criterion, which the implementation's handoff
+	// already lists: one outcome for it (#68).
+	found, _, err := criteria.ReadCommands(r.in.RunDir)
+	if err != nil {
+		return criteria.Record{}, err
+	}
 	for _, u := range c.Unconfirmed {
-		items = append(items, criteria.Item{Criterion: u.Criterion, Finding: u.FindingID})
+		if !found.Holds(u.Criterion) {
+			items = append(items, criteria.Item{Criterion: u.Criterion, Finding: u.FindingID})
+		}
 	}
 	if !implemented && len(items) == 0 {
 		return criteria.Record{}, nil
