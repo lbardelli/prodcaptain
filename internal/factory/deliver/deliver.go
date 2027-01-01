@@ -52,6 +52,11 @@ const (
 // nothing is committed, and HEAD stays the certified head.
 const Unchanged = "unchanged"
 
+// NoChange is deliver.commit's result for a closeout issue whose agent
+// reported done with no change (#71): there is no commit to push, and
+// deliver.commit has recorded the report on the issue and closed it.
+const NoChange = "nochange"
+
 var registerOnce sync.Once
 
 // Register adds this package's built-ins to the step registry, on the

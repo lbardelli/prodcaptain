@@ -1109,6 +1109,20 @@ func (d *delivery) commitTree(ctx context.Context) (steps.Result, error) {
 			}
 			return d.committed(Commit{Step: step, SHA: head, Tree: tree}, Unchanged)
 		case !made:
+			if ok, err := d.closeoutNoChange(); err != nil {
+				return steps.Result{}, err
+			} else if ok {
+				// A closeout whose agent reports done with nothing to change
+				// (#71): no commit and no pull request; the report goes on the
+				// issue, which is closed.
+				if required, err := d.certified(ctx, tree); err != nil || required.Outcome.Status != steps.StatusOK {
+					return required, err
+				}
+				if err := d.report(ctx); err != nil {
+					return steps.Result{}, err
+				}
+				return d.committed(Commit{Step: step, SHA: head, Tree: tree}, NoChange)
+			}
 			return steps.Result{}, d.refuse("make the change the step should deliver", "nothing to commit: the worktree has no change")
 		}
 	}

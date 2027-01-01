@@ -36,13 +36,14 @@ Each body is self-contained and follows `issue-template.md`. It names:
 - Read the group's verification issue and its comments. The operator's findings there are evidence. A verification issue closed without the record its Verification asks for (run IDs, PR and issue links) is listed in the PR body as an operator item.
 - Work beyond documentation corrections, such as a code fix or a feature, is not this closeout's deliverable. When the operator directs it into the PR, the PR body lists it under "Deferred contract changes", with each contract location it contradicts and the `contract-doc-update` it needs. The overview closeout records it as unresolved drift until that update is approved.
 - Deliverable: the delivery PR applies each verified documentation correction. Its body lists each mismatch that needs a code fix or an approved contract change, with evidence (file and line, PR, issue, test).
+- When every in-scope document already matches the code, no change is the correct result: the run comments the reconciliation report on the issue and closes it, without a PR.
 - Contract documents (`context.docs[]` roles) are not edited in this PR. A needed contract change goes through `contract-doc-update` and its approval. The PR records it as a mismatch.
 - Verification: every correction cites the evidence it rests on; the PR's checks pass.
 
 ## closeout-<group>-tests: audit and improve tests
 
 - Run `audit-tests` on the group's tests, from retained timing reports, or through the audit's bounded-run approval when the evidence is insufficient.
-- Deliverable: the delivery PR applies the in-scope, behavior-preserving improvements. For each one, it records the evidence, the behavior preserved and the verification. When the evidence is insufficient or no change is justified, the PR body records that outcome and the report path. In that case, the deliverable is the report summary.
+- Deliverable: the delivery PR applies the in-scope, behavior-preserving improvements. For each one, it records the evidence, the behavior preserved and the verification. When the evidence is insufficient or no change is justified, the PR body records that outcome and the report path. In that case, the deliverable is the report summary. A run whose agent reports `done` with no change opens no PR: the report is posted as a comment on the closeout issue, which is closed, so the issues that depend on it are unblocked (#71).
 - Verification: the project's checks pass before and after; the audit report is attached or linked.
 
 ## closeout-<group>-overview: the phase overview
