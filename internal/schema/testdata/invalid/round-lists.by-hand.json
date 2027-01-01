@@ -1,0 +1,7 @@
+{
+  "no_change": [],
+  "by_hand": [
+    {"issue": 4, "kind": "install", "what": "Install Lima.", "answer": "done"}
+  ],
+  "explanation": []
+}

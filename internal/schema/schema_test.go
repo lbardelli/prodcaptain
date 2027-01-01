@@ -148,6 +148,7 @@ var (
 		"round-lists.today-source":                        "$.explanation[0].today_source",
 		"round-lists.duplicate-by-hand":                   "$.by_hand[1]",
 		"round-lists.duplicate-no-change":                 "$.no_change[1]",
+		"round-lists.by-hand":                             "$.by_hand[0]",
 		"round-lists.multiline-what":                      "$.by_hand[0].what",
 		"roles.model-type":                                "$.reviewer.model",
 		"roles.unknown-cli":                               "$.reviewer.cli",

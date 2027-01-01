@@ -753,8 +753,8 @@ const (
 
 // J3b.8, J3b.4 and ADR-027 end to end, with auto-merge on (#288): #7, which
 // the report calls ready, and #9, blocked by #7, are both in the round. Its
-// designer adds Lima to the technology set for #7, lists #9 as needing no
-// change and Lima's install by hand for #7, answered done; the contracts
+// designer adds Lima to the technology set for #7 and lists #9 as needing no
+// change; the contracts
 // gate shows the exact text of the new member, and the round's pull request
 // merges it. #7's delivery then adds a line that describes it to the
 // architecture: its pull request is merged with no further approval, under
@@ -777,7 +777,7 @@ func TestDeliverMilestoneDescribes(t *testing.T) {
 		`{"issue": 8, "result": "unclear", "why": "No acceptance criteria."}, `+
 		`{"issue": 9, "result": "ready", "why": "It uses the thing."}]}`, 0o644)
 	d.phase(t, "milestone-contracts", `printf '%s' `+quote(describeArchRound)+` > docs/architecture.md
-`+roundLists(`{"no_change": [9], "by_hand": [{"issue": 7, "kind": "install", "what": "Install Lima 1.0 on the Mac.", "answer": "done"}],
+`+roundLists(`{"no_change": [9], "by_hand": [],
   "explanation": [{"issue": 7, "journey": "J1", "step": "", "change": "contract_only", "today": "Lima isn't in the technology set.", "today_source": "contract", "after": "Lima runs the project runtime.", "why": "#7 needs a VM for its checks."}]}`)+
 		handoffDone("Lima joins the technology set for #7.", "[]"))
 	// Each delivery describes what it built, once: #7's.
@@ -797,8 +797,8 @@ echo delivered >> delivered.txt
 
 	round, ok, err := milestone.ReadRound(r.Dir)
 	if err != nil || !ok || !round.Merged() || len(round.Issues) != 2 || round.Issues[0].Result != "ready" || !slices.Equal(round.NoChange, []int{9}) ||
-		len(round.ByHand) != 1 || round.ByHand[0].Answer != milestone.ByHandDone {
-		t.Errorf("round = %+v (%v, %v); want #7 and #9, both reported ready, #9 needing no change, Lima's install done, merged", round, ok, err)
+		len(round.ByHand) != 0 {
+		t.Errorf("round = %+v (%v, %v); want #7 and #9, both reported ready, #9 needing no change, no manual step, merged", round, ok, err)
 	}
 	led, err := milestone.ReadLedger(r.Dir)
 	if err != nil || len(led.Items) != 2 {
@@ -830,7 +830,6 @@ echo delivered >> delivered.txt
 	status := d.prodcaptain(t, "status", r.ID)
 	for _, line := range []string{
 		"round #9 Use the thing: ready, needs no contract change",
-		"round #7 needs install by hand: Install Lima 1.0 on the Mac. (done)",
 		"merged without a separate approval: docs/architecture.md, as it only adds lines that describe the issue, under ADR-027",
 	} {
 		if !strings.Contains(status, line) {

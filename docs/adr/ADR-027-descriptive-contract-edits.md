@@ -19,6 +19,8 @@ supersedes: ADR-020 (in part: every contract edit waits for Approve and merge); 
 
 **Superseded in part** by [ADR-028](ADR-028-milestone-release-candidate-branch.md) (#324): the architecture's text that must be approved is the one on the branch the pull request merges into, the milestone's release-candidate branch.
 
+**Superseded in part** by #69 (J3b.8): the round asks nothing about an install or a proof by hand and holds no issue for one. A criterion only a person can confirm is left not confirmed by the issue's delivery, and the operator records its outcome afterwards. The bullets below on lists by hand, answers and waiting no longer apply; `by_hand` stays in saved rounds only so older runs load.
+
 ## Context
 
 - **Issues reported as ready were left out** (#288). In milestone 8 the report called #248 ready. Its delivery added one paragraph to the architecture, so its pull request (#280) waited for **Approve and merge** ([ADR-020](ADR-020-contract-edits-in-a-delivery-pull-request.md)), and an issue it blocked would have waited too.

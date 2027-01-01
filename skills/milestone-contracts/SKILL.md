@@ -1,13 +1,13 @@
 ---
 name: milestone-contracts
-description: Draft the contract changes the issues of a GitHub milestone need before a run delivers them, a new member of the technology set included, and ask the operator about each user journey they serve, with the journey as it will be, what changes in it, the issues that need it and the exact text of every brief, architecture and ADR change under it. Also settles each unclear issue by the journey it proposes for it, lists each issue that needs no change, and asks about each install or proof by hand an issue needs first. Use at the start of a milestone run, so its issues work from approved contracts. It edits only the profile's contract documents and new ADRs.
+description: Draft the contract changes the issues of a GitHub milestone need before a run delivers them, a new member of the technology set included, and ask the operator about each user journey they serve, with the journey as it will be, what changes in it, the issues that need it and the exact text of every brief, architecture and ADR change under it. Also settles each unclear issue by the journey it proposes for it, lists each issue that needs no change, and asks about no install or proof by hand. Use at the start of a milestone run, so its issues work from approved contracts. It edits only the profile's contract documents and new ADRs.
 version: 1.2.0
 capabilities: [read-repo, edit-repo, interactive]
 ---
 
 # Milestone Contracts
 
-Before a milestone's issues are delivered, write the contract changes they need, and agree each one with the operator, journey by journey, with what the operator must install or prove by hand first. The issues then work from contracts the operator approved, and the run works alone: their pull requests need no approval after the work, except for what the work itself decides.
+Before a milestone's issues are delivered, write the contract changes they need, and agree each one with the operator, journey by journey. The issues then work from contracts the operator approved, and the run works alone: their pull requests need no approval after the work, except for what the work itself decides.
 
 ## Inputs
 
@@ -38,7 +38,7 @@ Before a milestone's issues are delivered, write the contract changes they need,
    - under it, the exact text of each change to the brief, the architecture and the ADRs it serves, marked parts and new members of the technology set included, each with its document and section.
 
    Ask at most four questions at a time, in the box or in a terminal alike. The answers are **Approve**, or a change the operator asks for: redraft the text and its explanation together, and ask again about that journey, with both. Never show a summary in place of the text: the operator approves what each document will say, bound to its sha256. There is no answer that skips a journey.
-7. **What is done by hand.** List each thing an issue needs before its delivery that an agent's step can't do: a tool or service to install on the Mac (`install`), or a proof to run by hand, such as on a real Mac or device (`proof`). Ask about each, with its issue: "Is this done?" The answers are **Done** or **Not yet**. An issue with one not done yet waits: the run doesn't deliver it, and says why. Never run a proof yourself.
+7. **No manual step.** Ask no question about an install or a proof by hand, and hold no issue for one: a run never depends on a person's step. A criterion that only a person can confirm, such as publishing a release or a check on a real device, is left to the issue's delivery, which records it as not confirmed and asks after the merge. Never run a proof yourself. Always write `by_hand` as `[]`.
 8. **Write.** Write the approved changes to the documents, exactly as shown, and nothing else. Then write the lists at the input's `lists` path, one JSON document:
 
    ```json
@@ -51,7 +51,7 @@ Before a milestone's issues are delivered, write the contract changes they need,
    ```
 
    `no_change` names each issue of the round that needs no contract change, each once; `by_hand` holds each item of step 7, with the operator's answer; `explanation` holds each entry of step 5, as the operator last saw it. `today_source` is `verified` when you checked the code, `contract` when **Today** comes from the current contract, and `not_established` when **Today** says what couldn't be established. `what`, `journey`, `today`, `after`, `why` and a `step` that isn't `""` are each one line of at most 1000 bytes. Each list is `[]` when there is none, and names only issues of the round; `explanation` names none that `no_change` names, and isn't empty when you changed a document. ProdCaptain adds each issue's title and link, and the contracts gate shows the explanation above the document diffs. ProdCaptain checks the lists; lists that aren't valid come back to you, with what is wrong.
-9. **Finish.** Propose to finish with a summary: each journey, its issues and the documents and sections it changed, with the marked parts by ID; the issues that need no change; and each install or proof by hand, with its answer. With no change to ask about, still propose to finish with the lists, for the operator to accept.
+9. **Finish.** Propose to finish with a summary: each journey, its issues and the documents and sections it changed, with the marked parts by ID; the issues that need no change. With no change to ask about, still propose to finish with the lists, for the operator to accept.
 
 ## What can still come later
 
