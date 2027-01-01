@@ -6,12 +6,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"prodcaptain"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/steps"
 )
 
@@ -187,6 +189,60 @@ func TestHandoffValidateRecordsWhereTold(t *testing.T) {
 	in.With = map[string]string{"record": "../handoff.json"}
 	if _, err := validate(context.Background(), in); err == nil {
 		t.Fatal("handoff.validate recorded a handoff outside the run folder")
+	}
+}
+
+// #68: a done implementation's record lists, as not confirmed, each
+// criterion the run found before it to need a command the implementer can't
+// execute, once, after the agent's own, and keeps the rest of what the agent
+// wrote. A fix round's record, a blocked handoff and a run with no such
+// criterion are recorded as written.
+func TestHandoffValidateAddsTheCriteriaFoundBefore(t *testing.T) {
+	found := criteria.Commands{Checked: true, Criteria: []criteria.Unrunnable{
+		{Criterion: "The DB test passes.", Command: "docker compose run --rm db-test", Reason: "No check runs it."},
+		{Criterion: "The  page\nis saved.", Command: "make save", Reason: "No task runs it."},
+	}}
+	line := found.NotConfirmed()
+	own := strings.Replace(done, `"criteria_not_confirmed":[]`, `"criteria_not_confirmed":["The app opens on a real Mac.","`+line[1]+`"]`, 1)
+	for _, tc := range []struct {
+		name, doc, record string
+		found             bool
+		want              []string
+	}{
+		{"the implementation", own, "", true, []string{"The app opens on a real Mac.", line[1], line[0]}},
+		{"a fix round", own, RoundRecord(1), true, []string{"The app opens on a real Mac.", line[1]}},
+		{"no criterion found", own, "", false, []string{"The app opens on a real Mac.", line[1]}},
+		{"blocked", blocked, "", true, []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := setupWith(t, tc.doc, map[string]string{"record": tc.record})
+			if tc.found {
+				if err := stateio.WriteJSONDurable(filepath.Join(in.RunDir, criteria.CommandsFile), found); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := validate(context.Background(), in); err != nil {
+				t.Fatal(err)
+			}
+			record := tc.record
+			if record == "" {
+				record = File
+			}
+			data, err := os.ReadFile(filepath.Join(in.RunDir, record))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var h Handoff
+			if err := json.Unmarshal(data, &h); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(h.CriteriaNotConfirmed, tc.want) {
+				t.Errorf("criteria not confirmed = %q; want %q", h.CriteriaNotConfirmed, tc.want)
+			}
+			if h.Summary != "go test: PASS" && tc.doc == own {
+				t.Errorf("summary = %q; want the agent's", h.Summary)
+			}
+		})
 	}
 }
 

@@ -14,10 +14,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/schema"
 	"prodcaptain/internal/steps"
 )
@@ -300,7 +302,9 @@ func Content(runDir string) (fs.FS, error) {
 // checked against the handoff schema from the run's snapshot, and a valid one
 // is copied to the run folder, at record (optional, relative to the run
 // folder; handoff.json by default, the implementation's: a remediation's
-// goes elsewhere, so it never replaces that one):
+// goes elsewhere, so it never replaces that one). A done implementation's
+// record also lists, as not confirmed, each criterion the run found before it
+// to need a command the implementer can't execute (#68):
 //
 //   - done is ok;
 //   - blocked parks the run as blocked, with the agent's reason: an
@@ -383,6 +387,11 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 	if err := ClearRetry(in.RunDir); err != nil {
 		return steps.Result{}, err
 	}
+	if h.Status == "done" && record == File {
+		if data, err = withUnrunnable(in.RunDir, data, &h); err != nil {
+			return steps.Result{}, err
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(filepath.Join(in.RunDir, record)), 0o700); err != nil {
 		return steps.Result{}, err
 	}
@@ -410,6 +419,34 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 		}, nil
 	}
 	return steps.Result{Outcome: steps.OK(), Output: h, Captures: captures}, nil
+}
+
+// withUnrunnable is the implementation's handoff data, h, with each acceptance
+// criterion the run found before the implementation to need a command the
+// implementer can't execute (criteria.CommandsFile, #68) added to its
+// criteria not confirmed, once: the run reports it as not confirmed, whatever
+// the agent listed. Without such a criterion, data is returned unchanged.
+func withUnrunnable(runDir string, data []byte, h *Handoff) ([]byte, error) {
+	c, ok, err := criteria.ReadCommands(runDir)
+	if err != nil || !ok {
+		return data, err
+	}
+	added := false
+	for _, line := range c.NotConfirmed() {
+		if !slices.ContainsFunc(h.CriteriaNotConfirmed, func(s string) bool { return flat(s) == line }) {
+			h.CriteriaNotConfirmed = append(h.CriteriaNotConfirmed, line)
+			added = true
+		}
+	}
+	if !added {
+		return data, nil
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	doc["criteria_not_confirmed"] = h.CriteriaNotConfirmed
+	return json.MarshalIndent(doc, "", "  ")
 }
 
 // Invalid is the blocked outcome of a step, in, that found the output of the

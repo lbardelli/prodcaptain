@@ -2,7 +2,9 @@ name: develop-issue
 description: >-
   Deliver one GitHub issue (J3). The run claims the worktree, checks its
   prerequisites and the issue's contracts, and puts the worktree on the
-  issue's branch. The implementer runs develop-gh between the git-move
+  issue's branch. A read-only drafter then lists each acceptance criterion
+  that needs a command the implementer can't execute, which the run warns
+  of and reports as not confirmed. The implementer runs develop-gh between the git-move
   guards; the required checks then run, with up to budgets.check_repair
   repairs. ProdCaptain commits, pushes and opens the pull request, and the
   review cycle reviews, challenges, remediates and verifies it. The run ends
@@ -25,7 +27,7 @@ steps:
     builtin: preflight.run
     with:
       class: edit
-      roles: implementer,reviewer,challenger,verifier
+      roles: implementer,reviewer,challenger,verifier,drafter
       checks: gh.auth,checks.required,contracts.approved
       issue: "{{issue}}"
 
@@ -49,6 +51,39 @@ steps:
       issue: "{{issue}}"
       title: "{{fetched.title}}"
 
+  # #68: before the implementer makes any edit, a read-only step lists each
+  # acceptance criterion whose verification needs a command the implementer
+  # can't execute. criteria.commands records them, the run warns and goes on,
+  # and the implementation's handoff lists each one as not confirmed. Nothing
+  # depends on the step: its failure, a usage limit included, is a warning.
+  - id: commands-prompt
+    builtin: prompt.compose
+    with:
+      skill: criteria-commands
+      role: drafter
+      class: read-only
+      schema: criteria-commands
+      answer: criteria-commands.json
+      inputs: "{{fetched.file}}"
+      commands_of: implementer
+    capture: commandsp
+
+  - id: commands
+    agent: drafter
+    mode: autonomous
+    autonomous_backend: headless
+    session: new
+    warn_on_failure: true
+    warn_on_quota: true
+    prompt: "{{commandsp.prompt}}"
+    read_only:
+      schema: "{{commandsp.schema}}"
+      answer: "{{commandsp.answer}}"
+
+  - id: unrunnable
+    builtin: criteria.commands
+    capture: unrunnable
+
   - id: prompt
     builtin: prompt.compose
     with:
@@ -58,6 +93,7 @@ steps:
       args: "#{{issue}}"
       inputs: "{{fetched.file}}"
       checks_after: "true"
+      note: "{{unrunnable.note}}"
     capture: composed
 
   - id: guard-before

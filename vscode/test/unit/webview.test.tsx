@@ -1586,6 +1586,46 @@ describe('webview', function () {
       assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['criteria', run.run_id, '1', 'not-met', '--json']);
     });
 
+    // Issue 68: while a delivery runs, and after, the Run screen warns of each
+    // acceptance criterion the run found, before its implementation, to need
+    // a command the implementer can't execute, with the command and the
+    // reason, and of criteria it couldn't check; a run that found none shows
+    // no warning.
+    it("warns of each criterion that needs a command the implementer can't execute (issue 68)", () => {
+      const m = mount();
+      const envelope = fixture('status-running');
+      const view = structuredClone(envelope.result as RunView);
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      assert.ok(m.container.querySelector('section.criteria-commands') === null, 'no warning before the run checked');
+
+      view.criteria_commands = { checked: true, criteria: [] };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      assert.ok(m.container.querySelector('section.criteria-commands') === null, 'no warning when none was found');
+
+      const command = "printf 'x' > /tmp/o.yml && docker compose -f /tmp/o.yml run --rm app";
+      view.criteria_commands = {
+        checked: true,
+        criteria: [{ criterion: 'The scraper test passes against the local database.', command, reason: 'No check or task runs it.' }],
+        warning: 'left out, as not word for word in the issue: "The scraper runs nightly."',
+      };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      const panel = m.container.querySelector('section.criteria-commands')!;
+      assert.ok(panel !== null, 'the warning shows');
+      assert.equal(panel.querySelector('h3')?.textContent, "1 acceptance criterion needs a command the implementer can't execute");
+      assert.equal(panel.querySelector('p.quiet')?.textContent, 'The run goes on without waiting for you, and reports it as not confirmed.');
+      assert.equal(panel.querySelector('[data-unrunnable="1"]')?.textContent, `The scraper test passes against the local database. needs ${command}: No check or task runs it.`);
+      assert.equal(panel.querySelector('[data-unrunnable="1"] code')?.textContent, command);
+      assert.equal(panel.querySelector('.criteria-commands-warning')?.textContent, 'left out, as not word for word in the issue: "The scraper runs nightly."');
+
+      view.criteria_commands = { checked: false, criteria: [], warning: 'the acceptance criteria were not checked for a command the implementer can\'t execute' };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      assert.ok(m.container.querySelector('section.criteria-commands h3') === null, 'no criterion heading when none was found');
+      assert.equal(
+        m.container.querySelector('section.criteria-commands .criteria-commands-warning')?.textContent,
+        "the acceptance criteria were not checked for a command the implementer can't execute",
+      );
+    });
+
     it("goes to the documents or the question with the main action, and the completed run's output", () => {
       for (const [state, panel] of [
         ['approval', '.gate-panel'],

@@ -733,7 +733,18 @@ func TestResumeRepairOnOtherProvider(t *testing.T) {
 
 	failed := p.start(t, "develop-issue", "issue=7", "--wait")
 	want(t, failed, runs.Failed, "checks/repair", "")
-	claude := p.agentLaunches(t, "claude")
+	// The criteria check before the implementation (#68) is a Claude
+	// launch too, the drafter's: these are the others.
+	others := func() []string {
+		var out []string
+		for _, l := range p.agentLaunches(t, "claude") {
+			if !strings.Contains(l, "Skill: criteria-commands") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	claude := others()
 	if len(claude) != 2 || !strings.Contains(claude[1], "--resume\n") {
 		t.Fatalf("claude launches %q; want the implementer, then its repair resuming its session", claude)
 	}
@@ -754,8 +765,8 @@ func TestResumeRepairOnOtherProvider(t *testing.T) {
 	if repair == "" || strings.Contains(repair, "\nresume\n") || strings.Contains(repair, session) {
 		t.Fatalf("the codex repair launch %q; want one that starts a new session, not Claude's %s", repair, session)
 	}
-	if n := len(p.agentLaunches(t, "claude")); n != 3 {
-		t.Errorf("%d claude launches; want the two before the resume and the challenger's", n)
+	if n := len(others()); n != 3 {
+		t.Errorf("%d claude launches besides the criteria check; want the two before the resume and the challenger's", n)
 	}
 	pins, err := profile.ReadPins(failed.Dir)
 	if err != nil {

@@ -79,12 +79,12 @@
       "changes": []
     },
     "snapshot": {
-      "workflows/README.md": "ab4a9f005885fde51369d48accb891a94a0f10a3d60a3c7fd79a25d056784395",
+      "workflows/README.md": "c82c4539ab0d34d57ca15b1cd1f5fd72adb18d3e46029b2eb0ca4d48a207eb5e",
       "workflows/approve-contracts-v1.0.yaml": "85887d3441b149a94a74d7d9718d708dc84d47101980bf4bb86bf76bcda8f7f4",
       "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
       "workflows/audit-tests-v1.0.yaml": "1c8f682517127afcd00199f96b106962a0f6965676d81d55ebe2ea0996a18deb",
       "workflows/deliver-milestone-v1.0.yaml": "2f6e9c3e8d30c76402e93f6576442284b2bdb82ed7348a019f9eac44937f389a",
-      "workflows/develop-issue-v1.0.yaml": "604e2169c28f657ba239e0460910202580be89e1b196b43da7736a01a714d690",
+      "workflows/develop-issue-v1.0.yaml": "d6495985e7c605bef2446c4d6344671ef3df1ef673b7726c861db876a22fafc1",
       "workflows/doc-triage-v1.0.yaml": "0b5c461d24f7131e0e5015aafdcfdae9495b1973986a1e4b6738cf457d46b5d5",
       "workflows/feature-intake-v1.0.yaml": "48a44dfb222b8e5d0ed0a116ef0f425eab5a26d9186d91045ac8a32a3abc996b",
       "workflows/journey-builder-v1.0.yaml": "63cd64485d13214f9863bc8360e283235fdf204d2b0d5cd78fd228e2142eb186",
@@ -256,6 +256,72 @@
           }
         },
         {
+          "id": "commands-prompt",
+          "step": "commands-prompt",
+          "kind": "builtin",
+          "label": "commands-prompt",
+          "state": "done",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": [],
+          "number": 7,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "commands",
+          "step": "commands",
+          "kind": "agent",
+          "label": "commands",
+          "state": "done",
+          "role": "drafter",
+          "agent": {
+            "role": "drafter",
+            "provider": "claude",
+            "account": 1
+          },
+          "badges": [
+            "read-only"
+          ],
+          "actions": [],
+          "number": 8,
+          "card": {
+            "who": "Drafter · claude",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "An ended run can't go back to a step. Re-run it instead."
+          }
+        },
+        {
+          "id": "unrunnable",
+          "step": "unrunnable",
+          "kind": "builtin",
+          "label": "unrunnable",
+          "state": "done",
+          "badges": [
+            "criteria.commands"
+          ],
+          "actions": [],
+          "number": 9,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
           "id": "prompt",
           "step": "prompt",
           "kind": "builtin",
@@ -265,7 +331,7 @@
             "prompt.compose"
           ],
           "actions": [],
-          "number": 7,
+          "number": 10,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -285,7 +351,7 @@
             "guard.no_git_moves"
           ],
           "actions": [],
-          "number": 8,
+          "number": 11,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -309,7 +375,7 @@
           },
           "badges": [],
           "actions": [],
-          "number": 9,
+          "number": 12,
           "card": {
             "who": "Implementer · claude",
             "status": "✓ Done",
@@ -404,7 +470,7 @@
             "guard.no_git_moves"
           ],
           "actions": [],
-          "number": 10,
+          "number": 13,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -424,7 +490,7 @@
             "guard.scope"
           ],
           "actions": [],
-          "number": 11,
+          "number": 14,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -444,7 +510,7 @@
             "handoff.validate"
           ],
           "actions": [],
-          "number": 12,
+          "number": 15,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -464,7 +530,7 @@
             "contract.check"
           ],
           "actions": [],
-          "number": 13,
+          "number": 16,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -484,7 +550,7 @@
             "deliver.commit"
           ],
           "actions": [],
-          "number": 14,
+          "number": 17,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -504,7 +570,7 @@
             "deliver.push"
           ],
           "actions": [],
-          "number": 15,
+          "number": 18,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -524,7 +590,7 @@
             "deliver.pr"
           ],
           "actions": [],
-          "number": 16,
+          "number": 19,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -562,7 +628,7 @@
             "review.inputs"
           ],
           "actions": [],
-          "number": 17,
+          "number": 20,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -583,7 +649,7 @@
             "prompt.compose"
           ],
           "actions": [],
-          "number": 18,
+          "number": 21,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -610,7 +676,7 @@
             "read-only"
           ],
           "actions": [],
-          "number": 19,
+          "number": 22,
           "card": {
             "who": "Reviewer · codex",
             "status": "✓ Done",
@@ -631,7 +697,7 @@
             "review.bind"
           ],
           "actions": [],
-          "number": 20,
+          "number": 23,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -652,7 +718,7 @@
             "review.inputs"
           ],
           "actions": [],
-          "number": 21,
+          "number": 24,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -673,7 +739,7 @@
             "prompt.compose"
           ],
           "actions": [],
-          "number": 22,
+          "number": 25,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -700,7 +766,7 @@
             "read-only"
           ],
           "actions": [],
-          "number": 23,
+          "number": 26,
           "card": {
             "who": "Challenger · claude",
             "status": "✓ Done",
@@ -721,7 +787,7 @@
             "review.select"
           ],
           "actions": [],
-          "number": 24,
+          "number": 27,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -1337,7 +1403,7 @@
             "review.readiness"
           ],
           "actions": [],
-          "number": 25,
+          "number": 28,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -1357,7 +1423,7 @@
             "comment.post"
           ],
           "actions": [],
-          "number": 26,
+          "number": 29,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -1377,7 +1443,7 @@
             "review.summary"
           ],
           "actions": [],
-          "number": 27,
+          "number": 30,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -1397,7 +1463,7 @@
             "claim.release"
           ],
           "actions": [],
-          "number": 28,
+          "number": 31,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -1431,6 +1497,18 @@
         },
         {
           "from": "branch",
+          "to": "commands-prompt"
+        },
+        {
+          "from": "commands-prompt",
+          "to": "commands"
+        },
+        {
+          "from": "commands",
+          "to": "unrunnable"
+        },
+        {
+          "from": "unrunnable",
           "to": "prompt"
         },
         {

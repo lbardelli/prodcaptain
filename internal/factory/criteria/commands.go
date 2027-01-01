@@ -1,0 +1,226 @@
+package criteria
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/schema"
+	"prodcaptain/internal/steps"
+)
+
+// CommandsName is the built-in that records, before an issue's
+// implementation, the acceptance criteria whose verification needs a command
+// the implementer can't execute (#68).
+const CommandsName = "criteria.commands"
+
+// CommandsFile is where criteria.commands records them, in the run folder.
+const CommandsFile = "criteria-commands.json"
+
+// CommandsKind is the schema of the answer of the read-only step that lists
+// them, schemas/criteria-commands.json.
+const CommandsKind = "criteria-commands"
+
+// issueFile is the issue as fetch.issue saved it in the run folder
+// (fetch.IssueFile; this package can't import fetch, which needs it).
+const issueFile = "issue.json"
+
+// answersDir is the run folder's folder of the read-only roles' answers
+// (prompt.AnswersDir).
+const answersDir = "answers"
+
+// Unrunnable is an acceptance criterion whose verification needs a command the
+// implementer can't execute: the criterion, the command and why.
+type Unrunnable struct {
+	Criterion string `json:"criterion"`
+	Command   string `json:"command"`
+	Reason    string `json:"reason"`
+}
+
+// Line is the criterion on one line, with its command and the reason, as the
+// run's warning and the criteria not confirmed give it.
+func (u Unrunnable) Line() string {
+	return oneLine(u.Criterion) + ": needs `" + oneLine(u.Command) + "`, which the implementer can't execute: " + oneLine(u.Reason)
+}
+
+// Commands is CommandsFile: whether the step that reads the criteria
+// answered (Checked), the criteria it listed that the run reports, and
+// Warning, what kept it from checking or what it left out. Criteria is
+// never nil.
+type Commands struct {
+	Checked  bool         `json:"checked"`
+	Criteria []Unrunnable `json:"criteria"`
+	Warning  string       `json:"warning,omitempty"`
+}
+
+// NotConfirmed is each criterion as the implementation's criteria not
+// confirmed list it.
+func (c Commands) NotConfirmed() []string {
+	out := make([]string, 0, len(c.Criteria))
+	for _, u := range c.Criteria {
+		out = append(out, u.Line())
+	}
+	return out
+}
+
+// Lines are the warning the run shows, one line each: nothing when the step
+// answered and listed no criterion.
+func (c Commands) Lines() []string {
+	var out []string
+	if n := len(c.Criteria); n > 0 {
+		out = append(out, fmt.Sprintf("%d acceptance %s %s a command the implementer can't execute: the run goes on, and reports %s as not confirmed",
+			n, plural(n, "criterion", "criteria"), plural(n, "needs", "need"), plural(n, "it", "them")))
+		for _, u := range c.Criteria {
+			out = append(out, u.Line())
+		}
+	}
+	if c.Warning != "" {
+		out = append(out, c.Warning)
+	}
+	return out
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// ReadCommands reads the run folder's CommandsFile; ok is false when the run
+// has none, as a run of another workflow, or one whose snapshot predates it.
+func ReadCommands(runDir string) (c Commands, ok bool, err error) {
+	data, err := os.ReadFile(filepath.Join(runDir, CommandsFile)) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return c, false, nil
+	}
+	if err != nil {
+		return c, false, err
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		return c, false, fmt.Errorf("%s: %w", filepath.Join(runDir, CommandsFile), err)
+	}
+	return c, true, nil
+}
+
+var registerOnce sync.Once
+
+// Register adds this package's built-ins to the step registry. It is safe to
+// call more than once.
+func Register() {
+	registerOnce.Do(func() {
+		steps.Register(CommandsName, commands)
+	})
+}
+
+// commands is criteria.commands. Its input answer (optional) names the read-only
+// step's answer in the run's answers folder, CommandsFile by default. It
+// records the criteria the answer lists in CommandsFile, and never stops the
+// run (#68):
+//
+//   - a criterion that is not, word for word, in the issue's body is left out,
+//     and the warning names it;
+//   - with no valid answer, as when its step failed or hit a usage limit, it
+//     records that the criteria were not checked, as a warning;
+//   - its ok outcome's reason is the warning, which the run's events and
+//     driver log show.
+//
+// Captures: count, the number of criteria recorded, and note, what the
+// implementer's prompt says of them, "" when there are none.
+func commands(_ context.Context, in steps.Input) (steps.Result, error) {
+	if in.RunDir == "" {
+		return steps.Result{}, errors.New(CommandsName + " needs a run folder")
+	}
+	name := in.With["answer"]
+	if name == "" {
+		name = CommandsFile
+	}
+	if name != filepath.Base(name) || !filepath.IsLocal(name) {
+		return steps.Result{}, fmt.Errorf("with.answer %q must be a file name in the run's %s folder", name, answersDir)
+	}
+	c, err := read(in.RunDir, name)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if err := stateio.WriteJSONDurable(filepath.Join(in.RunDir, CommandsFile), c); err != nil {
+		return steps.Result{}, err
+	}
+	o := steps.OK()
+	if lines := c.Lines(); len(lines) > 0 {
+		o.Reason = "warning: " + strings.Join(lines, "; ")
+	}
+	return steps.Result{Outcome: o, Output: c,
+		Captures: map[string]string{"count": strconv.Itoa(len(c.Criteria)), "note": c.note()}}, nil
+}
+
+// read is the record of the answer name: its criteria of the issue, or a
+// warning for an answer that is missing, invalid or lists other text.
+func read(runDir, name string) (Commands, error) {
+	c := Commands{Criteria: []Unrunnable{}}
+	answer, err := os.ReadFile(filepath.Join(runDir, answersDir, name)) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		c.Warning = "the acceptance criteria were not checked for a command the implementer can't execute: their step gave no answer, such as when it failed or hit a usage limit (see its step in the run); the implementation still lists each criterion it couldn't confirm"
+		return c, nil
+	}
+	if err != nil {
+		return c, err
+	}
+	if err := schema.Validate(os.DirFS(filepath.Join(runDir, stateio.SnapshotDir)), CommandsKind, answer); err != nil {
+		c.Warning = "the acceptance criteria were not checked for a command the implementer can't execute: their step's answer is not valid (" + oneLine(err.Error()) + "); the implementation still lists each criterion it couldn't confirm"
+		return c, nil
+	}
+	var got struct {
+		Criteria []Unrunnable `json:"criteria"`
+	}
+	if err := json.Unmarshal(answer, &got); err != nil {
+		return c, err
+	}
+	data, err := os.ReadFile(filepath.Join(runDir, issueFile)) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return c, fmt.Errorf("read the issue the run fetched: %w", err)
+	}
+	var issue struct {
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(data, &issue); err != nil {
+		return c, fmt.Errorf("%s: %w", filepath.Join(runDir, issueFile), err)
+	}
+	body := oneLine(issue.Body)
+	var others []string
+	c.Checked = true
+	for _, u := range got.Criteria {
+		if !strings.Contains(body, oneLine(u.Criterion)) {
+			others = append(others, strconv.Quote(oneLine(u.Criterion)))
+			continue
+		}
+		c.Criteria = append(c.Criteria, u)
+	}
+	if len(others) > 0 {
+		c.Warning = "left out, as not word for word in the issue: " + strings.Join(others, ", ")
+	}
+	return c, nil
+}
+
+// note is what the implementer's prompt says of the criteria: each one, and
+// that ProdCaptain lists it as not confirmed itself.
+func (c Commands) note() string {
+	if len(c.Criteria) == 0 {
+		return ""
+	}
+	var s strings.Builder
+	s.WriteString("Before this step, ProdCaptain found that these acceptance criteria need a command you can't execute in this step. ")
+	s.WriteString("Don't try the command or a variant of it. ProdCaptain adds each one to `criteria_not_confirmed` itself: don't list them again. ")
+	s.WriteString("Still make every change the issue asks for, these criteria's included: only their verification is out of this step's reach.\n")
+	for _, u := range c.Criteria {
+		s.WriteString("- " + u.Line() + "\n")
+	}
+	return s.String()
+}

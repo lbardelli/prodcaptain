@@ -552,6 +552,24 @@ export interface RunView {
   started_at?: string;
   /** The secret-scan findings the run waits on, or was set aside on (J3.11, issue 322). */
   secret_review?: SecretReview;
+  /** The acceptance criteria the run found, before the implementation, to need a command the implementer can't execute, or why it couldn't check them (issue 68). */
+  criteria_commands?: CriteriaCommands;
+}
+
+/** What a delivery found, before its implementation, of the criteria that need a command the implementer can't execute (issue 68): a warning, never a stop. */
+export interface CriteriaCommands {
+  /** Whether the step that reads the criteria answered. */
+  checked: boolean;
+  criteria: UnrunnableCriterion[];
+  /** What kept it from checking, or what it left out. */
+  warning?: string;
+}
+
+/** An acceptance criterion, the command that verifies it and why the implementer can't execute it (issue 68). */
+export interface UnrunnableCriterion {
+  criterion: string;
+  command: string;
+  reason: string;
 }
 
 /** A check's skipped tests: known, with their names, or unknown, with why; unknown is never none (issue 289). */
