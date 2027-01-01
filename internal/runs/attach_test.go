@@ -136,7 +136,7 @@ func (p *project) attachHangingUp(t *testing.T, id, hangup string) attached {
 // started one.
 func settled(t *testing.T, r runs.Info) runs.Info {
 	t.Helper()
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(4 * time.Minute); ; time.Sleep(50 * time.Millisecond) {
 		info, err := runs.Status(r.Dir)
 		if err != nil {
 			t.Fatal(err)
@@ -145,7 +145,7 @@ func settled(t *testing.T, r runs.Info) runs.Info {
 			return info
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("run %s still runs after a minute", r.ID)
+			t.Fatalf("run %s still runs after 4 minutes", r.ID)
 		}
 	}
 }

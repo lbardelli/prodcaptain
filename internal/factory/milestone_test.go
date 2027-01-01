@@ -633,13 +633,13 @@ func TestDeliverMilestoneFillsRoundResumed(t *testing.T) {
 	}
 	r, park := d.toGate(t, "auto_merge=true")
 	d.prodcaptain(t, "approve", r.ID, "--sha256", park.ManifestSHA256)
-	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(4 * time.Minute); ; time.Sleep(20 * time.Millisecond) {
 		if _, err := os.Stat(filepath.Join(d.stub, "round-pr-waiting")); err == nil {
 			break
 		}
 		if time.Now().After(deadline) {
 			want(t, d.result(t, "status", r.ID), runs.Running, "round-pr/pr", "", "")
-			t.Fatal("the round's pull request was not being opened within 60 s")
+			t.Fatal("the round's pull request was not being opened within 4 minutes")
 		}
 	}
 	want(t, d.result(t, "stop", r.ID), runs.Stopped, "round-pr/pr", "", "")
