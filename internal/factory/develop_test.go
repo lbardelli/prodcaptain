@@ -454,8 +454,14 @@ func TestDevelopIssueWarnsOfACriterionItCantRun(t *testing.T) {
 	// which the block holds too, names it elsewhere (R2-4).
 	_, section, _ := strings.Cut(drafter, "Commands the implementer can execute in its edit step")
 	section, _, _ = strings.Cut(section, "Tool and output rules:")
+	// Inside a check's own sandbox the seatbelt can't nest, so the implementer
+	// can run no check, and the section says so.
+	grants := "- Each registered check, with `prodcaptain check <id>`"
+	if sandbox.Probe(context.Background(), sandbox.Exec) != nil {
+		grants = "- No check: the check sandbox can't apply where the run's driver runs"
+	}
 	if !strings.Contains(string(issue), "Make a.txt say fixed.") || !strings.Contains(drafter, given) ||
-		!strings.Contains(section, "- Each registered check, with `prodcaptain check <id>`") || !strings.Contains(section, ": says-fixed.\n") {
+		!strings.Contains(section, grants) || !strings.Contains(section, ": says-fixed.\n") {
 		t.Errorf("the drafter's prompt lacks the issue (%s) or the implementer's commands:\n%s", given, drafter)
 	}
 
