@@ -20,13 +20,12 @@ None. Every change of the plan's Phase 1 section was made as written, and ADR-03
 
 ## Unresolved drift
 
-- **Issues #9 and #10 have no merge on `main`.** The audit of the Phase 1 tests (#10) and the Phase 1 docs closeout (#9) appear in no merge of the history at `1893d7b`, and this run could not read their state on GitHub. The overview therefore claims nothing from them.
-- **The live bridge-update check is not confirmed.** The plan's manual step, that an installed v1.0.2-beta.2 binary updates to the bridge release with `prodcaptain update`, has no record in the repository. Only a person on that machine can confirm it. The release tool's live tests at the tag (plan P2) also have no record here.
+- **The release tool's live tests at the tag** (plan P2) have no record in the repository.
 - **Production criteria P1 and P2** are verified by `go test ./internal/update/` and the registered checks in certification; this closeout has no result of its own for them beyond the tests named under Shipped.
 
 ## Deferred work
 
-- Phases 2 to 6 of the plan (Linux build and container suite, Linux check sandbox, `install-cli`/`doctor`/milestone runs on Linux, three-target release tool and acceptance, platform statements in every document) are not started by Phase 1. Each is its own issue group of the plan; this repository's history holds no issue for them yet, so they have none to cite.
+- Phases 2 to 6 of the plan (Linux build and container suite, Linux check sandbox, `install-cli`/`doctor`/milestone runs on Linux, three-target release tool and acceptance, platform statements in every document) are not started by Phase 1. Their issues are #12 to #63, and #64 verifies release readiness for the whole plan.
 - The journeys J1.2, J1.3, J1.5, J3.5, J3b.6, J5.2, J5.3 and J8.3 belong to Phases 2 to 4 (`docs/journeys.md`), and Phase 1 delivers none.
 - The operator setup the plan lists for Phases 2 to 5 (Lima VMs, `--runtime` checks, downloads permission, release acceptance machines) is outstanding; it is not Phase 1's.
 
@@ -35,4 +34,5 @@ None. Every change of the plan's Phase 1 section was made as written, and ADR-03
 - Phase 1 is delivered in code, tests and docs (issue #8, PR #70) and released as the bridge `v1.0.2-beta.3` (PR #77).
 - Journey steps delivered: none, as the plan states (`docs/journeys.md`).
 - `docs/user-guide.md` is already up to date for Phase 1 (`674e4a6`), so this closeout does not change it.
-- Open before Phase 2 relies on the bridge: the person-only confirmation under Unresolved drift.
+- The docs closeout (#9) and the test audit (#10) each found nothing to change, so neither has a pull request. Each issue is closed with its run's report.
+- The plan's manual step is confirmed: an installed v1.0.2-beta.2 updated to the bridge release with `prodcaptain update v1.0.2-beta.3` on 2027-01-01 ([record on #8](https://github.com/lbardelli/prodcaptain/issues/8#issuecomment-8282070884)).
