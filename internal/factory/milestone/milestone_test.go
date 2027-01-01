@@ -1703,6 +1703,70 @@ func TestNeverTwiceWithCriteriaNotConfirmed(t *testing.T) {
 	}
 }
 
+// TestCloseoutWithCriteriaWaits (#84, J3.7, J3b.1): a closeout with no change
+// whose handoff left criteria not confirmed is recorded with PR 0. The issue
+// stays open and waits for their outcomes, without a pull request lookup and
+// never delivered again; the issues that depend on it go on.
+func TestCloseoutWithCriteriaWaits(t *testing.T) {
+	f := newFixture(t, "", nil)
+	if _, err := criteria.Save(f.home, "demo", "o/r", 1, 0, "child-old", []string{"The app launches on a real Mac"}); err != nil {
+		t.Fatal(err)
+	}
+	f.milestone(t, page(openIssue(1, ""), openIssue(2, "")))
+	work, err := f.earlier(t)
+	if err != nil || len(work.unconfirmed) != 1 || work.unconfirmed[1].PR != 0 {
+		t.Fatalf("earlier work = %+v, %v; want only #1, with no pull request", work.unconfirmed, err)
+	}
+	for _, c := range f.ghCalls(t) {
+		if strings.Contains(c, "repos/o/r/pulls/") {
+			t.Errorf("gh call %q; want no pull request read for a record with no pull request", c)
+		}
+	}
+	m, err := f.runner.open(steps.Input{StepID: NextName, WorkingDir: f.worktree, ProjectRoot: f.worktree, RunDir: f.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason := m.outOfRun(issue{Number: 1}, nil, work)
+	for _, want := range []string{"its closeout with no change left criteria not confirmed", "prodcaptain criteria child-old <n> confirmed|not-met", "a new run delivers it again when one is not met"} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("reason = %q, want it to contain %q", reason, want)
+		}
+	}
+	res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
+	if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["issue"] != "2" {
+		t.Fatalf("next = %+v %v, %v; want #2", res.Outcome, res.Captures, err)
+	}
+	if got := waitReasons(f.ledger(t)); len(got) == 0 || !strings.HasPrefix(got[0], "#1: its closeout with no change left criteria not confirmed") {
+		t.Errorf("waiting = %q, want #1 waiting for its criteria' outcomes", got)
+	}
+}
+
+// TestCloseoutWaitingIsRecorded: a completed closeout whose ledger says it is
+// waiting sets Item.Criteria and the next action; one that is not, does not.
+func TestCloseoutWaitingIsRecorded(t *testing.T) {
+	for _, waiting := range []bool{true, false} {
+		f := newFixture(t, "", nil)
+		f.gh.On(t, "api --include repos/o/r/issues/", ok(`{"state": "open"}`))
+		led := f.ledger(t)
+		led.Repo, led.Milestone = "o/r", Milestone{Number: 6}
+		led.Items = append(led.Items, Item{Issue: 3, Title: "Issue 3", State: StateDelivering})
+		f.setLedger(t, led)
+		f.children.drive = func(_ context.Context, dir string, _ int) runs.Info {
+			write(t, filepath.Join(dir, deliver.LedgerFile), fmt.Sprintf(`{"commits": [], "comments": [],
+  "closed": {"issue": 3, "waiting": %v, "report": {"marker": "<!-- factory:child-3:report -->", "id": 9, "url": "https://github.com/o/r/issues/3#issuecomment-9"}}}`, waiting))
+			return runs.Info{Status: runs.Completed}
+		}
+		if _, err := f.call(t, context.Background(), DeliverName, map[string]string{"issue": "3"}); err != nil {
+			t.Fatal(err)
+		}
+		it := f.ledger(t).Items[0]
+		hasNext := strings.Contains(it.Next, "prodcaptain criteria")
+		if it.State != StateClosed || it.Criteria != waiting || hasNext != waiting {
+			t.Errorf("waiting=%v: item = %+v; want closed, criteria %v, next action %v", waiting, it, waiting, waiting)
+		}
+	}
+}
+
 // earlier is what milestone.next reads of earlier runs' work.
 func (f *fixture) earlier(t *testing.T) (earlierWork, error) {
 	t.Helper()
