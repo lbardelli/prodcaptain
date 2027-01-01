@@ -306,7 +306,11 @@ func (r Record) Marker(x Criterion) string {
 func (r Record) Comment(x Criterion, staged string) string {
 	var b strings.Builder
 	b.WriteString(r.Marker(x) + "\n")
-	fmt.Fprintf(&b, "**Criterion not confirmed by pull request #%d: outcome recorded**\n\n", r.PR)
+	if r.PR == 0 {
+		fmt.Fprintf(&b, "**Criterion not confirmed by run %s, which changed nothing: outcome recorded**\n\n", r.Run)
+	} else {
+		fmt.Fprintf(&b, "**Criterion not confirmed by pull request #%d: outcome recorded**\n\n", r.PR)
+	}
 	fmt.Fprintf(&b, "- %s\n", x.Line())
 	switch open := len(r.Open()); {
 	case r.AllConfirmed() && staged != "":

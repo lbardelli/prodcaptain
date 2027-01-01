@@ -136,6 +136,9 @@ type Ledger struct {
 type Closed struct {
 	Issue  int     `json:"issue"`
 	Report Comment `json:"report"`
+	// Waiting is a closeout that left criteria not confirmed (#84): its
+	// issue stays open until each has its outcome.
+	Waiting bool `json:"waiting,omitempty"`
 }
 
 // Commit is one commit, by the Factory-Step trailer it carries.

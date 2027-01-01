@@ -344,8 +344,9 @@ func (m *milestoneRun) waits(ctx context.Context, i issue, round Round, statuses
 		}
 		// An issue merged into the milestone's release-candidate branch, by
 		// this run or an earlier one, is delivered: the issues it blocks go
-		// on from that branch, and it closes at promotion (J3b.2, J3b.9).
-		if state == "open" && b.Repo == m.ledger.Repo && m.inRC(b.Number, earlier) {
+		// on from that branch, and it closes at promotion (J3b.2, J3b.9). So is
+		// a closeout with no change that waits for its criteria (#84).
+		if state == "open" && b.Repo == m.ledger.Repo && (m.inRC(b.Number, earlier) || m.reported(b.Number, earlier)) {
 			continue
 		}
 		if state != "closed" {
@@ -401,6 +402,10 @@ func (m *milestoneRun) outOfRun(i issue, statuses map[string]string, earlier ear
 		for k, x := range open {
 			lines[k] = x.Line()
 		}
+		if r.PR == 0 {
+			return fmt.Sprintf("its closeout with no change left criteria not confirmed (%s): record each outcome with `prodcaptain criteria %s <n> %s|%s`: once every criterion has an outcome, #%d is closed when all are confirmed, and a new run delivers it again when one is not met",
+				strings.Join(lines, "; "), r.Run, criteria.Confirmed, criteria.NotMet, i.Number)
+		}
 		return fmt.Sprintf("merged pull request #%d left criteria not confirmed (%s): record each outcome with `prodcaptain criteria %s <n> %s|%s`: once every criterion has an outcome, #%d is closed when all are confirmed, and a new run delivers it again when one is not met",
 			r.PR, strings.Join(lines, "; "), r.Run, criteria.Confirmed, criteria.NotMet, i.Number)
 	}
@@ -433,6 +438,17 @@ func (m *milestoneRun) inRC(issue int, earlier earlierWork) bool {
 	return ok
 }
 
+// reported tells whether issue is a docs or tests closeout that changed
+// nothing and left criteria not confirmed, in this run or an earlier one: its
+// issue stays open for their outcomes, with nothing left to deliver (#84).
+func (m *milestoneRun) reported(issue int, earlier earlierWork) bool {
+	if it := m.ledger.item(issue); it != nil {
+		return it.State == StateClosed && it.Criteria
+	}
+	r, ok := earlier.unconfirmed[issue]
+	return ok && r.PR == 0
+}
+
 // earlierWork reads what earlier runs left on the issues: the open pull
 // requests from GitHub, and each record of criteria with no outcome yet
 // whose pull request GitHub shows as merged. A record whose pull request is
@@ -454,10 +470,16 @@ func (m *milestoneRun) earlierWork(ctx context.Context) (earlierWork, error) {
 		return earlierWork{}, err
 	}
 	for _, r := range records {
-		if len(r.Open()) == 0 || r.PR <= 0 || !strings.EqualFold(r.Repo, m.ledger.Repo) {
+		if len(r.Open()) == 0 || r.PR < 0 || !strings.EqualFold(r.Repo, m.ledger.Repo) {
 			continue
 		}
 		if _, ok := open[r.Issue]; ok {
+			continue
+		}
+		if r.PR == 0 {
+			// A closeout with no change left them (#84): no pull request to
+			// wait for, so they wait for their outcomes at once.
+			w.unconfirmed[r.Issue] = r
 			continue
 		}
 		out, err := m.gh.Read(ctx, "api", "repos/"+m.ledger.Repo+"/pulls/"+strconv.Itoa(r.PR))

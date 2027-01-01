@@ -237,12 +237,16 @@ func prMerged(info runs.Info) bool {
 // skipped; and the issues that wait. Only a run that leaves none of these
 // says nothing is left for you to do. main is its main action.
 func milestoneDone(info runs.Info, m *milestoneOutput, main *mainAction) nextStep {
-	var delivered, merged, ready, approval, setAside, skipped, closed int
+	var delivered, merged, ready, approval, setAside, skipped, closed, reported int
 	for _, it := range m.Issues {
 		switch it.State {
 		case milestone.StateClosed:
 			delivered++
-			closed++
+			if it.Criteria {
+				reported++
+			} else {
+				closed++
+			}
 		case milestone.StateMerged:
 			delivered++
 			merged++
@@ -274,6 +278,9 @@ func milestoneDone(info runs.Info, m *milestoneOutput, main *mainAction) nextSte
 	if closed > 0 {
 		line = append(line, plural(closed, "closeout was closed with its report", "closeouts were closed with their reports")+", with no change to make.")
 	}
+	if reported > 0 {
+		line = append(line, plural(reported, "closeout left its report", "closeouts left their reports")+", with no change to make: the issue stays open for the criteria not confirmed, recorded with `prodcaptain criteria`.")
+	}
 	if setAside > 0 {
 		line = append(line, plural(setAside, "issue was", "issues were")+" set aside: each one's line says why, and what to do.")
 	}
@@ -300,7 +307,7 @@ func milestoneDone(info runs.Info, m *milestoneOutput, main *mainAction) nextSte
 	}
 	// An issue that waits may need you, such as one whose pull request from
 	// an earlier run is still open: only a run with none says nothing is left.
-	if ready == 0 && approval == 0 && setAside == 0 && len(m.Waiting) == 0 && undelivered == "" && !promote {
+	if ready == 0 && approval == 0 && reported == 0 && setAside == 0 && len(m.Waiting) == 0 && undelivered == "" && !promote {
 		line = append(line, "Nothing is left for you to do.")
 	}
 	head := fmt.Sprintf("Done. %s delivered, %d merged", plural(delivered, "issue", "issues"), merged)
