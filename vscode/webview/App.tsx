@@ -13,7 +13,7 @@ import { ContractsReview, ContractsScreen } from './Contracts';
 import { Run } from './Run';
 import { StartRun } from './Start';
 import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, SetupView, StartRoute, ViewState, VsCodeApi } from './protocol';
-import { ActionOutcomes, Drafts, FileResult, Files, PickerList, Pickers, Send } from './parts';
+import { ActionOutcomes, ActionResults, Drafts, FileResult, Files, PickerList, Pickers, Send } from './parts';
 import { useNarrow } from './narrow';
 
 /** What the screen draws: the latest snapshot, or why the latest read failed. */
@@ -49,6 +49,8 @@ export function App({ api }: { api: VsCodeApi }) {
   const [notice, setNotice] = useState('');
   // Each answered action's outcome, by the id the webview gave it.
   const [outcomes, setOutcomes] = useState<ReadonlyMap<number, boolean>>(new Map());
+  // What each action that succeeded answered, by its id, for a screen that shows it (issue 81).
+  const [results, setResults] = useState<ReadonlyMap<number, unknown>>(new Map());
   const [lists, setLists] = useState<ReadonlyMap<string, PickerList>>(new Map());
   const [start] = useState(firstId);
   const lastId = useRef(start);
@@ -112,6 +114,10 @@ export function App({ api }: { api: VsCodeApi }) {
         case 'result':
           setNotice(m.envelope.error ? errorText(m.envelope) : '');
           answered(m.id, !m.envelope.error);
+          if (m.id !== undefined && !m.envelope.error) {
+            const id = m.id;
+            setResults((r) => new Map(r).set(id, m.envelope.result));
+          }
           if (m.id !== undefined && starts.current.has(m.id)) {
             const started = starts.current.get(m.id)!;
             starts.current.delete(m.id);
@@ -207,6 +213,7 @@ export function App({ api }: { api: VsCodeApi }) {
         <Failure route={snapshot.route} text={snapshot.failure} host={host} />
       ) : (
         <ActionOutcomes.Provider value={outcomes}>
+          <ActionResults.Provider value={results}>
           <Pickers.Provider value={{ lists, ask }}>
             <Files.Provider value={files}>
               <Drafts.Provider value={draftsOf}>
@@ -228,6 +235,7 @@ export function App({ api }: { api: VsCodeApi }) {
               </Drafts.Provider>
             </Files.Provider>
           </Pickers.Provider>
+          </ActionResults.Provider>
         </ActionOutcomes.Provider>
       )}
     </main>

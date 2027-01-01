@@ -53,6 +53,7 @@ var commands = map[string][]string{
 	"plan":        {"check"},
 	"secret-scan": nil,
 	"setup":       nil,
+	"ci":          {"status", "variable"},
 	"guard":       {"greenfield"},
 	"onboarding":  {"verify-approval", "check-citations"},
 	"audit-tests": {"rank", "merge", "render", "time", "publish"},

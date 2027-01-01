@@ -13,9 +13,9 @@ import (
 	"prodcaptain/internal/runs"
 )
 
-const setupUsage = "usage: prodcaptain setup [--review] [--json], prodcaptain setup --diagnose [--for=<run>] [--json], " +
+const setupUsage = "usage: prodcaptain setup [--review] [--profile=<id>] [--json], prodcaptain setup --diagnose [--for=<run>] [--json], " +
 	"prodcaptain setup --fix [--for=<run>] [--json], prodcaptain setup --stop [--json], " +
-	"prodcaptain setup --confirm=<check> [--optional] [--json], prodcaptain setup --allow=<permission>|--deny=<permission> [--json], " +
+	"prodcaptain setup --confirm=<check> [--optional] [--json], prodcaptain setup --allow=<permission>|--deny=<permission> [--profile=<id>] [--json], " +
 	"prodcaptain setup --allow=<permission> --fix [--for=<run>] [--json], or prodcaptain setup --undo=<repair> [--json]; " +
 	"a permission is downloads, runtime, hosted_ci or <ios|android>.<simulator|device|hosted_ci|person>"
 
@@ -93,7 +93,7 @@ type setupReview struct {
 func (a *app) setupCommand(args []string) (any, error) {
 	var form, value string
 	var optional, fix bool
-	var forRun string
+	var forRun, profileID string
 	set := func(name, v string) error {
 		if form != "" && form != name {
 			return errf(KindInvalidInput, "%s", setupUsage)
@@ -114,6 +114,10 @@ func (a *app) setupCommand(args []string) (any, error) {
 			optional = true
 		case strings.HasPrefix(s, "--for="):
 			forRun = strings.TrimPrefix(s, "--for=")
+		case strings.HasPrefix(s, "--profile="):
+			// Another project's permission, as Settings' Local CI setup
+			// allows hosted_ci for each project it lists (#81).
+			profileID = strings.TrimPrefix(s, "--profile=")
 		case strings.HasPrefix(s, "--confirm="):
 			err = set("confirm", strings.TrimPrefix(s, "--confirm="))
 		case strings.HasPrefix(s, "--allow="):
@@ -144,6 +148,9 @@ func (a *app) setupCommand(args []string) (any, error) {
 	if forRun != "" && form != "diagnose" && form != "fix" && !thenFix {
 		return nil, errf(KindInvalidInput, "--for=<run> goes with --diagnose or --fix: %s", setupUsage)
 	}
+	if profileID != "" && (thenFix || (form != "allow" && form != "deny" && form != "review")) {
+		return nil, errf(KindInvalidInput, "--profile=<id> goes with --allow, --deny or --review, without --fix: %s", setupUsage)
+	}
 	if optional && form != "confirm" {
 		return nil, errf(KindInvalidInput, "--optional goes with --confirm: %s", setupUsage)
 	}
@@ -165,6 +172,11 @@ func (a *app) setupCommand(args []string) (any, error) {
 			return nil, profileError(err)
 		}
 		worktree = run.Worktree
+	} else if profileID != "" {
+		if p, err = profile.Load(home, profileID); err != nil {
+			return nil, profileError(err)
+		}
+		worktree = p.Worktree
 	} else {
 		top, err := profile.Toplevel(a.env.dir)
 		if err != nil {

@@ -13,15 +13,22 @@
 //
 // Where CI runs (issue 325) is a choice in both scopes: GitHub-hosted CI or
 // Local CI for all projects, and for this project either one or the same as
-// all projects, an empty value for profile set.
+// all projects, an empty value for profile set. Choosing Local CI first says,
+// in Go's words, that the repository's own pull requests then wait for a
+// local result (issue 81). Each project whose next run uses Local CI shows
+// its setup as Go read it, ready or not ready, each step with its fix: the
+// button of a step ProdCaptain can do, confirmed first in Go's words when it
+// changes the repository on GitHub, and the text a pull request adds. What a
+// change of the mode answered, such as a variable still set to local after
+// going back to GitHub-hosted CI, shows under the choice.
 //
 // This project's Review setup opens the project's setup view, inside
 // Settings (J1.7, issue 350): Setup.tsx.
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Host } from './App';
-import type { Connection, ConfigProject, ConfigView, ValueSource } from './protocol';
-import { Send, Setting } from './parts';
+import type { CIReport, CISetup, CIStep, Connection, ConfigProject, ConfigView, ValueSource } from './protocol';
+import { ActionResults, ConfirmDialog, Send, Setting } from './parts';
 
 type Scope = 'project' | 'all';
 
@@ -185,7 +192,7 @@ function ProjectScope({ view, project, send, focus, navigate }: { view: ConfigVi
           Review setup
         </button>
       </section>
-      <ProjectCIMode project={project} send={send} focus={focus === CI_MODE_KEY} />
+      <ProjectCIMode view={view} project={project} send={send} focus={focus === CI_MODE_KEY} />
       <section className="section roles">
         <h2>Roles</h2>
         {[...roles].map(([role, fields]) => (
@@ -263,22 +270,62 @@ function CINote() {
   return (
     <p className="quiet ci-note">
       GitHub-hosted CI runs the repository&apos;s workflow on every pull request. Local CI uses the checks ProdCaptain runs on your Mac for pull requests from the
-      repository&apos;s own branches; a pull request from a fork always runs on GitHub. A run keeps the mode it started with. Choosing one changes nothing on GitHub: the
-      repository&apos;s one-time setup is in the user guide&apos;s Local CI setup, and doctor says whether it is done.
+      repository&apos;s own branches; a pull request from a fork always runs on GitHub. A run keeps the mode it started with. Choosing a mode changes nothing on GitHub: each
+      step of a repository&apos;s setup that ProdCaptain can do has its own button, which asks you first, and the user guide&apos;s Local CI setup has the rest.
     </p>
   );
+}
+
+/**
+ * The choice of a CI mode, as one command that takes the mode after --: Local
+ * CI asks first, with Go's notice; Keep it leaves the choice as it was. What
+ * the last change answered is its report.
+ */
+function useCIChoice(send: Send, notice: string | undefined, command: string[]) {
+  const results = useContext(ActionResults);
+  // The value waiting for the operator's answer, which turns Local CI on.
+  const [asking, setAsking] = useState<string>();
+  const [kept, setKept] = useState(0);
+  const [sent, setSent] = useState<number>();
+  const report = sent === undefined ? undefined : (results.get(sent) as { ci?: CIReport } | undefined)?.ci;
+  // turnsLocal: the value makes the next run use Local CI, as "Same as all projects" does when all projects use it.
+  const choose = (value: string, turnsLocal: boolean) => {
+    if (turnsLocal && notice) {
+      setAsking(value);
+    } else {
+      setSent(send([...command, '--', value]));
+    }
+  };
+  const dialog = asking !== undefined ? (
+    <ConfirmDialog
+      title="Turn Local CI on?"
+      body={notice ?? ''}
+      yes="Yes, use Local CI"
+      action="ci-local"
+      onYes={() => {
+        setAsking(undefined);
+        setSent(send([...command, '--', asking]));
+      }}
+      onKeep={() => {
+        setAsking(undefined);
+        setKept((n) => n + 1);
+      }}
+    />
+  ) : null;
+  return { choose, dialog, report, kept };
 }
 
 /** Where CI runs for all projects: the settings' mode, and the open project's own when it overrides it. */
 function AllCIMode({ view, send, goTo }: { view: ConfigView; send: Send; goTo: (key: string) => void }) {
   const mode = view.ci?.mode ?? 'hosted';
+  const { choose, dialog, report, kept } = useCIChoice(send, view.local_ci_notice, ['config', 'set', CI_MODE_KEY]);
   return (
     <section className="section ci-mode">
       <h2>Where CI runs</h2>
       <form className="setting" data-key={CI_MODE_KEY} onSubmit={(e) => e.preventDefault()}>
         <label>
           <span className="setting-label">mode</span>
-          <select key={mode} defaultValue={mode} aria-label="Where CI runs, all projects" onChange={(e) => send(['config', 'set', CI_MODE_KEY, '--', e.target.value])}>
+          <select key={`${mode}:${kept}`} defaultValue={mode} aria-label="Where CI runs, all projects" onChange={(e) => choose(e.target.value, e.target.value === 'local')}>
             {Object.entries(CI_MODES).map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
@@ -289,15 +336,21 @@ function AllCIMode({ view, send, goTo }: { view: ConfigView; send: Send; goTo: (
         <Overridden project={view.project} settingKey={CI_MODE_KEY} goTo={goTo} />
       </form>
       <CINote />
+      {dialog}
+      <ChangeReport report={report} send={send} all />
+      <CISetups setups={view.local_ci ?? []} send={send} />
     </section>
   );
 }
 
 /** Where CI runs for this project: its own mode, or the one for all projects, and what its next run uses, from where. */
-function ProjectCIMode({ project, send, focus }: { project: ConfigProject; send: Send; focus: boolean }) {
+function ProjectCIMode({ view, project, send, focus }: { view: ConfigView; project: ConfigProject; send: Send; focus: boolean }) {
   const v = project.values[CI_MODE_KEY];
   const own = v?.source === 'project' ? text(v.value) : '';
   const next = text(v?.value) || 'hosted';
+  // Same as all projects asks too when all projects use Local CI.
+  const inherits = view.ci?.mode === 'local' ? 'local' : 'hosted';
+  const { choose, dialog, report, kept } = useCIChoice(send, view.local_ci_notice, ['profile', 'set', CI_MODE_KEY, `--profile=${project.id}`]);
   return (
     <section className="section ci-mode">
       <h2>Where CI runs</h2>
@@ -305,11 +358,11 @@ function ProjectCIMode({ project, send, focus }: { project: ConfigProject; send:
         <label>
           <span className="setting-label">mode</span>
           <select
-            key={own}
+            key={`${own}:${kept}`}
             defaultValue={own}
             aria-label="Where CI runs, this project"
             autoFocus={focus}
-            onChange={(e) => send(['profile', 'set', CI_MODE_KEY, `--profile=${project.id}`, '--', e.target.value])}
+            onChange={(e) => choose(e.target.value, next !== 'local' && (e.target.value === 'local' || (e.target.value === '' && inherits === 'local')))}
           >
             <option value="">Same as all projects</option>
             {Object.entries(CI_MODES).map(([value, label]) => (
@@ -324,7 +377,112 @@ function ProjectCIMode({ project, send, focus }: { project: ConfigProject; send:
         </span>
       </form>
       <CINote />
+      {dialog}
+      <ChangeReport report={report} send={send} />
+      <CISetups setups={(view.local_ci ?? []).filter((s) => s.project === project.id)} send={send} />
     </section>
+  );
+}
+
+/**
+ * What a change of the mode answered: with all, each project it applies to,
+ * named; and each project on GitHub-hosted CI with something to say, such as
+ * a repository whose variable still says local. A project in Local CI shows
+ * its setup below, from the snapshot.
+ */
+function ChangeReport({ report, send, all }: { report?: CIReport; send: Send; all?: boolean }) {
+  if (!report) {
+    return null;
+  }
+  const names = report.projects.map((p) => p.project);
+  const hosted = report.projects.filter((p) => p.mode === 'hosted' && p.steps.length > 0);
+  return (
+    <div className="ci-report" role="status">
+      {all ? (
+        <p className="quiet">
+          {names.length === 0
+            ? 'No project takes this from your settings: each sets its own.'
+            : `${CI_MODES[report.mode]} now applies to ${names.join(', ')}: each project that sets no mode of its own.`}
+        </p>
+      ) : null}
+      {hosted.map((s) => (
+        <CISetupCard key={s.project} setup={s} send={send} />
+      ))}
+    </div>
+  );
+}
+
+/** Each project whose next run uses Local CI, with its setup. */
+function CISetups({ setups, send }: { setups: CISetup[]; send: Send }) {
+  if (setups.length === 0) {
+    return null;
+  }
+  return (
+    <div className="ci-setups">
+      {setups.map((s) => (
+        <CISetupCard key={s.project} setup={s} send={send} />
+      ))}
+    </div>
+  );
+}
+
+/** The words of a step's status. */
+const STEP_WORDS: Record<CIStep['status'], string> = { done: 'Done', missing: 'Missing', warning: 'To do', note: 'Note' };
+
+/**
+ * One project's CI setup: Local CI ready or not ready, never simply on, and
+ * each step with its status and fix. A step ProdCaptain can do has a button,
+ * which asks first, in Go's words, when it changes the repository on GitHub;
+ * a step that needs a pull request shows the text to add.
+ */
+function CISetupCard({ setup, send }: { setup: CISetup; send?: Send }) {
+  const [asking, setAsking] = useState<CIStep>();
+  const title =
+    setup.mode === 'local'
+      ? `${setup.project}: Local CI is ${setup.ready ? 'ready' : 'not ready'}`
+      : setup.ready
+        ? `${setup.project}: GitHub-hosted CI`
+        : `${setup.project}: GitHub-hosted CI, and the repository is still set up for Local CI`;
+  return (
+    <div className={`card ci-setup ${setup.ready ? 'ci-ready' : 'ci-not-ready'}`} data-project={setup.project} data-mode={setup.mode}>
+      <h3>{title}</h3>
+      {setup.repo ? <p className="quiet">Repository {setup.repo}</p> : null}
+      <ul className="ci-steps">
+        {setup.steps.map((st) => (
+          <li key={st.id} className={`ci-step ci-step-${st.status}`} data-step={st.id}>
+            <span className="ci-step-status">{STEP_WORDS[st.status]}</span>: <span className="ci-step-message">{st.message}</span>
+            {st.status !== 'done' && st.fix ? (
+              <span className="ci-step-fix">
+                {' '}
+                Fix: <code>{st.fix}</code>
+              </span>
+            ) : null}
+            {st.status !== 'done' && st.text ? (
+              <>
+                <p className="quiet">This step needs a pull request: add this to the repository&apos;s workflow.</p>
+                <pre className="ci-step-text">{st.text}</pre>
+              </>
+            ) : null}
+            {st.status !== 'done' && st.action && st.action.length > 0 && send ? (
+              <button className="ci-step-action" data-action={st.id} onClick={() => (st.confirm ? setAsking(st) : send(st.action!))}>
+                {st.label ?? 'Do it'}
+              </button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {asking?.confirm && send ? (
+        <ConfirmDialog
+          {...asking.confirm}
+          action={`ci-${asking.id}`}
+          onYes={() => {
+            setAsking(undefined);
+            send(asking.action!);
+          }}
+          onKeep={() => setAsking(undefined)}
+        />
+      ) : null}
+    </div>
   );
 }
 

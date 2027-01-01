@@ -254,6 +254,8 @@
         }
       },
       "model_lists": []
-    }
+    },
+    "local_ci": [],
+    "local_ci_notice": "In Local CI, every pull request from the repository's own branches waits for a passing local result on its head, which only a ProdCaptain run posts: a pull request you open by hand needs Review a PR before it can merge."
   }
 }

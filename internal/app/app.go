@@ -128,16 +128,18 @@ const usage = `usage:
   prodcaptain profile devices ios [<profile>] --device-type=<id> --runtime=<id> [--json]   (the iOS Simulator prodcaptain-<project> a run creates and boots for its mobile checks)
   prodcaptain profile devices android [<profile>] --avd=<name> [--json]   (the AVD a run starts read-only for its mobile checks)
   prodcaptain profile devices ios|android none [<profile>] [--json]   (removes the device; refused while a check uses it)
-  prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json]   (sets a role field or budget for one project, by default the current checkout's, over your settings; an empty value removes it)
+  prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json]   (sets a role field, budget or ci.mode for one project, by default the current checkout's, over your settings; an empty value removes it; a ci.mode change also reads the project's CI setup at once)
   prodcaptain setup [--review] [--json]   (the project's setup in plain words: what you allowed, what ProdCaptain worked out and repaired, what is missing with the deliveries waiting for it, and the last known results; runs no check)
   prodcaptain setup --diagnose [--for=<run>] [--json]   (runs each check on a separate copy of the code, or of a blocked run's own files, and says if it is ready, repairable, needs you or fails because of the code; also shows what no check covers)
   prodcaptain setup --fix [--for=<run>] [--json]   (repairs what its permissions allow, tries each permission again, asks one question for what only you can provide, and with --for continues that blocked run, with the same ID, from where it stopped)
   prodcaptain setup --confirm=<check> [--optional] [--json]   (saves a check --diagnose found uncovered, with its settings, in the profile)
-  prodcaptain setup --allow=<permission>|--deny=<permission>|--undo=<repair> [--json]   (changes a permission: downloads, runtime, hosted_ci, or <ios|android>.<simulator|device|hosted_ci|person>, where a platform's evidence can come from; or forgets a saved repair)
+  prodcaptain setup --allow=<permission>|--deny=<permission> [--profile=<id>] [--json], or --undo=<repair> [--json]   (changes a permission of this checkout's project, or the one --profile names: downloads, runtime, hosted_ci, or <ios|android>.<simulator|device|hosted_ci|person>, where a platform's evidence can come from; or forgets a saved repair)
   prodcaptain setup --allow=<permission> --fix [--for=<run>] [--json]   (allows it, as --allow=downloads --fix does for downloads, then fixes as --fix does, so the deliveries waiting for that answer continue)
   prodcaptain setup --stop [--json]   (stops the diagnosis or fix at work for the project; the last known results stay as they were)
   prodcaptain config get [<key>] [--json]
-  prodcaptain config set <key> [--] <value> [--json]   (an empty value removes the setting; after --, the value is taken as given)
+  prodcaptain config set <key> [--] <value> [--json]   (an empty value removes the setting; after --, the value is taken as given; a ci.mode change also reads, at once, the CI setup of each project it applies to)
+  prodcaptain ci status [--profile=<id>] [--json]   (the CI setup of this checkout's project, or the one --profile names, for the mode its next run uses: in Local CI, each step of the repository's setup that is done or missing, with its fix; changes nothing)
+  prodcaptain ci variable local|hosted [--profile=<id>] --confirm=<owner/repo> [--json]   (sets the repository's Actions variable PRODCAPTAIN_CI to local, or deletes it for hosted; it changes the repository on GitHub, so --confirm must name it)
   prodcaptain dismiss newer-release <key> [--json]   (Home stops showing the newer-release warning with that key, which Home gives, until its words change; doctor and run start still give it)
   prodcaptain text-file [--json] [--] <path>   (the name and text of a Markdown or plain text file, for a long value such as a goal; changes nothing)
   prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]   (a long value, such as goal, also as <param>-file=<path>: the run keeps the file's text)
@@ -341,6 +343,8 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.secretScan(args[1:])
 		case "setup":
 			return a.setupCommand(args[1:])
+		case "ci":
+			return a.ciCommand(args[1:])
 		case "guard":
 			return a.guardCommand(args[1:])
 		case "onboarding":

@@ -183,6 +183,12 @@ type configView struct {
 	// says why.
 	Project   *configProject `json:"project,omitempty"`
 	NoProject string         `json:"no_project,omitempty"`
+	// LocalCI is the CI setup of every project whose next run pins Local
+	// CI, read now, so Settings shows each as ready or not (#81); empty when
+	// none does. LocalCINotice is what the operator is told before turning
+	// Local CI on.
+	LocalCI       []doctor.CISetup `json:"local_ci"`
+	LocalCINotice string           `json:"local_ci_notice"`
 }
 
 // configProject is what the next run of the open folder's project pins, as a
@@ -268,6 +274,9 @@ type projectSetting struct {
 	Own     any    `json:"own"`
 	Value   any    `json:"value"`
 	Source  string `json:"source"`
+	// CI is, for ci.mode, the project's CI setup for the mode its next run
+	// now pins, read at once (#81).
+	CI *ciReport `json:"ci,omitempty"`
 }
 
 // profileSet runs `prodcaptain profile set` (#272): it sets one role field or
@@ -369,6 +378,12 @@ func (a *app) profileSet(args []string) (any, error) {
 	if out.Source != profile.FromProject {
 		a.setting("  "+key, out.Value)
 	}
+	if key == profile.CIModeKey {
+		if out.CI, err = a.chosenCI(home, p); err != nil {
+			return nil, err
+		}
+		a.reportText(out.CI, false)
+	}
 	return out, nil
 }
 
@@ -437,6 +452,7 @@ func (a *app) config(args []string) (any, error) {
 			v.Accounts = append(v.Accounts, c)
 		}
 		v.Project, v.NoProject = a.configProject(home, settings)
+		v.LocalCI, v.LocalCINotice = a.localSetups(home, settings), doctor.LocalCINotice
 		a.layer(effective)
 		for _, c := range v.Accounts {
 			if c.Refused != "" {
@@ -446,6 +462,9 @@ func (a *app) config(args []string) (any, error) {
 			}
 		}
 		a.projectText(v.Project, v.NoProject)
+		for _, setup := range v.LocalCI {
+			a.setupText(setup)
+		}
 		return v, nil
 	}
 	value, err := effective.Get(args[1])
@@ -453,7 +472,18 @@ func (a *app) config(args []string) (any, error) {
 		return nil, profileError(err)
 	}
 	a.setting(args[1], value)
-	return map[string]any{"key": args[1], "value": value}, nil
+	out := map[string]any{"key": args[1], "value": value}
+	if set && args[1] == profile.CIModeKey {
+		// Every project that takes the mode from the settings, named, with
+		// its setup read at once (#81).
+		report, err := a.chosenCI(home, nil)
+		if err != nil {
+			return nil, err
+		}
+		a.reportText(report, true)
+		out["ci"] = report
+	}
+	return out, nil
 }
 
 // layer prints every setting of l, then each provider's listed models.

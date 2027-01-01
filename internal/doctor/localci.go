@@ -9,7 +9,9 @@ import (
 	"io/fs"
 	"net/url"
 	"os/exec"
+	"slices"
 	"strings"
+	"sync"
 
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/profile"
@@ -22,19 +24,11 @@ import (
 const LocalCICheck = "ci.local"
 
 // checkLocalCI: a run that pinned Local CI, or under doctor each project whose
-// next run would pin it, needs its repository to honour it:
-//
-//   - the Actions variable profile.LocalCIVariable set to local, which the
-//     workflow reads to leave the jobs ProdCaptain ran on the Mac to it;
-//   - a workflow on origin/<base> that reads the commit status
-//     profile.LocalCIContext, so the base branch's required check passes only
-//     on a passing local result for the pull request's head.
-//
-// Each missing one is a problem, with what to set up. No ruleset on the base
-// branch that requires a status check is a warning: GitHub then holds no
-// merge for a missing local result, and only the readiness comment does.
-// Under doctor, a project on GitHub-hosted CI is not checked, and reads
-// nothing; a run pinned to it is checked by checkHostedRun.
+// next run would pin it, needs its repository to honour it, as
+// RepositorySteps reads it. Each missing step is a problem, with what to set
+// up; a warning refuses nothing. Under doctor, a project on GitHub-hosted CI
+// is not checked, and reads nothing; a run pinned to it is checked by
+// checkHostedRun.
 func checkLocalCI(ctx context.Context, e Env) Result {
 	var local []*profile.Profile
 	if e.RunDir != "" {
@@ -77,10 +71,18 @@ func checkLocalCI(ctx context.Context, e Env) Result {
 	var warnings []Problem
 	var ready []string
 	for _, p := range local {
-		problems, warned := localCISetup(ctx, e, p)
-		res.Problems = append(res.Problems, problems...)
-		warnings = append(warnings, warned...)
-		if len(problems) == 0 {
+		missing := false
+		for _, s := range RepositorySteps(ctx, e, p) {
+			pr := Problem{Message: "project " + p.ID + ": " + s.Message, Fix: s.Fix}
+			switch s.Status {
+			case StepMissing:
+				res.Problems = append(res.Problems, pr)
+				missing = true
+			case StepWarning, StepNote:
+				warnings = append(warnings, pr)
+			}
+		}
+		if !missing {
 			ready = append(ready, p.ID)
 		}
 	}
@@ -114,12 +116,7 @@ func checkHostedRun(ctx context.Context, e Env) Result {
 	if err != nil || repo == "" {
 		return hosted
 	}
-	gh := ghx.Client{Dir: p.Worktree, Env: childEnv(e)}
-	data, err := gh.Read(ctx, "variable", "list", "--repo", repo, "--json", "name,value")
-	var vars []variable
-	if err == nil {
-		err = json.Unmarshal(data, &vars)
-	}
+	vars, err := readVariables(ctx, e, p, repo)
 	if err != nil {
 		return hosted
 	}
@@ -132,63 +129,346 @@ func checkHostedRun(ctx context.Context, e Env) Result {
 	}}}
 }
 
-// localCISetup is what p's repository lacks to honour Local CI: problems, and
-// warnings that refuse nothing.
-func localCISetup(ctx context.Context, e Env, p *profile.Profile) (problems, warnings []Problem) {
-	name := "project " + p.ID + ": "
+// The statuses of a setup step.
+const (
+	StepDone    = "done"
+	StepMissing = "missing" // a run on Local CI is refused until it is done
+	StepWarning = "warning" // refuses no run, and the setup is ready only once it is done
+	StepNote    = "note"    // refuses nothing, and the setup can be ready with it
+)
+
+// The steps of a project's CI setup (J1.6; ADR-029), by ID.
+const (
+	StepWorkflow      = "workflow"
+	StepVariable      = "variable"
+	StepGate          = "gate"
+	StepRequiredCheck = "required_check"
+	StepHostedCI      = "hosted_ci"
+)
+
+// Confirm is the confirmation an action that changes the repository on
+// GitHub needs: it names the repository and the change.
+type Confirm struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	Yes   string `json:"yes"`
+}
+
+// CIStep is one step of a project's CI setup: what is done or missing, and
+// the fix. A step ProdCaptain can do has Action, the prodcaptain command
+// that does it, as the extension runs it; one that changes the repository on
+// GitHub also has Confirm. A step that needs a pull request into the base
+// branch says so, with Text, the text to add.
+type CIStep struct {
+	ID          string   `json:"id"`
+	Status      string   `json:"status"`
+	Message     string   `json:"message"`
+	Fix         string   `json:"fix,omitempty"`
+	Action      []string `json:"action,omitempty"`
+	Label       string   `json:"label,omitempty"`
+	Confirm     *Confirm `json:"confirm,omitempty"`
+	PullRequest bool     `json:"pull_request,omitempty"`
+	Text        string   `json:"text,omitempty"`
+}
+
+// CISetup is a project's CI setup for the mode its next run pins. In Local
+// CI, Ready is true only once every step that is not a note is done: the
+// repository honours it and readiness can run the gate again. On
+// GitHub-hosted CI, Ready is false only while the repository is still set up
+// for Local CI; a variable that can't be read is a note.
+type CISetup struct {
+	Project string   `json:"project"`
+	Repo    string   `json:"repo,omitempty"`
+	Mode    string   `json:"mode"`
+	Ready   bool     `json:"ready"`
+	Steps   []CIStep `json:"steps"`
+}
+
+// LocalCINotice is what the operator is told before Local CI is turned on.
+const LocalCINotice = "In Local CI, every pull request from the repository's own branches waits for a passing local result on its head, " +
+	"which only a ProdCaptain run posts: a pull request you open by hand needs Review a PR before it can merge."
+
+// SetupFor is p's CI setup for mode, read now: in Local CI, RepositorySteps
+// and whether the project allows hosted_ci, which readiness needs to run the
+// pull request's gate again; on GitHub-hosted CI, only whether the
+// repository's Actions variable still says local. It changes nothing.
+func SetupFor(ctx context.Context, e Env, p *profile.Profile, mode string) CISetup {
+	s := CISetup{Project: p.ID, Mode: mode, Steps: []CIStep{}}
+	s.Repo, _, _ = p.GitHub()
+	if mode != profile.CILocal {
+		s.Mode = profile.CIHosted
+		if step, ok := hostedVariable(ctx, e, p); ok {
+			s.Steps = append(s.Steps, step)
+		}
+	} else {
+		s.Steps = RepositorySteps(ctx, e, p)
+		if !slices.ContainsFunc(s.Steps, func(st CIStep) bool { return st.ID == StepWorkflow }) && s.Repo != "" {
+			s.Steps = append(s.Steps, hostedCIStep(p))
+		}
+	}
+	s.Ready = !slices.ContainsFunc(s.Steps, func(st CIStep) bool { return st.Status == StepMissing || st.Status == StepWarning })
+	return s
+}
+
+// SetupsFor is SetupFor for each project with the mode it is given, in the
+// order given, read side by side.
+func SetupsFor(ctx context.Context, e Env, list []*profile.Profile, modes []string) []CISetup {
+	out := make([]CISetup, len(list))
+	var wg sync.WaitGroup
+	for i, p := range list {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out[i] = SetupFor(ctx, e, p, modes[i])
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+// hostedCIStep is whether p allows hosted_ci: in Local CI, readiness runs a
+// pull request's failed workflow jobs again once the local result is on its
+// head, so its gate reads it, and only with hosted_ci (J1.8). Allowing it
+// changes nothing on GitHub.
+func hostedCIStep(p *profile.Profile) CIStep {
+	perm, err := p.Permissions()
+	if err == nil && perm.Allows(profile.UseHostedCI) {
+		return CIStep{ID: StepHostedCI, Status: StepDone, Message: "the project allows " + profile.UseHostedCI + ", so readiness can run a pull request's gate again once the local result is on its head"}
+	}
+	return CIStep{
+		ID:     StepHostedCI,
+		Status: StepWarning,
+		Message: "the project doesn't allow " + profile.UseHostedCI + ", so readiness can't run a pull request's gate again once the local result is on its head, " +
+			"and the delivery waits for it",
+		Fix:    "allow it with prodcaptain setup --allow=" + profile.UseHostedCI + " --profile=" + p.ID,
+		Action: []string{"setup", "--allow=" + profile.UseHostedCI, "--profile=" + p.ID},
+		Label:  "Allow " + profile.UseHostedCI,
+	}
+}
+
+// hostedVariable is, for a project on GitHub-hosted CI, the repository's
+// Actions variable still set to local, as a warning with the fix, or that it
+// couldn't be read. ok is false when the variable is not local.
+func hostedVariable(ctx context.Context, e Env, p *profile.Profile) (CIStep, bool) {
+	repo, _, err := p.GitHub()
+	if err != nil || repo == "" {
+		return CIStep{}, false
+	}
+	vars, err := readVariables(ctx, e, p, repo)
+	switch {
+	case err != nil:
+		return CIStep{ID: StepVariable, Status: StepNote,
+			Message: fmt.Sprintf("cannot read the Actions variables of %s to see whether %s is still %s: %v", repo, profile.LocalCIVariable, profile.CILocal, err),
+			Fix:     fmt.Sprintf("check it with gh variable list --repo %s", repo)}, true
+	case !hasVariable(vars, profile.LocalCIVariable, profile.CILocal):
+		return CIStep{}, false
+	}
+	return CIStep{
+		ID:     StepVariable,
+		Status: StepWarning,
+		Message: fmt.Sprintf("the Actions variable %s of %s is still %s, so its hosted workflow skips the jobs Local CI leaves to the Mac on the project's own pull requests, "+
+			"and their gate fails for want of a local result, which a run on GitHub-hosted CI doesn't post", profile.LocalCIVariable, repo, profile.CILocal),
+		Fix:     fmt.Sprintf("delete it with prodcaptain ci variable %s --profile=%s --confirm=%s, or gh variable delete %s --repo %s; or choose Local CI again", profile.CIHosted, p.ID, repo, profile.LocalCIVariable, repo),
+		Action:  []string{"ci", "variable", profile.CIHosted, "--profile=" + p.ID, "--confirm=" + repo},
+		Label:   "Delete the variable",
+		Confirm: VariableConfirm(repo, profile.CIHosted),
+	}, true
+}
+
+// VariableConfirm is the confirmation of setting the Actions variable of repo
+// for mode: local sets it to local, hosted deletes it.
+func VariableConfirm(repo, mode string) *Confirm {
+	if mode == profile.CILocal {
+		return &Confirm{
+			Title: "Set " + profile.LocalCIVariable + " on " + repo + "?",
+			Body: fmt.Sprintf("This changes %s on GitHub: its Actions variable %s becomes %s. Its workflow then skips the jobs Local CI leaves to the Mac on pull requests from its own branches, "+
+				"which wait for a local result. Deleting the variable undoes it.", repo, profile.LocalCIVariable, profile.CILocal),
+			Yes: "Yes, set it on " + repo,
+		}
+	}
+	return &Confirm{
+		Title: "Delete " + profile.LocalCIVariable + " from " + repo + "?",
+		Body: fmt.Sprintf("This changes %s on GitHub: its Actions variable %s is deleted, so its workflow runs every job on every pull request again. "+
+			"Setting it to %s again undoes it.", repo, profile.LocalCIVariable, profile.CILocal),
+		Yes: "Yes, delete it from " + repo,
+	}
+}
+
+// RepositorySteps is what p's repository has, and lacks, to honour Local CI,
+// read now, as doctor and preflight read it: a workflow that runs on pull
+// requests, without which Local CI has nothing to replace; the Actions
+// variable profile.LocalCIVariable set to local, which the workflow reads to
+// leave the jobs ProdCaptain ran on the Mac to it; a workflow on
+// origin/<base> that reads the commit status profile.LocalCIContext, so the
+// base branch's required check passes only on a passing local result for the
+// pull request's head; and a ruleset that requires a status check on the
+// base branch, whose absence is a warning. It changes nothing.
+func RepositorySteps(ctx context.Context, e Env, p *profile.Profile) []CIStep {
 	repo, base, err := p.GitHub()
 	if err == nil && (repo == "" || base == "") {
 		err = fmt.Errorf("the profile %s has no github.repo or no github.base_branch", p.Path)
 	}
 	if err != nil {
-		return []Problem{{Message: name + err.Error(), Fix: "set github.repo and github.base_branch in " + p.Path}}, nil
+		return []CIStep{{ID: StepVariable, Status: StepMissing, Message: err.Error(), Fix: "set github.repo and github.base_branch in " + p.Path}}
 	}
 	guide := "the user guide's Local CI setup"
-	gh := ghx.Client{Dir: p.Worktree, Env: childEnv(e)}
 
+	switch found, err := workflowReads(p.Worktree, base, "pull_request"); {
+	case err != nil:
+		return []CIStep{{ID: StepWorkflow, Status: StepMissing, Message: fmt.Sprintf("cannot read the workflows of origin/%s: %v", base, err),
+			Fix: "fetch it with git fetch origin " + base + " in " + p.Worktree}}
+	case !found:
+		return []CIStep{{
+			ID:     StepWorkflow,
+			Status: StepMissing,
+			Message: fmt.Sprintf("no workflow on origin/%s runs on pull requests, so Local CI has no hosted job to replace in %s: "+
+				"GitHub-hosted CI already uses only the checks ProdCaptain runs on the Mac there", base, repo),
+			Fix:    fmt.Sprintf("choose GitHub-hosted CI for the project with prodcaptain profile set ci.mode %s --profile=%s", profile.CIHosted, p.ID),
+			Action: []string{"profile", "set", profile.CIModeKey, "--profile=" + p.ID, "--", profile.CIHosted},
+			Label:  "Use GitHub-hosted CI",
+		}}
+	}
+
+	var steps []CIStep
+	vars, err := readVariables(ctx, e, p, repo)
+	switch {
+	case err != nil:
+		steps = append(steps, CIStep{ID: StepVariable, Status: StepMissing, Message: fmt.Sprintf("cannot read the Actions variables of %s: %v", repo, err),
+			Fix: fmt.Sprintf("check gh's access with gh variable list --repo %s", repo)})
+	case !hasVariable(vars, profile.LocalCIVariable, profile.CILocal):
+		steps = append(steps, CIStep{
+			ID:      StepVariable,
+			Status:  StepMissing,
+			Message: fmt.Sprintf("the Actions variable %s of %s is not %s, so its hosted workflow runs every job on the project's pull requests", profile.LocalCIVariable, repo, profile.CILocal),
+			Fix:     fmt.Sprintf("as %s says, set it with gh variable set %s --repo %s --body %s; or choose GitHub-hosted CI for the project", guide, profile.LocalCIVariable, repo, profile.CILocal),
+			Action:  []string{"ci", "variable", profile.CILocal, "--profile=" + p.ID, "--confirm=" + repo},
+			Label:   "Set the variable",
+			Confirm: VariableConfirm(repo, profile.CILocal),
+		})
+	default:
+		steps = append(steps, CIStep{ID: StepVariable, Status: StepDone, Message: fmt.Sprintf("the Actions variable %s of %s is %s", profile.LocalCIVariable, repo, profile.CILocal)})
+	}
+
+	switch found, err := workflowReads(p.Worktree, base, profile.LocalCIContext); {
+	case err != nil:
+		steps = append(steps, CIStep{ID: StepGate, Status: StepMissing, Message: fmt.Sprintf("cannot read the workflows of origin/%s: %v", base, err),
+			Fix: "fetch it with git fetch origin " + base + " in " + p.Worktree})
+	case !found:
+		steps = append(steps, CIStep{
+			ID:     StepGate,
+			Status: StepMissing,
+			Message: fmt.Sprintf("no workflow on origin/%s reads ProdCaptain's local result, the commit status %s, so the base branch's checks can't accept it; "+
+				"adding the gate takes a pull request into %s", base, profile.LocalCIContext, base),
+			Fix:         fmt.Sprintf("add the Local CI gate to the repository's workflow as %s shows, merge it into %s, then git fetch origin %s", guide, base, base),
+			PullRequest: true,
+			Text:        LocalCIGate,
+		})
+	default:
+		steps = append(steps, CIStep{ID: StepGate, Status: StepDone, Message: fmt.Sprintf("a workflow on origin/%s reads the commit status %s", base, profile.LocalCIContext)})
+	}
+
+	rules, err := readRules(ctx, e, p, repo, base)
+	switch {
+	case err != nil:
+		steps = append(steps, CIStep{ID: StepRequiredCheck, Status: StepMissing, Message: fmt.Sprintf("cannot read the rules of %s's branch %s: %v", repo, base, err),
+			Fix: fmt.Sprintf("check gh's access with gh api repos/%s/rules/branches/%s", repo, url.PathEscape(base))})
+	case !hasRule(rules, "required_status_checks"):
+		steps = append(steps, CIStep{
+			ID:      StepRequiredCheck,
+			Status:  StepNote,
+			Message: fmt.Sprintf("no ruleset of %s requires a status check on %s, so GitHub doesn't hold a merge whose head has no passing local result", repo, base),
+			Fix:     "require the check of the workflow's gate job on " + base + ", as " + guide + " shows",
+		})
+	default:
+		steps = append(steps, CIStep{ID: StepRequiredCheck, Status: StepDone, Message: fmt.Sprintf("a ruleset of %s requires a status check on %s", repo, base)})
+	}
+	return steps
+}
+
+// LocalCIGate is the text a repository's workflow needs to honour Local CI,
+// as the user guide's Local CI setup gives it: the condition that skips a job
+// on the repository's own pull requests, and the gate job, which reads the
+// commit status profile.LocalCIContext.
+const LocalCIGate = `# In each job whose checks are the profile's required checks, which ProdCaptain runs on the Mac:
+    if: >-
+      !(vars.PRODCAPTAIN_CI == 'local' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
+
+# The gate job, the one check the base branch requires; needs names every other job:
+  result:
+    name: CI result
+    if: always()
+    needs: [<every other job>]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          LOCAL: ${{ vars.PRODCAPTAIN_CI == 'local' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          for result in $RESULTS; do
+            case "$result" in
+              success) ;;
+              skipped) test "$LOCAL" = true ;;
+              *) exit 1 ;;
+            esac
+          done
+          if [ "$LOCAL" != true ]; then
+            exit
+          fi
+          state=$(gh api "repos/$REPO/commits/$HEAD/status" --jq '.statuses[] | select(.context == "prodcaptain/local-ci") | .state')
+          echo "prodcaptain/local-ci on $HEAD: ${state:-missing}"
+          if [ "$state" != success ]; then
+            echo "::error::No passing local result for $HEAD. Run ProdCaptain on this pull request (Review a PR): it certifies this head on the Mac, posts the result and runs this job again."
+            exit 1
+          fi
+`
+
+// SetVariable sets the Actions variable profile.LocalCIVariable of p's
+// repository repo for mode: local sets it to local, hosted deletes it, and a
+// variable that is already gone is deleted. It changes the repository on
+// GitHub: only the operator's confirmed command calls it.
+func SetVariable(ctx context.Context, e Env, p *profile.Profile, repo, mode string) error {
+	gh := ghx.Client{Dir: p.Worktree, Env: childEnv(e)}
+	if mode == profile.CILocal {
+		_, err := gh.Write(ctx, "variable", "set", profile.LocalCIVariable, "--repo", repo, "--body", profile.CILocal)
+		return err
+	}
+	_, err := gh.Write(ctx, "variable", "delete", profile.LocalCIVariable, "--repo", repo)
+	var ce *ghx.CommandError
+	if errors.As(err, &ce) && strings.Contains(ce.Message(), "HTTP 404") {
+		return nil
+	}
+	return err
+}
+
+// readVariables are the Actions variables of repo, as gh variable list gives
+// them.
+func readVariables(ctx context.Context, e Env, p *profile.Profile, repo string) ([]variable, error) {
+	gh := ghx.Client{Dir: p.Worktree, Env: childEnv(e)}
 	data, err := gh.Read(ctx, "variable", "list", "--repo", repo, "--json", "name,value")
 	var vars []variable
 	if err == nil {
 		err = json.Unmarshal(data, &vars)
 	}
-	switch {
-	case err != nil:
-		problems = append(problems, Problem{Message: fmt.Sprintf("%scannot read the Actions variables of %s: %v", name, repo, err),
-			Fix: fmt.Sprintf("check gh's access with gh variable list --repo %s", repo)})
-	case !hasVariable(vars, profile.LocalCIVariable, profile.CILocal):
-		problems = append(problems, Problem{
-			Message: fmt.Sprintf("%sthe Actions variable %s of %s is not %s, so its hosted workflow runs every job on the project's pull requests", name, profile.LocalCIVariable, repo, profile.CILocal),
-			Fix:     fmt.Sprintf("as %s says, set it with gh variable set %s --repo %s --body %s; or choose GitHub-hosted CI for the project", guide, profile.LocalCIVariable, repo, profile.CILocal),
-		})
-	}
+	return vars, err
+}
 
-	switch found, err := workflowReads(p.Worktree, base, profile.LocalCIContext); {
-	case err != nil:
-		problems = append(problems, Problem{Message: fmt.Sprintf("%scannot read the workflows of origin/%s: %v", name, base, err),
-			Fix: "fetch it with git fetch origin " + base + " in " + p.Worktree})
-	case !found:
-		problems = append(problems, Problem{
-			Message: fmt.Sprintf("%sno workflow on origin/%s reads ProdCaptain's local result, the commit status %s, so the base branch's checks can't accept it", name, base, profile.LocalCIContext),
-			Fix:     fmt.Sprintf("add the Local CI gate to the repository's workflow as %s shows, merge it into %s, then git fetch origin %s", guide, base, base),
-		})
-	}
-
-	data, err = gh.Read(ctx, "api", "repos/"+repo+"/rules/branches/"+url.PathEscape(base))
+// readRules are the rules that apply to repo's branch base.
+func readRules(ctx context.Context, e Env, p *profile.Profile, repo, base string) ([]branchRule, error) {
+	gh := ghx.Client{Dir: p.Worktree, Env: childEnv(e)}
+	data, err := gh.Read(ctx, "api", "repos/"+repo+"/rules/branches/"+url.PathEscape(base))
 	var rules []branchRule
 	if err == nil {
 		err = json.Unmarshal(data, &rules)
 	}
-	switch {
-	case err != nil:
-		problems = append(problems, Problem{Message: fmt.Sprintf("%scannot read the rules of %s's branch %s: %v", name, repo, base, err),
-			Fix: fmt.Sprintf("check gh's access with gh api repos/%s/rules/branches/%s", repo, url.PathEscape(base))})
-	case !hasRule(rules, "required_status_checks"):
-		warnings = append(warnings, Problem{
-			Message: fmt.Sprintf("%sno ruleset of %s requires a status check on %s, so GitHub doesn't hold a merge whose head has no passing local result", name, repo, base),
-			Fix:     "require the check of the workflow's gate job on " + base + ", as " + guide + " shows",
-		})
-	}
-	return problems, warnings
+	return rules, err
 }
 
 // variable is an Actions variable of a repository, as gh variable list gives it.
