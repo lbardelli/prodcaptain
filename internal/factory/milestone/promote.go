@@ -546,6 +546,8 @@ func StateWords(state string) string {
 		return "merged into the release-candidate branch"
 	case StateReady:
 		return "ready, not merged"
+	case StateClosed:
+		return "closed with its report, with no change to make"
 	case StateWaitingApproval:
 		return "waits for the approval of its contract changes"
 	case StateSetAside:
@@ -617,6 +619,8 @@ func (m *milestoneRun) promotedIssues(ctx context.Context) (steps.Result, error)
 				commit = *pr.MergeCommit
 			}
 			merged[it.Issue], commits[it.Issue] = it.PR.Number, commit
+		case it.State == StateClosed:
+			// Closed with its report, with no change to promote (#71).
 		case merged[it.Issue] == 0:
 			why := StateWords(it.State)
 			if it.Reason != "" {

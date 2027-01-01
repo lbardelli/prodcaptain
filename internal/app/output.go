@@ -237,9 +237,12 @@ func prMerged(info runs.Info) bool {
 // skipped; and the issues that wait. Only a run that leaves none of these
 // says nothing is left for you to do. main is its main action.
 func milestoneDone(info runs.Info, m *milestoneOutput, main *mainAction) nextStep {
-	var delivered, merged, ready, approval, setAside, skipped int
+	var delivered, merged, ready, approval, setAside, skipped, closed int
 	for _, it := range m.Issues {
 		switch it.State {
+		case milestone.StateClosed:
+			delivered++
+			closed++
 		case milestone.StateMerged:
 			delivered++
 			merged++
@@ -267,6 +270,9 @@ func milestoneDone(info runs.Info, m *milestoneOutput, main *mainAction) nextSte
 		line = append(line, "1 pull request waits for you to approve its contract changes: Approve and merge.")
 	case approval > 1:
 		line = append(line, fmt.Sprintf("%d pull requests wait for you to approve their contract changes: Approve and merge.", approval))
+	}
+	if closed > 0 {
+		line = append(line, plural(closed, "closeout was closed with its report", "closeouts were closed with their reports")+", with no change to make.")
 	}
 	if setAside > 0 {
 		line = append(line, plural(setAside, "issue was", "issues were")+" set aside: each one's line says why, and what to do.")
@@ -554,6 +560,7 @@ var milestoneStates = map[string]string{
 	milestone.StateDelivering:      "being delivered",
 	milestone.StateReady:           "ready to merge",
 	milestone.StateMerged:          "merged",
+	milestone.StateClosed:          "closed with its report, no change to make",
 	milestone.StateSkipped:         "skipped",
 	milestone.StateSetAside:        "set aside",
 	milestone.StateWaitingApproval: "waits for approval",

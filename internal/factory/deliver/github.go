@@ -455,55 +455,84 @@ func (d *delivery) comment(ctx context.Context) (steps.Result, error) {
 		}
 	}
 
-	type comment struct {
-		ID   int64  `json:"id"`
-		URL  string `json:"html_url"`
-		Body string `json:"body"`
-	}
-	path := fmt.Sprintf("repos/%s/issues/%d/comments", d.repo, number)
-	out, err := d.gh.Read(ctx, "api", "--paginate", "--slurp", path+"?per_page=100")
+	comments, err := d.comments(ctx, number, "pull request")
 	if err != nil {
 		return steps.Result{}, err
 	}
-	// Even with no comment there is one page, an empty list. Anything less is
-	// no answer.
-	var pages [][]comment
 	var earlier int64 // the newest comment of another run
-	unreadable := json.Unmarshal(out, &pages) != nil || len(pages) == 0
-	for _, page := range pages {
-		unreadable = unreadable || page == nil
-		for _, c := range page {
-			if c.ID == 0 {
-				unreadable = true
-			} else if strings.HasPrefix(c.Body, marker) {
-				return d.commented(Comment{Marker: marker, ID: c.ID, URL: c.URL}, "found")
-			} else if ofAnyRun.MatchString(c.Body) {
-				earlier = c.ID
-			}
+	for _, c := range comments {
+		if strings.HasPrefix(c.Body, marker) {
+			return d.commented(Comment{Marker: marker, ID: c.ID, URL: c.URL}, "found")
+		} else if ofAnyRun.MatchString(c.Body) {
+			earlier = c.ID
 		}
 	}
-	if unreadable {
-		return steps.Result{}, d.refuse("check `gh api "+path+"`", "gh printed no list of the comments of pull request #%d, so none is posted", number)
-	}
 
-	request, err := json.Marshal(map[string]string{"body": marker + "\n" + text})
-	if err != nil {
-		return steps.Result{}, err
-	}
+	path := fmt.Sprintf("repos/%s/issues/%d/comments", d.repo, number)
 	method, result := "POST", "posted"
 	if earlier != 0 {
 		method, path, result = "PATCH", fmt.Sprintf("repos/%s/issues/comments/%d", d.repo, earlier), "updated"
 	}
-	out, err = d.gh.Do(ctx, ghx.Request{Args: []string{"api", "--method", method, path, "--input", "-"}, Stdin: request, Write: true})
+	posted, err := d.postComment(ctx, method, path, marker+"\n"+text, "pull request #"+strconv.Itoa(number))
 	if err != nil {
 		return steps.Result{}, err
 	}
-	d.written()
-	var posted comment
-	if err := json.Unmarshal(out, &posted); err != nil || posted.ID == 0 {
-		return steps.Result{}, d.refuse("check the comments of pull request #"+strconv.Itoa(number), "GitHub took the comment but gave no ID for it")
-	}
 	return d.commented(Comment{Marker: marker, ID: posted.ID, URL: posted.URL}, result)
+}
+
+// ghComment is a comment of an issue or a pull request, as GitHub's API
+// gives it.
+type ghComment struct {
+	ID   int64  `json:"id"`
+	URL  string `json:"html_url"`
+	Body string `json:"body"`
+}
+
+// comments are the comments of issue or pull request number, what names which
+// of the two it is. Without a readable list, nothing is to be posted: the
+// delivery refuses.
+func (d *delivery) comments(ctx context.Context, number int, what string) ([]ghComment, error) {
+	path := fmt.Sprintf("repos/%s/issues/%d/comments", d.repo, number)
+	out, err := d.gh.Read(ctx, "api", "--paginate", "--slurp", path+"?per_page=100")
+	if err != nil {
+		return nil, err
+	}
+	// Even with no comment there is one page, an empty list. Anything less is
+	// no answer.
+	var pages [][]ghComment
+	var all []ghComment
+	unreadable := json.Unmarshal(out, &pages) != nil || len(pages) == 0
+	for _, page := range pages {
+		unreadable = unreadable || page == nil
+		for _, c := range page {
+			unreadable = unreadable || c.ID == 0
+			all = append(all, c)
+		}
+	}
+	if unreadable {
+		return nil, d.refuse("check `gh api "+path+"`", "gh printed no list of the comments of %s #%d, so none is posted", what, number)
+	}
+	return all, nil
+}
+
+// postComment posts body with method (POST a new comment, or PATCH one) at
+// the API path, and is the comment GitHub gives back; on is what it is on, for
+// the refusal when GitHub gives no ID.
+func (d *delivery) postComment(ctx context.Context, method, path, body, on string) (ghComment, error) {
+	var posted ghComment
+	request, err := json.Marshal(map[string]string{"body": body})
+	if err != nil {
+		return posted, err
+	}
+	out, err := d.gh.Do(ctx, ghx.Request{Args: []string{"api", "--method", method, path, "--input", "-"}, Stdin: request, Write: true})
+	if err != nil {
+		return posted, err
+	}
+	d.written()
+	if err := json.Unmarshal(out, &posted); err != nil || posted.ID == 0 {
+		return posted, d.refuse("check the comments of "+on, "GitHub took the comment but gave no ID for it")
+	}
+	return posted, nil
 }
 
 func (d *delivery) commented(c Comment, result string) (steps.Result, error) {

@@ -126,6 +126,16 @@ type Ledger struct {
 	// runs the run ran again after posting its local result there, so their
 	// gate reads it.
 	LocalCIRerun string `json:"local_ci_rerun,omitempty"`
+	// Closed is the issue a closeout with no change commented its report on
+	// and closed, with no commit and no pull request (#71).
+	Closed *Closed `json:"closed,omitempty"`
+}
+
+// Closed is the issue a closeout with no change closed, and the comment that
+// holds its report (#71).
+type Closed struct {
+	Issue  int     `json:"issue"`
+	Report Comment `json:"report"`
 }
 
 // Commit is one commit, by the Factory-Step trailer it carries.
@@ -141,7 +151,8 @@ type PR struct {
 	URL    string `json:"url"`
 }
 
-// Comment is one comment on the pull request, by its marker.
+// Comment is one comment on the pull request, or on the issue for a
+// closeout's report, by its marker.
 type Comment struct {
 	Marker string `json:"marker"`
 	ID     int64  `json:"id"`
