@@ -449,7 +449,7 @@ func TestMilestoneDelivered(t *testing.T) {
 		{name: "a closeout with criteria not confirmed", autoMerge: "true",
 			items: []string{`{"issue": 4, "title": "Issue 4", "state": "closed", "child": "c4", "reason": "why 4", "criteria": true, "quota_waits": 0, "resumed": 0}`},
 			head:  "Done. 1 issue delivered, 0 merged",
-			line:  "1 closeout left its report, with no change to make: the issue stays open for the criteria not confirmed, recorded with `prodcaptain criteria`. Nothing is left for you to do."},
+			line:  "1 closeout left its report, with no change to make: the issue stays open for the criteria not confirmed, recorded with `prodcaptain criteria`."},
 		{name: "a closeout closed with its report", autoMerge: "true",
 			items: []string{`{"issue": 4, "title": "Issue 4", "state": "closed", "child": "c4", "reason": "why 4", "quota_waits": 0, "resumed": 0}`},
 			head:  "Done. 1 issue delivered, 0 merged",

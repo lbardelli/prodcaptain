@@ -307,7 +307,7 @@ func milestoneDone(info runs.Info, m *milestoneOutput, main *mainAction) nextSte
 	}
 	// An issue that waits may need you, such as one whose pull request from
 	// an earlier run is still open: only a run with none says nothing is left.
-	if ready == 0 && approval == 0 && setAside == 0 && len(m.Waiting) == 0 && undelivered == "" && !promote {
+	if ready == 0 && approval == 0 && reported == 0 && setAside == 0 && len(m.Waiting) == 0 && undelivered == "" && !promote {
 		line = append(line, "Nothing is left for you to do.")
 	}
 	head := fmt.Sprintf("Done. %s delivered, %d merged", plural(delivered, "issue", "issues"), merged)
