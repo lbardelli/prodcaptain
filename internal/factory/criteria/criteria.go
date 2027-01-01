@@ -231,8 +231,17 @@ func SaveItems(home, project, repo string, issue, pr int, run string, items []It
 	for i, item := range items {
 		x := Criterion{N: i + 1, Criterion: item.Criterion, Finding: item.Finding}
 		if same {
+			// The outcome of the same criterion and finding; else of the
+			// same criterion before it gained or lost its findings' IDs, as
+			// when a moved finding names a recorded criterion (#68).
 			for _, o := range old.Criteria {
 				if o.Criterion == item.Criterion && o.Finding == item.Finding {
+					x.Outcome, x.Note, x.Recorded = o.Outcome, o.Note, o.Recorded
+				}
+			}
+			for _, o := range old.Criteria {
+				if x.Outcome == nil && o.Criterion == item.Criterion && (o.Finding == "" || item.Finding == "" || strings.HasPrefix(item.Finding, o.Finding+", ")) &&
+					!slices.ContainsFunc(items, func(y Item) bool { return y.Criterion == o.Criterion && y.Finding == o.Finding }) {
 					x.Outcome, x.Note, x.Recorded = o.Outcome, o.Note, o.Recorded
 				}
 			}

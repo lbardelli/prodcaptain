@@ -808,28 +808,41 @@ func TestPromptComposeListsTheImplementersCommands(t *testing.T) {
 		name           string
 		usable, extras bool
 		want, absent   []string
-		unrun          []string // checks given a not_applicable_reason
+		unrun          []string    // checks given a not_applicable_reason
+		edits          [][2]string // other edits of the profile, old to new
 	}{
 		{"sandbox usable, a task and a runtime", true, true,
-			[]string{"Commands the implementer can execute in its edit step", "`prodcaptain check <id>`, in the check sandbox,\n  with no network, no git metadata and no credentials: go-test go-vet.",
+			[]string{"Commands the implementer can execute in its edit step", "- Each registered check, with `prodcaptain check <id>`, where the run's check\n  service runs it, with no git metadata and no credentials:\n  - in the check sandbox, with no network: go-test go-vet.",
 				"`prodcaptain task <id>`: db-reset.", "Any command in the project's VM, with `prodcaptain exec -- <command>`",
 				// R2-2, ADR-024: the guest's own disk is in reach; only the host's files outside the worktree are not.
 				"the guest's own disk, such as its\n  /tmp, which it can read and write", "It never reaches\n  the operator's Docker, a host network or the host's files outside the worktree."},
-			[]string{"No check:", "No task:", "No command in a VM", "not applicable"}, nil},
+			[]string{"No check:", "No task:", "No command in a VM", "not applicable"}, nil, nil},
 		{"sandbox usable, no task or runtime", true, false,
 			[]string{"`prodcaptain check <id>`", "No task: the profile registers none the implementer can run.", "No command in a VM: the project has no runtime the implementer can use."},
-			[]string{"No check:", "prodcaptain exec"}, nil},
+			[]string{"No check:", "prodcaptain exec"}, nil, nil},
 		{"no sandbox", false, true,
 			[]string{"No check: the check sandbox can't apply where the run's driver runs", "runs the registered checks after the step: go-test go-vet.", "No task:", "No command in a VM"},
-			[]string{"prodcaptain check <id>", "prodcaptain exec"}, nil},
+			[]string{"prodcaptain check <id>", "prodcaptain exec"}, nil, nil},
 		// R3-2: a check that never runs is no way to verify a criterion.
 		{"a check not applicable", true, false,
-			[]string{"with no network, no git metadata and no credentials: go-test.",
+			[]string{"  - in the check sandbox, with no network: go-test.",
 				"- Never a check registered as not applicable here, which no step runs, in the\n  step or after it, so it verifies no criterion: go-vet."},
-			[]string{"credentials: go-test go-vet."}, []string{"go-vet"}},
+			[]string{"with no network: go-test go-vet."}, []string{"go-vet"}, nil},
 		{"every check not applicable", true, false,
 			[]string{"- No check: every registered check is not applicable here, so none runs.", "verifies no criterion: go-test go-vet."},
-			[]string{"prodcaptain check <id>"}, []string{"go-test", "go-vet"}},
+			[]string{"prodcaptain check <id>"}, []string{"go-test", "go-vet"}, nil},
+		// R4-2, ADR-024: a check is described by where the check service
+		// runs it, and what it reaches there.
+		{"a runtime check, the VM's network on", true, true,
+			[]string{"  - in the check sandbox, with no network: go-test.",
+				"  - in the project's VM, with the services the run started and the internet, as the project's runtime allows: go-vet."},
+			[]string{"with no network: go-test go-vet."}, nil, [][2]string{{`{"id": "go-vet",`, `{"id": "go-vet", "runtime": true,`}, {`"kind": "lima"`, `"kind": "lima", "network": true`}}},
+		{"a runtime check, the VM's network off", true, true,
+			[]string{"  - in the project's VM, with the services the run started and of the network only the guest's own services: go-vet."},
+			[]string{"the internet"}, nil, [][2]string{{`{"id": "go-vet",`, `{"id": "go-vet", "runtime": true,`}}},
+		{"a check with the network", true, false,
+			[]string{"  - in the check sandbox, with no network: go-test.", "  - in the check sandbox, with the network: go-vet."},
+			[]string{"project's VM, with the services"}, nil, [][2]string{{`{"id": "go-vet",`, `{"id": "go-vet", "network": true,`}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sandboxUsable = func(context.Context) bool { return tc.usable }
@@ -850,6 +863,19 @@ func TestPromptComposeListsTheImplementersCommands(t *testing.T) {
 				}
 				extra := `"runtime": {"kind": "lima"}, "tasks": [{"id": "db-reset", "command": "reset", "timeout_s": 60, "runtime": true}], "checks":`
 				if err := os.WriteFile(path, []byte(strings.Replace(string(doc), `"checks":`, extra, 1)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, e := range tc.edits {
+				path := filepath.Join(homeOf(in.RunDir), "projects", "demo.json")
+				doc, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(doc), e[0]) {
+					t.Fatalf("the profile has no %q to edit:\n%s", e[0], doc)
+				}
+				if err := os.WriteFile(path, []byte(strings.Replace(string(doc), e[0], e[1], 1)), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}

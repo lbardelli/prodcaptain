@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
@@ -325,5 +326,24 @@ func TestEvidenceARegisteredCheckCanProduceStays(t *testing.T) {
 	}
 	if c := r.state(t); len(c.Unconfirmed) != 0 {
 		t.Errorf("unconfirmed = %+v; want none", c.Unconfirmed)
+	}
+}
+
+// R4-1, ADR-003 (#68): the note of the criteria recorded before the
+// implementation is a capture of review.prompt@2 only; review.prompt, which
+// the shipped snapshots use, keeps its captures.
+func TestPromptCapturesTheNoteAsVersion2Only(t *testing.T) {
+	r := newCycleRun(t, 2)
+	r.decide(t, "accepted", "accepted")
+	r.ok(t, SelectName, nil)
+	found := criteria.Commands{Checked: true, Criteria: []criteria.Unrunnable{{Criterion: "The DB test passes.", Command: "make db", Reason: "No check runs it."}}}
+	if err := stateio.WriteJSONDurable(filepath.Join(r.in.RunDir, criteria.CommandsFile), found); err != nil {
+		t.Fatal(err)
+	}
+	if note, ok := r.ok(t, PromptName, cycleN("1")).Captures["note"]; ok {
+		t.Errorf("review.prompt captures note %q; want none", note)
+	}
+	if note := r.ok(t, Prompt2Name, cycleN("1")).Captures["note"]; !strings.Contains(note, "- "+found.Criteria[0].Line()) {
+		t.Errorf("review.prompt@2 captures note %q; want the recorded criterion", note)
 	}
 }

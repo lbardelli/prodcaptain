@@ -282,6 +282,12 @@ func TestCheckboxItemsReadTheBlocks(t *testing.T) {
 		{"a heading ends an item", "- [ ] The page is saved.\n# Notes\nMore.", []string{"The page is saved."}},
 		{"CRLF and tabs", "-\t[ ] Saved.\r\n1. [x] Kept.\r\n", []string{"Saved.", "Kept."}},
 		{"no task items", "Do it.\n\n- Not a task.", nil},
+		// R1-3, round 4: a fence opened on the marker's own line.
+		{"a fence on the marker's line", "- ```\n  - [ ] Example.\n  ```\n- [ ] Real.", []string{"Real."}},
+		{"a fence on a numbered marker's line", "1. ~~~md\n   - [ ] Example.\n   ~~~\n2. [ ] Real.", []string{"Real."}},
+		{"a fence on a nested marker's line", "- - ```\n    - [ ] Example.\n    ```\n- [ ] Real.", []string{"Real."}},
+		{"nested markers on one line", "- - [ ] Nested.\n- [ ] Real.", []string{"Nested.", "Real."}},
+		{"code five spaces after the marker", "-      - [ ] Example.\n- [ ] Real.", []string{"Real."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -347,9 +353,110 @@ func TestNamesMatchesTheWholeCriterion(t *testing.T) {
 		{"The page is saved (needs a browser).", "The page is saved.", true},
 		{"The smoke test passes on Linux; The smoke test passes: not run.", "The smoke test passes", true},
 		{"anything", "", false},
+		// R1-4, round 4: a hyphen is a dash only with a space beyond it.
+		{"Run smoke-test: skipped.", "Run smoke", false},
+		{"Run smoke - skipped.", "Run smoke", true},
+		{"Skipped - Run smoke.", "Run smoke", true},
+		{"Pre-Run smoke: skipped.", "Run smoke", false},
+		{"Run smoke -- skipped.", "Run smoke", true},
 	} {
 		if got := Names(tc.entry, tc.criterion); got != tc.want {
 			t.Errorf("Names(%q, %q) = %v; want %v", tc.entry, tc.criterion, got, tc.want)
+		}
+	}
+}
+
+// R1-4 and R4-3 (#68): the items of the outcome record hold each recorded
+// criterion once, whichever step listed it and in whatever words, with the
+// finding IDs of the review's entries for it; other items are kept.
+func TestConsolidateKeepsEachRecordedCriterionOnce(t *testing.T) {
+	t.Parallel()
+	c := Commands{Checked: true, Criteria: []Unrunnable{
+		{Criterion: "Run smoke", Command: "make smoke", Reason: "r"},
+		{Criterion: "The DB test passes.", Command: "make db", Reason: "r"},
+	}}
+	items := []Item{
+		{Criterion: c.Criteria[0].Line()},
+		{Criterion: "Run smoke-test: skipped"},
+		{Criterion: c.Criteria[1].Line()},
+		{Criterion: "The DB test passes: not run in the fix round."},
+		{Criterion: "The DB test passes.", Finding: "F-1"},
+		{Criterion: "The DB test passes.", Finding: "F-2"},
+		{Criterion: "The DB test passes.", Finding: "F-1"},
+		{Criterion: "The page is saved.", Finding: "F-3"},
+	}
+	want := []Item{
+		{Criterion: c.Criteria[0].Line()},
+		{Criterion: "Run smoke-test: skipped"},
+		{Criterion: c.Criteria[1].Line(), Finding: "F-1, F-2"},
+		{Criterion: "The page is saved.", Finding: "F-3"},
+	}
+	if got := c.Consolidate(items); !slices.Equal(got, want) {
+		t.Errorf("Consolidate = %q;\nwant %q", got, want)
+	}
+}
+
+// markdownInline reads text as CommonMark's inlines of backslash escapes
+// and code spans (2.4, 6.1): the code spans, and the text around them with
+// its escapes read.
+func markdownInline(text string) (spans []string, plain string) {
+	var out strings.Builder
+	for i := 0; i < len(text); {
+		switch {
+		case text[i] == '\\' && i+1 < len(text) && strings.ContainsRune("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", rune(text[i+1])):
+			out.WriteByte(text[i+1])
+			i += 2
+		case text[i] == '`':
+			n := len(text[i:]) - len(strings.TrimLeft(text[i:], "`"))
+			end := -1
+			for j := i + n; j < len(text); {
+				if text[j] != '`' {
+					j++
+					continue
+				}
+				m := len(text[j:]) - len(strings.TrimLeft(text[j:], "`"))
+				if m == n {
+					end = j
+					break
+				}
+				j += m
+			}
+			if end < 0 {
+				out.WriteString(text[i : i+n])
+				i += n
+				continue
+			}
+			inner := text[i+n : end]
+			if len(inner) > 1 && inner[0] == ' ' && inner[len(inner)-1] == ' ' && strings.TrimSpace(inner) != "" {
+				inner = inner[1 : len(inner)-1]
+			}
+			spans = append(spans, inner)
+			out.WriteString("<code>")
+			i = end + n
+		default:
+			out.WriteByte(text[i])
+			i++
+		}
+	}
+	return spans, out.String()
+}
+
+// R1-6, round 4 (#68): the whole line, as GitHub's Markdown reads it, holds
+// the command in one code span, exactly, and the criterion and reason as
+// they were, whatever backticks or backslashes stand beside it.
+func TestUnrunnableLineRendersTheCommandWhole(t *testing.T) {
+	t.Parallel()
+	for _, u := range []Unrunnable{
+		{Criterion: "The ` stray tick passes.", Command: "printf 'a  b'", Reason: "No check runs it."},
+		{Criterion: "Run `make db` on a clean box.", Command: "make  db", Reason: "Needs `docker`."},
+		{Criterion: `A path C:\dir\ ends with a backslash\`, Command: "echo `date`", Reason: `a \` + "`" + ` pair`},
+	} {
+		spans, plain := markdownInline(u.Line())
+		if len(spans) != 1 || spans[0] != u.Command {
+			t.Errorf("Line() = %q reads as the code spans %q; want the command %q alone", u.Line(), spans, u.Command)
+		}
+		if want := u.Criterion + ": needs <code>, which the implementer can't execute: " + u.Reason; plain != want {
+			t.Errorf("Line() = %q reads as %q; want %q", u.Line(), plain, want)
 		}
 	}
 }

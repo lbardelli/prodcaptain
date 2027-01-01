@@ -46,7 +46,13 @@ const CodexReadOnlyProfile = "prodcaptain-read-only"
 const PermissionViolation = "permission_violation"
 
 // PermissionViolationError fails a read-only step.
-type PermissionViolationError struct{ Reason string }
+type PermissionViolationError struct {
+	Reason string
+	// Unseen is a stream that shows no session tools, no init event in it
+	// or it unreadable: fail closed for a turn that succeeded, it is no sign
+	// of a violation in one that failed, as at launch or on quota (#68).
+	Unseen bool
+}
 
 func (e *PermissionViolationError) Error() string { return PermissionViolation + ": " + e.Reason }
 
@@ -205,9 +211,9 @@ func (a *ClaudeAdapter) VerifyReadOnly(stdout string) error {
 		return nil
 	}
 	if err := scanner.Err(); err != nil {
-		return &PermissionViolationError{Reason: "the stream could not be read: " + err.Error()}
+		return &PermissionViolationError{Reason: "the stream could not be read: " + err.Error(), Unseen: true}
 	}
-	return &PermissionViolationError{Reason: "the stream has no system/init event listing the session's tools"}
+	return &PermissionViolationError{Reason: "the stream has no system/init event listing the session's tools", Unseen: true}
 }
 
 // WorktreeState is what a read-only step must leave unchanged: HEAD, and the

@@ -278,9 +278,23 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 			return steps.Result{}, err
 		}
 		for _, c := range registered {
-			if c.NotApplicableReason != nil {
+			switch {
+			case c.NotApplicableReason != nil:
 				b.unrun = append(b.unrun, c.ID)
+			case c.Runtime:
+				b.vmChecks = append(b.vmChecks, c.ID)
+			case c.Network:
+				b.netChecks = append(b.netChecks, c.ID)
 			}
+		}
+		// Where the check service runs each check says what it can reach
+		// (ADR-024, R4-2).
+		if len(b.vmChecks) > 0 {
+			rt, err := prof.Runtime()
+			if err != nil {
+				return steps.Result{}, err
+			}
+			b.vmNetwork = rt != nil && rt.Network
 		}
 	}
 	if kind == "handoff" {
@@ -789,8 +803,13 @@ type block struct {
 	docs        []contractDoc
 	checks      []string
 	// unrun are the checks, of checks, with a not_applicable_reason, which
-	// never run; set only for commandsOfRole.
+	// never run; vmChecks those the check service runs in the project's VM,
+	// whose network is vmNetwork; netChecks those it runs in the check
+	// sandbox with the network. Set only for commandsOfRole.
 	unrun       []string
+	vmChecks    []string
+	netChecks   []string
+	vmNetwork   bool
 	checksAfter bool
 	inputs      []input
 	handoff     string
@@ -996,6 +1015,11 @@ func (b block) commandsOfRole(p func(string, ...any)) {
 	p("command is refused, for an approval nobody can give in an unattended step):")
 	p("- Reading, searching and editing the worktree's files.")
 	checks := slices.DeleteFunc(slices.Clone(b.checks), func(id string) bool { return slices.Contains(b.unrun, id) })
+	other := func(ids ...[]string) []string {
+		return slices.DeleteFunc(slices.Clone(checks), func(id string) bool {
+			return slices.ContainsFunc(ids, func(list []string) bool { return slices.Contains(list, id) })
+		})
+	}
 	switch {
 	case len(b.checks) == 0:
 		p("- No check: the profile registers none.")
@@ -1005,8 +1029,21 @@ func (b block) commandsOfRole(p func(string, ...any)) {
 		p("- No check: the check sandbox can't apply where the run's driver runs, so the")
 		p("  %s runs none. ProdCaptain runs the registered checks after the step: %s.", b.commandsOf, strings.Join(checks, " "))
 	default:
-		p("- Each registered check, with `prodcaptain check <id>`, in the check sandbox,")
-		p("  with no network, no git metadata and no credentials: %s.", strings.Join(checks, " "))
+		p("- Each registered check, with `prodcaptain check <id>`, where the run's check")
+		p("  service runs it, with no git metadata and no credentials:")
+		if sandbox := other(b.vmChecks, b.netChecks); len(sandbox) > 0 {
+			p("  - in the check sandbox, with no network: %s.", strings.Join(sandbox, " "))
+		}
+		if len(b.netChecks) > 0 {
+			p("  - in the check sandbox, with the network: %s.", strings.Join(b.netChecks, " "))
+		}
+		if len(b.vmChecks) > 0 {
+			reach := "and of the network only the guest's own services"
+			if b.vmNetwork {
+				reach = "and the internet, as the project's runtime allows"
+			}
+			p("  - in the project's VM, with the services the run started %s: %s.", reach, strings.Join(b.vmChecks, " "))
+		}
 	}
 	if len(b.unrun) > 0 {
 		p("- Never a check registered as not applicable here, which no step runs, in the")
