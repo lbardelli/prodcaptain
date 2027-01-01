@@ -1,0 +1,212 @@
+name: develop-issue
+description: >-
+  Deliver one GitHub issue (J3). The run claims the worktree, checks its
+  prerequisites and the issue's contracts, and puts the worktree on the
+  issue's branch. A read-only drafter then lists each acceptance criterion
+  that needs a command the implementer can't execute, which the run warns
+  of and reports as not confirmed. The implementer runs develop-gh between the git-move
+  guards; the required checks then run, with up to budgets.check_repair
+  repairs. ProdCaptain commits, pushes and opens the pull request, and the
+  review cycle reviews, challenges, remediates and verifies it. The run ends
+  with the readiness comment on the pull request and the summary.
+# Checked by run start from doctor's registry, before the run has a folder.
+prerequisites: [platform, tool.git, tool.gh, profiles]
+params:
+  # The issue's number, in the profile's github.repo.
+  - name: issue
+
+# Only built-ins write to git and GitHub: deliver.* and comment.post. No agent
+# step can commit, push or call gh.
+steps:
+  # First, so a second run on the worktree is refused naming the run that
+  # holds it (J3.2), before any other check.
+  - id: claim
+    builtin: claim.take
+
+  # Not the drafter's CLI: its check of the criteria (#68) only warns, so a
+  # drafter that can't run never holds the delivery.
+  - id: preflight
+    builtin: preflight.run
+    with:
+      class: edit
+      roles: implementer,reviewer,challenger,verifier
+      checks: gh.auth,checks.required,contracts.approved
+      issue: "{{issue}}"
+
+  - id: pins
+    builtin: pin.verify
+
+  - id: issue
+    builtin: fetch.issue
+    with:
+      issue: "{{issue}}"
+    capture: fetched
+
+  # The issue's contracts, at an approved revision; the check before the
+  # commit holds them to the revision the implementer was given.
+  - id: contract
+    builtin: contract.check
+
+  - id: branch
+    builtin: deliver.branch
+    with:
+      issue: "{{issue}}"
+      title: "{{fetched.title}}"
+
+  # #68: before the implementer makes any edit, a read-only step lists each
+  # acceptance criterion whose verification needs a command the implementer
+  # can't execute. criteria.commands records them, the run warns and goes on,
+  # and the implementation's handoff lists each one as not confirmed. Nothing
+  # depends on the step: its failure, a usage limit included, is a warning.
+  - id: commands-prompt
+    builtin: prompt.compose@2
+    with:
+      skill: criteria-commands
+      role: drafter
+      class: read-only
+      schema: criteria-commands
+      answer: criteria-commands.json
+      inputs: "{{fetched.file}}"
+      commands_of: implementer
+    capture: commandsp
+
+  - id: commands
+    agent: drafter
+    mode: autonomous
+    autonomous_backend: headless
+    session: new
+    warn_on_failure: true
+    warn_on_quota: true
+    prompt: "{{commandsp.prompt}}"
+    read_only:
+      schema: "{{commandsp.schema}}"
+      answer: "{{commandsp.answer}}"
+
+  # Reads the drafter's answer only when its last attempt succeeded.
+  - id: unrunnable
+    builtin: criteria.commands
+    with:
+      from: commands
+    capture: unrunnable
+
+  - id: prompt
+    builtin: prompt.compose
+    with:
+      skill: develop-gh
+      role: implementer
+      class: edit
+      args: "#{{issue}}"
+      inputs: "{{fetched.file}}"
+      checks_after: "true"
+      note: "{{unrunnable.note}}"
+    capture: composed
+
+  - id: guard-before
+    builtin: guard.no_git_moves
+    with:
+      phase: before
+      key: implement
+
+  - id: implement
+    agent: implementer
+    mode: autonomous
+    autonomous_backend: headless
+    session: new
+    tools: [check]
+    prompt: "{{composed.prompt}}"
+
+  # The required checks, with repair. checks.repair holds the pinned
+  # budgets.check_repair (ceiling 5), so the loop's max only bounds it: the
+  # gate ends the loop when the checks pass, or fails the run with
+  # check_repair_exhausted once the budget is spent. Each repair resumes the
+  # implementer's session.
+  - id: checks
+    loop:
+      max: 6
+      as_index: attempt
+    steps:
+      - id: run-checks
+        builtin: checks.run
+        capture: checked
+
+      - id: repair-gate
+        builtin: checks.repair
+        with:
+          attempt: "{{attempt}}"
+          tree: "{{checked.tree_sha}}"
+        capture: gate
+        break_if: "{{gate.done}} == true"
+
+      - id: repair
+        mode: autonomous
+        autonomous_backend: headless
+        session: resume
+        tools: [check]
+        prompt: "{{gate.prompt}}"
+
+  # After the repairs too: a repair may move HEAD as well.
+  - id: guard-after
+    builtin: guard.no_git_moves
+    with:
+      phase: after
+      key: implement
+
+  - id: scope
+    builtin: guard.scope
+    with:
+      step: implement
+
+  - id: handoff
+    builtin: handoff.validate
+    with:
+      agent: implement
+      path: "{{composed.handoff}}"
+
+  - id: contract-implemented
+    builtin: contract.check
+    with:
+      implemented: "true"
+
+  - id: commit
+    builtin: deliver.commit
+    with:
+      issue: "{{issue}}"
+      title: "{{fetched.title}}"
+    capture: committed
+
+  - id: push
+    builtin: deliver.push
+    skip_if: "{{committed.result}} == nochange"
+
+  - id: pr
+    builtin: deliver.pr
+    skip_if: "{{committed.result}} == nochange"
+    with:
+      issue: "{{issue}}"
+      title: "{{fetched.title}}"
+    capture: opened
+
+  - id: review
+    skip_if: "{{committed.result}} == nochange"
+    workflow: review-cycle-v1.0.yaml
+    params:
+      issue: "{{issue}}"
+      pr: "{{opened.number}}"
+
+  - id: readiness
+    builtin: review.readiness
+    skip_if: "{{committed.result}} == nochange"
+    capture: ready
+
+  - id: ready-comment
+    builtin: comment.post
+    skip_if: "{{committed.result}} == nochange"
+    with:
+      pr: "{{opened.number}}"
+      body: "{{ready.comment}}"
+
+  - id: summary
+    builtin: review.summary
+
+  - id: release
+    builtin: claim.release

@@ -4,7 +4,7 @@
 
 [Home](Home.md) › Reference
 
-For scripts, and for looking inside a run. They describe v1.0.2-beta.2.
+For scripts, and for looking inside a run. They describe v1.0.2-beta.3.
 
 ## JSON output
 
