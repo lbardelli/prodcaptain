@@ -18,6 +18,17 @@ On `main`, and in the betas, `v1.0.2-beta.N`, which you install by name:
 - On the Run screen, refreshes close together no longer take away the links between the steps or stop **Go to current step** from moving the canvas, from v1.0.2-beta.2 ([issue 3](https://github.com/lbardelli/prodcaptain/issues/3) of this repository).
 - On an iOS simulator that was started before, `prodcaptain device ios ui` reads the screen again: its accessibility service could stay silent after a restart, from v1.0.2-beta.2.
 
+From v1.0.2-beta.3:
+
+- **The step before the first Linux release.** `prodcaptain update` reads a `checksums.txt` that lists several platforms, and installs only its own platform's archive. This release is still for macOS on Apple silicon only. Update to it before you update to the first release for Linux: an older program can't read that release's `checksums.txt` ([issue 8](https://github.com/lbardelli/prodcaptain/issues/8) of this repository).
+- A plan can name the GitHub Project its issues go to, and `prodcaptain profile set` changes the profile's Project ([issue 65](https://github.com/lbardelli/prodcaptain/issues/65) of this repository).
+- A finished feature intake run offers **Save the contracts** for the documents it wrote, so that they don't block the delivery of its issues ([issue 66](https://github.com/lbardelli/prodcaptain/issues/66) of this repository).
+- An agent no longer tries a test command that needs an approval nobody can give: it uses the project's checks, or reports the criterion as not confirmed ([issue 68](https://github.com/lbardelli/prodcaptain/issues/68) of this repository).
+- A milestone run no longer holds an issue for a manual step. What only a person can confirm is reported as not confirmed ([issue 69](https://github.com/lbardelli/prodcaptain/issues/69) of this repository).
+- A docs or tests closeout that correctly changes nothing ends with a report on its issue, and closes it, where it used to fail ([issue 71](https://github.com/lbardelli/prodcaptain/issues/71) of this repository).
+- In **Review setup**, the **Allow** button works for every permission; only the one for downloads did.
+- The plan reviewer and the milestone contracts step are told the length limit of their one-line answers; an answer over it fails the step.
+
 ## v1.0.1 — 2026-12-29
 
 The milestones "Stage 8 - v1.01" and "Stage 9 - v1.01 pt2". It was published without an acceptance report: by the maintainer's decision, acceptance wasn't run for it (#87, #88).

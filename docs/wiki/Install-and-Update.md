@@ -25,7 +25,7 @@ Do these steps in one terminal window. Steps 2 to 4 prove that the program is th
 1. Download the release into a new folder:
 
    ```sh
-   TAG=v1.0.2-beta.2
+   TAG=v1.0.2-beta.3
    mkdir -p ~/prodcaptain-$TAG && cd ~/prodcaptain-$TAG
    gh release download $TAG --repo lbardelli/prodcaptain --pattern 'prodcaptain-*.tar.gz' --pattern checksums.txt --pattern checksums.txt.sig
    ```
@@ -86,7 +86,7 @@ prodcaptain extension install
 prodcaptain skills link
 ```
 
-- `update` finds the latest release, checks its signature and checksum, and replaces the program only. `prodcaptain update v1.2.0` installs the release you name. While ProdCaptain is in beta, name the beta, such as `prodcaptain update v1.0.2-beta.2`: without a name, `update` looks only for full releases.
+- `update` finds the latest release, checks its signature and checksum, and replaces the program only. `prodcaptain update v1.2.0` installs the release you name. While ProdCaptain is in beta, name the beta, such as `prodcaptain update v1.0.2-beta.3`: without a name, `update` looks only for full releases.
 - `extension install` brings VS Code to the same version. Reload the window afterwards.
 - `skills link` is needed only if you use [the skills without a run](#use-the-skills-without-a-run).
 
