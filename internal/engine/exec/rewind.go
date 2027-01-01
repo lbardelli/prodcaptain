@@ -432,12 +432,17 @@ func replayOpen(ctx *model.ExecutionContext) bool {
 // scope. A quota failure, which ctx's step failure names, always does, even
 // on a step whose continue_on_failure or warn_on_failure tolerates other
 // failures: the run parks at the step until the limit resets (ADR-008). Only
-// a step with warn_on_quota as well makes it a warning (ADR-021).
+// a step with warn_on_quota as well makes it a warning (ADR-021). A read-only
+// step's permission violation always does, with no exception.
 func isBlockingOutcome(ctx *model.ExecutionContext, step *model.Step, outcome StepOutcome) bool {
 	if outcome == OutcomeAborted {
 		return true
 	}
 	if quotaFailure(ctx, step, outcome) {
+		return true
+	}
+	// A read-only step that wrote always stops the scope (P7).
+	if outcome == OutcomeFailed && ctx.StepFailure.Kind == model.FailurePermission {
 		return true
 	}
 	return outcome == OutcomeFailed && !step.ContinueOnFailure && !IsWarningOutcome(step, outcome)

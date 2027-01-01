@@ -1602,7 +1602,8 @@ describe('webview', function () {
       deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
       assert.ok(m.container.querySelector('section.criteria-commands') === null, 'no warning when none was found');
 
-      const command = "printf 'x' > /tmp/o.yml && docker compose -f /tmp/o.yml run --rm app";
+      // Two spaces in a quoted argument, which the screen keeps.
+      const command = "printf 'a  b' > /tmp/o.yml && docker compose -f /tmp/o.yml run --rm app";
       view.criteria_commands = {
         checked: true,
         criteria: [{ criterion: 'The scraper test passes against the local database.', command, reason: 'No check or task runs it.' }],
@@ -1615,6 +1616,11 @@ describe('webview', function () {
       assert.equal(panel.querySelector('p.quiet')?.textContent, 'The run goes on without waiting for you, and reports it as not confirmed.');
       assert.equal(panel.querySelector('[data-unrunnable="1"]')?.textContent, `The scraper test passes against the local database. needs ${command}: No check or task runs it.`);
       assert.equal(panel.querySelector('[data-unrunnable="1"] code')?.textContent, command);
+      // jsdom lays nothing out: the stylesheet's rule is what keeps the command's spaces on screen.
+      const styles = readFileSync(join(__dirname, '..', '..', '..', 'webview', 'styles.css'), 'utf8');
+      const code = /(^|\n)\.criteria-commands code\s*\{([^}]*)\}/.exec(styles);
+      assert.equal(code !== null, true, 'styles.css has a rule for .criteria-commands code');
+      assert.match(code![2], /white-space:\s*pre-wrap;/);
       assert.equal(panel.querySelector('.criteria-commands-warning')?.textContent, 'left out, as not word for word in the issue: "The scraper runs nightly."');
 
       view.criteria_commands = { checked: false, criteria: [], warning: 'the acceptance criteria were not checked for a command the implementer can\'t execute' };

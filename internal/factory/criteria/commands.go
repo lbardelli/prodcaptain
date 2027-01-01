@@ -1,6 +1,8 @@
 package criteria
 
 import (
+	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +17,7 @@ import (
 	"sync"
 	"unicode"
 
+	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/schema"
 	"prodcaptain/internal/steps"
@@ -130,17 +133,20 @@ func Register() {
 	})
 }
 
-// commands is criteria.commands. Its input answer (optional) names the read-only
-// step's answer in the run's answers folder, CommandsFile by default. It
-// records the criteria the answer lists in CommandsFile, and never stops the
-// run (#68):
+// commands is criteria.commands. Its inputs: answer (optional) names the
+// read-only step's answer in the run's answers folder, CommandsFile by
+// default; from, that step's ID, in this step's scope. It records the criteria the answer lists in CommandsFile, and never
+// stops the run (#68):
 //
 //   - a criterion that is not, word for word, one of the issue's acceptance
 //     criteria is left out, and the warning names it: a whole task list item,
 //     its wrapped lines joined, when the issue has any, else text of its
 //     body. Each is recorded once, however its whitespace differs;
-//   - with no valid answer, as when its step failed or hit a usage limit, it
-//     records that the criteria were not checked, as a warning;
+//   - with no valid answer of this attempt, as when its step failed or hit a
+//     usage limit, it records that the criteria were not checked, as a
+//     warning: an answer is read only when the step's last end in the run's
+//     events is a success, so one an earlier attempt left is never taken
+//     for the attempt the run went on from;
 //   - its ok outcome's reason is the warning, which the run's events and
 //     driver log show.
 //
@@ -157,7 +163,18 @@ func commands(_ context.Context, in steps.Input) (steps.Result, error) {
 	if name != filepath.Base(name) || !filepath.IsLocal(name) {
 		return steps.Result{}, fmt.Errorf("with.answer %q must be a file name in the run's %s folder", name, answersDir)
 	}
-	c, err := read(in.RunDir, name)
+	from := in.With["from"]
+	if from == "" || strings.Contains(from, "/") {
+		return steps.Result{}, errors.New("with.from must name the answering step, by its ID in this step's scope")
+	}
+	if i := strings.LastIndex(in.Path, "/"); i >= 0 {
+		from = in.Path[:i+1] + from
+	}
+	outcome, err := lastOutcome(in.RunDir, from)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	c, err := read(in.RunDir, name, outcome)
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -172,13 +189,48 @@ func commands(_ context.Context, in steps.Input) (steps.Result, error) {
 		Captures: map[string]string{"count": strconv.Itoa(len(c.Criteria)), "note": c.note()}}, nil
 }
 
-// read is the record of the answer name: its criteria of the issue, or a
-// warning for an answer that is missing, invalid or lists other text.
-func read(runDir, name string) (Commands, error) {
+// lastOutcome is the outcome the run's events give the last end of the step
+// at path, as success or failed, or "" when it has none.
+func lastOutcome(runDir, path string) (string, error) {
+	f, err := os.Open(filepath.Join(runDir, audit.EventsFile)) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	outcome := ""
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64<<10), 64<<20)
+	for scanner.Scan() {
+		r, err := audit.ParseRecord(scanner.Bytes())
+		if err != nil || r.Type != audit.EventStepEnd {
+			continue
+		}
+		ids := make([]string, 0, len(r.Path))
+		for _, s := range r.Steps() {
+			ids = append(ids, s.ID)
+		}
+		if strings.Join(ids, "/") == path {
+			outcome, _ = r.Data["outcome"].(string)
+		}
+	}
+	return outcome, scanner.Err()
+}
+
+// read is the record of the answer name, given by a step whose last outcome
+// was outcome: its criteria of the issue, or a warning for a step that didn't
+// succeed, or an answer that is missing, invalid or lists other text.
+func read(runDir, name, outcome string) (Commands, error) {
 	c := Commands{Criteria: []Unrunnable{}}
+	if outcome != "success" {
+		c.Warning = "the acceptance criteria were not checked for a command the implementer can't execute: their step didn't succeed (" + cmp.Or(outcome, "it has not ended") + "), such as when it failed or hit a usage limit (see its step in the run); the implementation still lists each criterion it couldn't confirm"
+		return c, nil
+	}
 	answer, err := os.ReadFile(filepath.Join(runDir, answersDir, name)) // #nosec G304 -- the run's own folder
 	if errors.Is(err, fs.ErrNotExist) {
-		c.Warning = "the acceptance criteria were not checked for a command the implementer can't execute: their step gave no answer, such as when it failed or hit a usage limit (see its step in the run); the implementation still lists each criterion it couldn't confirm"
+		c.Warning = "the acceptance criteria were not checked for a command the implementer can't execute: their step gave no answer (see its step in the run); the implementation still lists each criterion it couldn't confirm"
 		return c, nil
 	}
 	if err != nil {
@@ -230,21 +282,40 @@ func read(runDir, name string) (Commands, error) {
 	return c, nil
 }
 
-// checkboxItem is a task list item's first line: its marker, checked or
-// not, and its text.
-var checkboxItem = regexp.MustCompile(`^\s*[-*+]\s+\[[ xX]\]\s+(.*)$`)
+// checkboxItem is a task list item's first line: its marker, bullet or
+// ordered, the box, checked or not, and its text.
+var checkboxItem = regexp.MustCompile(`^\s*(?:[-*+]|\d{1,9}[.)])\s+\[[ xX]\]\s+(.*)$`)
 
 // listOrBlock starts a line that ends a task list item's text: another list
 // item, a heading, a fence or a quote.
 var listOrBlock = regexp.MustCompile(`^\s*(?:[-*+]\s|\d+[.)]\s|#|` + "```" + `|~~~|>)`)
 
+// fence opens or closes a fenced code block: three or more backticks or
+// tildes, indented at most three spaces.
+var fence = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
+
 // checkboxItems is the acceptance criteria of an issue that has task list
 // items: each item's text, with the lines it wraps onto joined, whitespace
-// collapsed. It is nil for an issue with none.
+// collapsed. A line in a fenced code block, as an example of a task list, is
+// no item. It is nil for an issue with none.
 func checkboxItems(body string) []string {
 	var items []string
 	open := false
+	inFence := "" // the fence a code block opened with, or ""
 	for _, line := range strings.Split(body, "\n") {
+		if m := fence.FindStringSubmatch(line); m != nil {
+			switch {
+			case inFence == "":
+				inFence = m[1]
+			case m[1][0] == inFence[0] && len(m[1]) >= len(inFence) && strings.TrimSpace(line[len(m[0]):]) == "":
+				inFence = ""
+			}
+			open = false
+			continue
+		}
+		if inFence != "" {
+			continue
+		}
 		if m := checkboxItem.FindStringSubmatch(line); m != nil {
 			items = append(items, oneLine(m[1]))
 			open = true

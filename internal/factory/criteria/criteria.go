@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,9 +56,11 @@ type Item struct {
 	Finding   string
 }
 
-// Line is a criterion as the readiness comment and status list it.
+// Line is a criterion as the readiness comment and status list it. Its text
+// is joined onto one line, and spaces within it are kept: a command it
+// names, as one criteria.commands records (#68), reads as it was given.
 func (x Criterion) Line() string {
-	text := oneLine(x.Criterion)
+	text := JoinLines(x.Criterion)
 	if x.Finding != "" {
 		text += " (finding " + x.Finding + ")"
 	}
@@ -333,3 +336,13 @@ func lock(home, project string) (func(), error) {
 
 // oneLine is text on one line, its runs of white space each one space.
 func oneLine(text string) string { return strings.Join(strings.Fields(text), " ") }
+
+// lineBreaks is a line break with the whitespace around it.
+var lineBreaks = regexp.MustCompile(`[ \t]*[\r\n][\s]*`)
+
+// JoinLines is text on one line: each line break, with the whitespace around
+// it, becomes one space, and the ends are trimmed. Unlike oneLine, it keeps
+// the spaces within a line.
+func JoinLines(text string) string {
+	return strings.TrimSpace(lineBreaks.ReplaceAllString(text, " "))
+}

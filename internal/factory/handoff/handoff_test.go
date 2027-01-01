@@ -249,6 +249,54 @@ func TestHandoffValidateAddsTheCriteriaFoundBefore(t *testing.T) {
 	}
 }
 
+// R1-4, J3.10: recorded criteria that hold each other's text are each
+// reported once. A line the run adds never stands for another criterion, and
+// one entry of the agent's stands for one criterion only, the longest whose
+// text it holds.
+func TestHandoffValidateReportsNestedCriteriaOnce(t *testing.T) {
+	found := criteria.Commands{Checked: true, Criteria: []criteria.Unrunnable{
+		// The longer first, as the review found: added first, its line
+		// held the shorter one's text.
+		{Criterion: "The smoke test passes on Linux", Command: "make smoke-linux", Reason: "No runtime."},
+		{Criterion: "The smoke test passes", Command: "make smoke", Reason: "No check runs it."},
+	}}
+	line := found.NotConfirmed()
+	listed := func(entries ...string) string {
+		quoted, _ := json.Marshal(append([]string{}, entries...))
+		return strings.Replace(done, `"criteria_not_confirmed":[]`, `"criteria_not_confirmed":`+string(quoted), 1)
+	}
+	for _, tc := range []struct {
+		name, doc string
+		want      []string
+	}{
+		{"none listed", listed(), []string{line[0], line[1]}},
+		{"the longer listed", listed("The smoke test passes on Linux: not run."), []string{"The smoke test passes on Linux: not run.", line[1]}},
+		{"both listed", listed("The smoke test passes on Linux: not run.", "The smoke test passes: not run."),
+			[]string{"The smoke test passes on Linux: not run.", "The smoke test passes: not run."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := setupWith(t, tc.doc, map[string]string{"record": ""})
+			if err := stateio.WriteJSONDurable(filepath.Join(in.RunDir, criteria.CommandsFile), found); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := validate(context.Background(), in); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(in.RunDir, File))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var h Handoff
+			if err := json.Unmarshal(data, &h); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(h.CriteriaNotConfirmed, tc.want) {
+				t.Errorf("criteria not confirmed = %q; want %q", h.CriteriaNotConfirmed, tc.want)
+			}
+		})
+	}
+}
+
 // The run's own schema is the one its snapshot holds.
 func TestHandoffValidateUsesTheSnapshotSchema(t *testing.T) {
 	in := setup(t, done)

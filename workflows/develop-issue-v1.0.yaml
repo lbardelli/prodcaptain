@@ -59,7 +59,7 @@ steps:
   # and the implementation's handoff lists each one as not confirmed. Nothing
   # depends on the step: its failure, a usage limit included, is a warning.
   - id: commands-prompt
-    builtin: prompt.compose
+    builtin: prompt.compose@2
     with:
       skill: criteria-commands
       role: drafter
@@ -82,8 +82,11 @@ steps:
       schema: "{{commandsp.schema}}"
       answer: "{{commandsp.answer}}"
 
+  # Reads the drafter's answer only when its last attempt succeeded.
   - id: unrunnable
     builtin: criteria.commands
+    with:
+      from: commands
     capture: unrunnable
 
   - id: prompt

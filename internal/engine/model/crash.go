@@ -10,6 +10,10 @@ const (
 	// FailureQuota is an agent that stopped on its account's usage limit
 	// (E4). Like an infrastructure failure, its crash record is the origin.
 	FailureQuota FailureKind = "quota"
+	// FailurePermission is a read-only step that wrote to the worktree, or
+	// ran with tools able to (P7). No continue_on_failure, warn_on_failure or
+	// warn_on_quota tolerates it: the run never goes on past the write.
+	FailurePermission FailureKind = "permission_violation"
 )
 
 type StepFailure struct {

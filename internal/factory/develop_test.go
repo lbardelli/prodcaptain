@@ -97,7 +97,9 @@ if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
   # none unless $stub/criteria-commands.json lists some.
   *"Skill: criteria-commands"*)
     answer='{"criteria":[]}'
-    [ -e "$stub/criteria-commands.json" ] && answer=$(cat "$stub/criteria-commands.json") ;;
+    [ -e "$stub/criteria-commands.json" ] && answer=$(cat "$stub/criteria-commands.json")
+    # $stub/criteria-commands.sh may do more, as in writing a file.
+    [ -e "$stub/criteria-commands.sh" ] && . "$stub/criteria-commands.sh" ;;
   *) answer=$(cat "$stub/drafter.json") ;;
   esac
   echo '{"type":"system","subtype":"init","session_id":"ro","tools":["Read","Grep","Glob","StructuredOutput"]}'
@@ -446,8 +448,12 @@ func TestDevelopIssueWarnsOfACriterionItCantRun(t *testing.T) {
 	}
 	sum := sha256.Sum256(issue)
 	given := "- `.prodcaptain/runs/" + r.ID + "/" + fetch.IssueFile + "` sha256:" + hex.EncodeToString(sum[:])
+	// The command section itself lists the registered check: the profile,
+	// which the block holds too, names it elsewhere (R2-4).
+	_, section, _ := strings.Cut(drafter, "Commands the implementer can execute in its edit step")
+	section, _, _ = strings.Cut(section, "Tool and output rules:")
 	if !strings.Contains(string(issue), "Make a.txt say fixed.") || !strings.Contains(drafter, given) ||
-		!strings.Contains(drafter, "Commands the implementer can execute in its edit step") || !strings.Contains(drafter, "says-fixed") {
+		!strings.Contains(section, "- Each registered check, with `prodcaptain check <id>`") || !strings.Contains(section, ": says-fixed.\n") {
 		t.Errorf("the drafter's prompt lacks the issue (%s) or the implementer's commands:\n%s", given, drafter)
 	}
 
@@ -513,6 +519,26 @@ func TestDevelopIssueGoesOnWhenTheDrafterCantRun(t *testing.T) {
 	}
 	if text := d.prodcaptain(t, "status", r.ID); !strings.Contains(text, "  warning: the acceptance criteria were not checked") {
 		t.Errorf("status doesn't warn that the criteria weren't checked:\n%s", text)
+	}
+}
+
+// R2-1, P7: the drafter's check of the criteria is a warning when it fails,
+// but not when it wrote to the worktree: the run stops there, and the
+// implementer never starts on top of the drafter's edit.
+func TestDevelopIssueStopsWhenTheDrafterWrites(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	write(t, filepath.Join(d.stub, "criteria-commands.sh"), "echo drafted > b.txt\n", 0o600)
+	d.phase(t, "implement", repairFixed+handoffDone("Made a.txt say it.", "[]"))
+
+	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Failed, "commands", "", "")
+	if phases := d.recorded(t, "phases"); strings.Contains(phases, "implement") {
+		t.Errorf("agent phases = %q; want no implementation after the drafter wrote", phases)
+	}
+	if log, _ := os.ReadFile(filepath.Join(r.Dir, runs.DriverLog)); !strings.Contains(string(log), "permission_violation") || strings.Contains(string(log), `step "commands" failed (warning`) {
+		t.Errorf("the driver log doesn't fail the step on the write:\n%s", log)
 	}
 }
 

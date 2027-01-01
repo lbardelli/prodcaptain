@@ -811,7 +811,9 @@ func TestPromptComposeListsTheImplementersCommands(t *testing.T) {
 	}{
 		{"sandbox usable, a task and a runtime", true, true,
 			[]string{"Commands the implementer can execute in its edit step", "`prodcaptain check <id>`, in the check sandbox,\n  with no network, no git metadata and no credentials: go-test go-vet.",
-				"`prodcaptain task <id>`: db-reset.", "Any command in the project's VM, with `prodcaptain exec -- <command>`", "It never reaches\n  the operator's Docker"},
+				"`prodcaptain task <id>`: db-reset.", "Any command in the project's VM, with `prodcaptain exec -- <command>`",
+				// R2-2, ADR-024: the guest's own disk is in reach; only the host's files outside the worktree are not.
+				"the guest's own disk, such as its\n  /tmp, which it can read and write", "It never reaches\n  the operator's Docker, a host network or the host's files outside the worktree."},
 			[]string{"No check:", "No task:", "No command in a VM"}},
 		{"sandbox usable, no task or runtime", true, false,
 			[]string{"`prodcaptain check <id>`", "No task: the profile registers none the implementer can run.", "No command in a VM: the project has no runtime the implementer can use."},
@@ -1033,5 +1035,21 @@ func TestPromptComposeListsLinkedContracts(t *testing.T) {
 		t.Errorf("prompt.compose with a link to no profile = %+v; want it refused", res.Outcome)
 	} else if text := fmt.Sprint(err) + res.Outcome.Reason + res.Outcome.Next; !strings.Contains(text, "context.contracts_project") {
 		t.Errorf("the refusal %q names no context.contracts_project to correct", text)
+	}
+}
+
+// R2-5, ADR-003: commands_of is an input of prompt.compose@2 only; the name
+// the shipped snapshots use keeps its inputs, and refuses it.
+func TestPromptComposeTakesCommandsOfAsVersion2Only(t *testing.T) {
+	t.Parallel()
+	in := steps.Input{RunDir: t.TempDir(), With: map[string]string{"skill": "criteria-commands", "role": "drafter", "class": ClassReadOnly, "commands_of": "implementer"}}
+	if _, err := compose1(context.Background(), in); err == nil || !strings.Contains(err.Error(), "with.commands_of needs prompt.compose@2") {
+		t.Errorf("prompt.compose with commands_of = %v; want a refusal naming prompt.compose@2", err)
+	}
+	Register()
+	for name, want := range map[string]bool{ComposeName: true, Compose2Name: true} {
+		if _, ok := steps.Lookup(name); ok != want {
+			t.Errorf("%s registered %v; want %v", name, ok, want)
+		}
 	}
 }

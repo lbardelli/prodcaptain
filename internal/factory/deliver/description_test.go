@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/steps"
 )
 
 // #326: what a fix round of the review says besides its files reaches the
@@ -257,5 +259,30 @@ func TestRoundRecordsADescriptionEditedOnGitHub(t *testing.T) {
 	}
 	if n := f.count(t, "pr edit"); n != 0 {
 		t.Errorf("gh pr edit ran %d times; want none, as the round gives nothing for the block", n)
+	}
+}
+
+// R1-6 (#68): a fix round's criterion not confirmed reaches the rebuilt
+// description on one line, with the spaces of the command it names kept.
+func TestEditsKeepTheCriteriaSpaces(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	h := delivered87()
+	h.Status = "done"
+	h.CriteriaNotConfirmed = []string{"The DB test passes.: needs `grep -q \"a  b\" out.txt`,\n  which no step runs."}
+	data, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(handoff.RoundRecord(1))), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, handoff.RoundRecord(1)), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := &delivery{in: steps.Input{RunDir: dir}}
+	e, err := d.edits(1, 87)
+	if want := []string{"The DB test passes.: needs `grep -q \"a  b\" out.txt`, which no step runs."}; err != nil || !slices.Equal(e.criteria, want) {
+		t.Errorf("edits = %q, %v; want %q", e.criteria, err, want)
 	}
 }

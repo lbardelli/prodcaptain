@@ -38,6 +38,10 @@ import (
 // ComposeName is the built-in that writes an agent's prompt.
 const ComposeName = "prompt.compose"
 
+// Compose2Name is ComposeName with the input commands_of (#68), which only it
+// takes (ADR-003): the shipped snapshots keep ComposeName's inputs.
+const Compose2Name = "prompt.compose@2"
+
 // File is the composed prompt's name in the run folder.
 const File = "prompt.md"
 
@@ -66,13 +70,23 @@ var registerOnce sync.Once
 // call more than once.
 func Register() {
 	registerOnce.Do(func() {
-		steps.Register(ComposeName, compose)
+		steps.Register(ComposeName, compose1)
+		steps.Register(Compose2Name, compose)
 	})
+}
+
+// compose1 is ComposeName: compose, without commands_of.
+func compose1(ctx context.Context, in steps.Input) (steps.Result, error) {
+	if in.With["commands_of"] != "" {
+		return steps.Result{}, fmt.Errorf("with.commands_of needs %s", Compose2Name)
+	}
+	return compose(ctx, in)
 }
 
 var skillRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-// compose is prompt.compose. Its inputs:
+// compose is prompt.compose@2, and prompt.compose without commands_of. Its
+// inputs:
 //
 //   - skill: the skill's name; its SKILL.md is read from the run's snapshot;
 //   - class: edit, read-only or interactive. Any other is refused, and so is
@@ -93,8 +107,8 @@ var skillRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 //   - args (optional): the skill's arguments;
 //   - note (optional): what the role's inputs ask of its answer, as
 //     review.inputs gives it;
-//   - commands_of (optional, read-only class): an edit role whose edit step's
-//     commands the block lists, as that step's block would grant them, for a
+//   - commands_of (optional, read-only class, Compose2Name only): an edit
+//     role whose edit step's commands the block lists, as that step's block would grant them, for a
 //     step that reads what that role can execute before it starts (#68).
 //
 // It writes <run>/prompt.md and captures it as prompt, with file (its path)
@@ -984,9 +998,10 @@ func (b block) commandsOfRole(p func(string, ...any)) {
 	}
 	if b.execCommand != "" {
 		p("- Any command in the project's VM, with `prodcaptain exec -- <command>`: it sees")
-		p("  the worktree's files, without git metadata, and the services the run started;")
-		p("  and of the network only what the project's runtime allows. It never reaches")
-		p("  the operator's Docker, a host network or files outside the worktree.")
+		p("  the worktree's files, without git metadata, the guest's own disk, such as its")
+		p("  /tmp, which it can read and write, and the services the run started; and of")
+		p("  the network only what the project's runtime allows (ADR-024). It never reaches")
+		p("  the operator's Docker, a host network or the host's files outside the worktree.")
 	} else {
 		p("- No command in a VM: the project has no runtime the %s can use.", b.commandsOf)
 	}

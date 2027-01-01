@@ -136,6 +136,46 @@ func TestReadOnlyStep(t *testing.T) {
 	}
 }
 
+// R2-1, P7: a read-only step that wrote, or ran with a tool able to, fails
+// as a permission violation, which no warn_on_failure, warn_on_quota or
+// continue_on_failure tolerates: the run never goes on past the write. Its
+// other failures, as no answer, stay warnings.
+func TestReadOnlyStepViolationIsNeverAWarning(t *testing.T) {
+	answered := `{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":` + validFindings + `}`
+	for _, tc := range []struct {
+		name      string
+		runner    readOnlyRunner
+		tolerated bool
+	}{
+		{"wrote a file", readOnlyRunner{tools: readOnlyTools, result: answered, work: func(w string) {
+			_ = os.WriteFile(filepath.Join(w, "x.md"), []byte("x\n"), 0o600)
+		}}, false},
+		{"ran with Bash", readOnlyRunner{tools: `["Read","Grep","Glob","Bash","StructuredOutput"]`, result: answered}, false},
+		{"gave no answer", readOnlyRunner{tools: readOnlyTools, result: `{"type":"result","subtype":"success","is_error":false,"result":"done"}`}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step, ctx, _ := readOnlyStep(t)
+			step.WarnOnFailure, step.WarnOnQuota, step.ContinueOnFailure = true, true, true
+			runner := tc.runner
+			runner.worktree = ctx.WorkingDir
+
+			outcome, err := RunClassified(ctx, func() (StepOutcome, error) { return ExecuteAgentStep(step, ctx, &runner, &mockLogger{}) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome != OutcomeFailed {
+				t.Fatalf("outcome %s; want failed", outcome)
+			}
+			if got := ToleratedFailure(ctx, step, outcome); got != tc.tolerated {
+				t.Errorf("tolerated = %v with failure kind %q; want %v", got, ctx.StepFailure.Kind, tc.tolerated)
+			}
+			if violation := ctx.StepFailure.Kind == model.FailurePermission; violation == tc.tolerated {
+				t.Errorf("failure kind %q; want a permission violation %v", ctx.StepFailure.Kind, !tc.tolerated)
+			}
+		})
+	}
+}
+
 // A read-only step that fails before its session starts, as when its CLI
 // can't launch or its agent has no profile, leaves no answer either: not the
 // earlier attempt's, which a later step would take as this one's (#68).
@@ -190,7 +230,8 @@ func TestReadOnlyStepQuotaWithAWriteFails(t *testing.T) {
 		write bool
 		kind  model.FailureKind
 	}{
-		{"with a write", true, model.FailureInfrastructure},
+		// A permission violation, which no warning tolerates (R2-1).
+		{"with a write", true, model.FailurePermission},
 		{"without one", false, model.FailureQuota},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

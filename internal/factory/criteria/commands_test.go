@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"prodcaptain"
+	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/steps"
 )
@@ -20,7 +21,7 @@ const checkedIssue = "Scrape the page.\n\n- [ ] The scraper test passes against 
 
 // commandsRun is a run folder with the shipped criteria-commands schema in
 // its snapshot and the issue fetch.issue saved, with body, whose read-only
-// step answered answer ("" for no answer).
+// step, commands, ended with success and answered answer ("" for no answer).
 func commandsRun(t *testing.T, body, answer string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -36,6 +37,7 @@ func commandsRun(t *testing.T, body, answer string) string {
 		t.Fatal(err)
 	}
 	files[issueFile] = string(issue)
+	files[audit.EventsFile] = stepEnds([]string{"commands"}, "success")
 	if answer != "" {
 		files[filepath.Join(answersDir, CommandsFile)] = answer
 	}
@@ -49,6 +51,23 @@ func commandsRun(t *testing.T, body, answer string) string {
 		}
 	}
 	return dir
+}
+
+// stepEnds is an events.jsonl in which the step at path ended once with
+// each outcome, in turn.
+func stepEnds(path []string, outcomes ...string) string {
+	var s strings.Builder
+	for i, o := range outcomes {
+		line, _ := json.Marshal(map[string]any{"seq": i + 1, "ts": "2027-01-01T00:00:00Z", "type": audit.EventStepEnd, "path": path, "data": map[string]any{"outcome": o}})
+		s.Write(append(line, '\n'))
+	}
+	return s.String()
+}
+
+// commandsIn is criteria.commands' input in dir, the step unrunnable of the
+// workflow's top level, reading the answer of its step commands.
+func commandsIn(dir string) steps.Input {
+	return steps.Input{StepID: "unrunnable", Path: "unrunnable", RunDir: dir, With: map[string]string{"from": "commands"}}
 }
 
 const composeCommand = `printf 'services: {}' > /tmp/o.yml && docker compose -f /tmp/o.yml run --rm scraper go test ./...`
@@ -93,6 +112,21 @@ func TestCommandsRecordsTheCriteriaAndWarns(t *testing.T) {
 			  {"criterion": "The scraper  test passes against the local database.", "command": "y", "reason": "r"}]}`,
 			true, "1", []string{"The scraper test passes against the local database.: needs `x`"},
 			[]string{"- The scraper test passes against the local database.: needs `x`"}},
+		// A task list in a fenced example is no criterion; an ordered item is.
+		{"a fenced example and an ordered item", "Do it.\n\n````md\n- [ ] The example passes.\n```\n- [ ] Still the example.\n````\n\n1. [ ] The page is saved.\n2) [x] The log is kept.",
+			`{"criteria": [{"criterion": "The example passes.", "command": "x", "reason": "r"},
+			  {"criterion": "Still the example.", "command": "x", "reason": "r"},
+			  {"criterion": "The page is saved.", "command": "x", "reason": "r"},
+			  {"criterion": "The log is kept.", "command": "y", "reason": "r"}]}`,
+			true, "2",
+			[]string{"The page is saved.: needs `x`", "The log is kept.: needs `y`",
+				`left out, as not word for word an acceptance criterion of the issue: "The example passes.", "Still the example."`},
+			[]string{"- The page is saved.: needs `x`"}},
+		// An issue whose only task items are ordered has criteria, so a
+		// fragment of one is left out.
+		{"only ordered items", "Do it.\n\n1. [ ] The scraper test passes against the local database.",
+			`{"criteria": [{"criterion": "The scraper test passes", "command": "x", "reason": "r"}]}`,
+			true, "0", []string{`left out, as not word for word an acceptance criterion of the issue: "The scraper test passes"`}, nil},
 		{"none", "", `{"criteria": []}`, true, "0", nil, nil},
 		{"no answer", "", "", false, "0", []string{"warning: the acceptance criteria were not checked", "their step gave no answer"}, nil},
 		{"an invalid answer", "", `{"criteria": [{"criterion": "The page is saved.", "command": "x", "reason": "one\ntwo"}]}`, false, "0",
@@ -105,7 +139,7 @@ func TestCommandsRecordsTheCriteriaAndWarns(t *testing.T) {
 				body = checkedIssue
 			}
 			dir := commandsRun(t, body, tc.answer)
-			res, err := commands(context.Background(), steps.Input{RunDir: dir, With: map[string]string{}})
+			res, err := commands(context.Background(), commandsIn(dir))
 			if err != nil || res.Outcome.Status != steps.StatusOK {
 				t.Fatalf("criteria.commands = %+v, %v; want ok", res.Outcome, err)
 			}
@@ -137,6 +171,53 @@ func TestCommandsRecordsTheCriteriaAndWarns(t *testing.T) {
 				t.Errorf("not confirmed = %q; want the criterion's line", c.NotConfirmed())
 			}
 		})
+	}
+}
+
+// R1-5: criteria.commands reads the answer only when the answering step's
+// last end, in the run's events, is a success. An answer an earlier attempt
+// left, when the last attempt failed or has not ended, is never taken for
+// the attempt the run went on from: the criteria were not checked. A step in
+// a nested scope reads its sibling's ends; without with.from it refuses.
+func TestCommandsReadsOnlyTheLastAttemptsAnswer(t *testing.T) {
+	t.Parallel()
+	const answer = `{"criteria": [{"criterion": "The page is saved.", "command": "x", "reason": "r"}]}`
+	for _, tc := range []struct {
+		name    string
+		events  string
+		path    string // the step's path; "" for unrunnable
+		checked bool
+		reason  string
+	}{
+		{"the last attempt succeeded", stepEnds([]string{"commands"}, "failed", "success"), "", true, "needs `x`"},
+		{"the last attempt failed", stepEnds([]string{"commands"}, "success", "failed"), "", false, "their step didn't succeed (failed)"},
+		{"the step never ended", stepEnds([]string{"other"}, "success"), "", false, "their step didn't succeed (it has not ended)"},
+		{"another scope's step of that ID", stepEnds([]string{"review", "commands"}, "success"), "", false, "it has not ended"},
+		{"a nested scope", stepEnds([]string{"review", "commands"}, "success"), "review/unrunnable", true, "needs `x`"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := commandsRun(t, checkedIssue, answer)
+			if err := os.WriteFile(filepath.Join(dir, audit.EventsFile), []byte(tc.events), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			in := commandsIn(dir)
+			if tc.path != "" {
+				in.Path = tc.path
+			}
+			res, err := commands(context.Background(), in)
+			if err != nil || res.Outcome.Status != steps.StatusOK || !strings.Contains(res.Outcome.Reason, tc.reason) {
+				t.Fatalf("criteria.commands = %+v, %v; want ok, with %q", res.Outcome, err, tc.reason)
+			}
+			if c, _, err := ReadCommands(dir); err != nil || c.Checked != tc.checked || (len(c.Criteria) == 1) != tc.checked {
+				t.Errorf("record = %+v (%v); want checked %v", c, err, tc.checked)
+			}
+		})
+	}
+	in := commandsIn(commandsRun(t, checkedIssue, answer))
+	delete(in.With, "from")
+	if _, err := commands(context.Background(), in); err == nil || !strings.Contains(err.Error(), "with.from") {
+		t.Errorf("criteria.commands without with.from = %v; want a refusal", err)
 	}
 }
 

@@ -380,6 +380,7 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 				// A step that broke its read-only check fails on that, never
 				// as quota: the run must not park and resume past the write.
 				invocation.Quota = nil
+				invocation.Violation = agentcli.IsPermissionViolation(err)
 				invocation.Outcome = OutcomeFailed
 				invocation.Stderr = strings.TrimSpace(invocation.Stderr + "\n" + err.Error())
 				RecordPreStartFailure(ctx, step, prefix, err)
@@ -520,6 +521,9 @@ func finishAgentStep(
 	extraction := agentcli.UsageExtraction{Usage: invocation.Usage, EstimatedCostUSD: invocation.EstimatedCostUSD, CostUnavailableReason: invocation.CostUnavailableReason, CostReportError: invocation.CostReportError}
 	if invocation.Crashed {
 		recordAgentCrash(ctx, step, prefix, attempt, invocation, runErr)
+	}
+	if invocation.Violation {
+		ctx.StepFailure = model.StepFailure{Kind: model.FailurePermission}
 	}
 	emitAgentEnd(ctx, prefix, startTime, step, cliName, sessionID, invocationContext, isResume, invocation.CLILaunched, discoveredID, invocation.Outcome, invocation.Response, invocation.Stderr, &invocation.ExitCode, runErr, &extraction, invocation.UsageError)
 	if runErr == nil {

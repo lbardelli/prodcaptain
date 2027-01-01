@@ -90,7 +90,7 @@
       "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
       "workflows/audit-tests-v1.0.yaml": "1c8f682517127afcd00199f96b106962a0f6965676d81d55ebe2ea0996a18deb",
       "workflows/deliver-milestone-v1.0.yaml": "2f6e9c3e8d30c76402e93f6576442284b2bdb82ed7348a019f9eac44937f389a",
-      "workflows/develop-issue-v1.0.yaml": "740ce8ec01a37afcb535e944613a9b9132432f1aa22c50db29abc02f2436089f",
+      "workflows/develop-issue-v1.0.yaml": "d1071989b6faa9688f5bc65e3ef9c154534c6e25778876f37ae033e3772dddae",
       "workflows/doc-triage-v1.0.yaml": "0b5c461d24f7131e0e5015aafdcfdae9495b1973986a1e4b6738cf457d46b5d5",
       "workflows/feature-intake-v1.0.yaml": "48a44dfb222b8e5d0ed0a116ef0f425eab5a26d9186d91045ac8a32a3abc996b",
       "workflows/journey-builder-v1.0.yaml": "63cd64485d13214f9863bc8360e283235fdf204d2b0d5cd78fd228e2142eb186",
@@ -289,7 +289,7 @@
           "label": "commands-prompt",
           "state": "done",
           "badges": [
-            "prompt.compose"
+            "prompt.compose@2"
           ],
           "actions": [],
           "number": 7,
