@@ -70,6 +70,11 @@ const (
 	PromptName    = "review.prompt"
 	NextName      = "review.next"
 	ReadinessName = "review.readiness"
+	// Prompt2Name is PromptName with the capture note, what the fix step is
+	// told of the criteria recorded before the implementation (#68): only
+	// it captures it (ADR-003), so the shipped snapshots keep their
+	// captures.
+	Prompt2Name = "review.prompt@2"
 )
 
 // The review's records in the run folder: the bound review (schema findings),
@@ -873,9 +878,17 @@ func unresolvedSoFar(c *Cycle) []string {
 	return c.Accepted
 }
 
-// prompt is review.prompt: it writes cycle n's remediation input. Cycle n
-// must start at its recorded head, so the findings describe the code the
-// remediation changes.
+// prompt1 is review.prompt: prompt without the capture note.
+func (r *reviewRun) prompt1() (steps.Result, error) {
+	res, err := r.prompt()
+	delete(res.Captures, "note")
+	return res, err
+}
+
+// prompt is review.prompt@2: it writes cycle n's remediation input, and
+// captures note, what the fix step is told of the criteria the run recorded
+// before the implementation. Cycle n must start at its recorded head, so the
+// findings describe the code the remediation changes.
 func (r *reviewRun) prompt() (steps.Result, error) {
 	n, err := cycle(r.in)
 	if err != nil {
@@ -1114,8 +1127,14 @@ func (r *reviewRun) next() (steps.Result, error) {
 				unresolved = append(unresolved, id)
 			}
 		}
-	} else if verified && len(problems) == 0 {
-		unresolved = r.leaveUnconfirmed(f, c, &v, h.Review, unresolved)
+	}
+	// Before any park for the operator: a finding left to its criterion
+	// needs none (#68). A round that said nothing has no missing evidence,
+	// so only a recorded criterion's can be left so.
+	if verified && len(problems) == 0 {
+		if unresolved, err = r.leaveUnconfirmed(f, c, &v, h.Review, unresolved); err != nil {
+			return steps.Result{}, err
+		}
 	}
 	rec := CycleRecord{Cycle: n, Head: head, Unresolved: unresolved}
 	c.Cycles = append(slices.DeleteFunc(c.Cycles, func(x CycleRecord) bool { return x.Cycle >= n }), rec)
@@ -1194,17 +1213,37 @@ func (r *reviewRun) unresolvedAt(c *Cycle, n int) []string {
 // an issue, whose record keeps the criterion. Neither alone decides it. A
 // finding that cites the technology set or a SEC-<n> is never left so: it
 // stays blocking.
-func (r *reviewRun) leaveUnconfirmed(f *Findings, c *Cycle, v *Verification, review *handoff.Review, unresolved []string) []string {
-	if review == nil || len(review.MissingEvidence) == 0 || r.issue() == 0 {
-		return unresolved
+//
+// For a criterion the run recorded before the implementation, as needing a
+// command no step can execute (criteria.CommandsFile, #68), the run's own
+// record says that no step can produce its proof: a fix step that asked the
+// operator for it (review.operator_needed) said so as well, and the
+// verifier's agreement, naming that criterion, leaves the finding to it, so
+// the run never parks on that proof.
+func (r *reviewRun) leaveUnconfirmed(f *Findings, c *Cycle, v *Verification, review *handoff.Review, unresolved []string) ([]string, error) {
+	if review == nil || len(review.MissingEvidence)+len(review.OperatorNeeded) == 0 || r.issue() == 0 {
+		return unresolved, nil
+	}
+	found, _, err := criteria.ReadCommands(r.in.RunDir)
+	if err != nil {
+		return unresolved, err
 	}
 	claims := map[string]handoff.MissingEvidence{}
 	for _, x := range review.MissingEvidence {
 		claims[x.FindingID] = x
 	}
+	asked := map[string]bool{}
+	for _, x := range review.OperatorNeeded {
+		asked[x.FindingID] = true
+	}
 	why := blocking(f)
 	for _, x := range v.Results {
 		claim, said := claims[x.FindingID]
+		if !said && asked[x.FindingID] && x.Criterion != nil {
+			if i := found.Which(*x.Criterion); i >= 0 {
+				claim, said = handoff.MissingEvidence{FindingID: x.FindingID, Criterion: *x.Criterion, Missing: "the result of " + found.Criteria[i].Command}, true
+			}
+		}
 		if x.Verdict != NotConfirmable || !said || x.Criterion == nil || strings.TrimSpace(*x.Criterion) == "" ||
 			why[x.FindingID] != "" || !slices.Contains(unresolved, x.FindingID) || moved(c, x.FindingID) {
 			continue
@@ -1212,7 +1251,7 @@ func (r *reviewRun) leaveUnconfirmed(f *Findings, c *Cycle, v *Verification, rev
 		c.Unconfirmed = append(c.Unconfirmed, deliver.Unconfirmed{FindingID: x.FindingID, Criterion: strings.TrimSpace(*x.Criterion), Missing: claim.Missing})
 		unresolved = slices.DeleteFunc(unresolved, func(id string) bool { return id == x.FindingID })
 	}
-	return unresolved
+	return unresolved, nil
 }
 
 // issue is the issue the run delivers, 0 for none, as in a review of a pull

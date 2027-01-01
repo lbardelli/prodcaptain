@@ -136,10 +136,20 @@ func finishReadOnly(ctx context.Context, step *model.Step, adapter agentcli.Adap
 		}
 		log.Printf("read-only step %s: the worktree changed while run %s held its claim (%v); the change is that run's, not this session's\n", step.ID, run, err)
 	}
+	v, verifies := adapter.(agentcli.ReadOnlyVerifier)
 	if inv.Outcome != OutcomeSuccess {
+		// A failed turn that ran with a write-capable tool broke the rule
+		// all the same (P7); one whose stream shows no tools, as at launch
+		// or on a usage limit, is only a failure (#68).
+		var violation *agentcli.PermissionViolationError
+		if verifies {
+			if err := v.VerifyReadOnly(inv.Stdout); errors.As(err, &violation) && !violation.Unseen {
+				return err
+			}
+		}
 		return nil
 	}
-	if v, ok := adapter.(agentcli.ReadOnlyVerifier); ok {
+	if verifies {
 		if err := v.VerifyReadOnly(inv.Stdout); err != nil {
 			return err
 		}

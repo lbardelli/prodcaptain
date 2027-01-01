@@ -44,7 +44,8 @@ func Register() {
 	registerOnce.Do(func() {
 		steps.Register(SummaryName, summary)
 		steps.Register(SelectName, cycleStep((*reviewRun).selectFindings))
-		steps.Register(PromptName, cycleStep((*reviewRun).prompt))
+		steps.Register(PromptName, cycleStep((*reviewRun).prompt1))
+		steps.Register(Prompt2Name, cycleStep((*reviewRun).prompt))
 		steps.Register(NextName, cycleStep((*reviewRun).next))
 		steps.Register(ReadinessName, cycleStep((*reviewRun).readiness))
 		steps.Register(InputsName, cycleStep((*reviewRun).inputs))

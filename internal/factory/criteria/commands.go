@@ -60,16 +60,24 @@ func (u Unrunnable) Line() string {
 	if strings.ContainsFunc(command, unicode.IsControl) {
 		command = strconv.Quote(command)
 	}
-	return oneLine(u.Criterion) + ": needs " + codeSpan(command) + ", which the implementer can't execute: " + oneLine(u.Reason)
+	return escapeTicks(oneLine(u.Criterion)) + ": needs " + codeSpan(command) + ", which the implementer can't execute: " + escapeTicks(oneLine(u.Reason))
 }
+
+// escapeTicks is text with each backtick and backslash escaped, as
+// Markdown reads them (CommonMark 2.4): no backtick of it can open or close
+// a code span, so the command's span beside it holds the command, and no
+// more; GitHub shows the text as it was.
+var escapeTicks = strings.NewReplacer(`\`, `\\`, "`", "\\`").Replace
 
 // Names reports whether entry, a criterion not confirmed as an agent wrote
 // it, is criterion: the criterion's whole text, with or without its closing
 // period, stands in it as a unit. Before it, the entry starts, or a colon,
 // dash, parenthesis, quote or sentence ends; after it, the entry ends, or
-// one of those follows, or its sentence ends. "Not run: The DB test passes.
-// It needs Docker." names "The DB test passes."; "The smoke test passes on
-// Linux: not run" names another criterion than "The smoke test passes".
+// one of those follows, or its sentence ends. A hyphen is a dash only with a
+// space on its far side, so a hyphenated word goes on with the criterion.
+// "Not run: The DB test passes. It needs Docker." names "The DB test
+// passes."; "The smoke test passes on Linux: not run" and "Run smoke-test:
+// skipped" name other criteria than "The smoke test passes" and "Run smoke".
 func Names(entry, criterion string) bool {
 	e, c := oneLine(entry), strings.TrimRight(oneLine(criterion), ".!?")
 	if c == "" {
@@ -87,9 +95,13 @@ func Names(entry, criterion string) bool {
 		rest = strings.TrimLeft(rest, ".!?")
 		rest = strings.TrimLeft(rest, "\"'`”’")
 		after := strings.TrimLeft(rest, " ")
-		if (before == "" || strings.ContainsAny(before[len(before)-1:], ":;,-(\"'`.!?") || strings.HasSuffix(before, "—") || strings.HasSuffix(before, "–") ||
-			strings.HasSuffix(before, "“") || strings.HasSuffix(before, "‘")) &&
-			(after == "" || (ended && rest != after) || strings.ContainsRune(":;,—–-(", []rune(after)[0])) {
+		opens := before == "" || strings.ContainsAny(before[len(before)-1:], ":;,(\"'`.!?") ||
+			strings.HasSuffix(before, "—") || strings.HasSuffix(before, "–") || strings.HasSuffix(before, "“") || strings.HasSuffix(before, "‘") ||
+			strings.HasSuffix(e[:i], "- ")
+		spaced := rest != after
+		closes := after == "" || (ended && spaced) || strings.ContainsRune(":;,—–(", []rune(after)[0]) ||
+			(after[0] == '-' && (spaced || len(after) == 1 || after[1] == ' '))
+		if opens && closes {
 			return true
 		}
 		from = i + 1
@@ -97,9 +109,49 @@ func Names(entry, criterion string) bool {
 }
 
 // Holds reports whether text, a criterion as a step named it, is one c
-// records (Names).
-func (c Commands) Holds(text string) bool {
-	return slices.ContainsFunc(c.Criteria, func(u Unrunnable) bool { return Names(text, u.Criterion) })
+// records (Which).
+func (c Commands) Holds(text string) bool { return c.Which(text) >= 0 }
+
+// Which is the index in c.Criteria of the criterion text stands for: the
+// line the run itself lists it with (Unrunnable.Line), or an entry that
+// names it (Names), the longest criterion first; -1 for none.
+func (c Commands) Which(text string) int {
+	best := -1
+	for i, u := range c.Criteria {
+		if oneLine(text) == u.Line() {
+			return i
+		}
+		if Names(text, u.Criterion) && (best < 0 || len(u.Criterion) > len(c.Criteria[best].Criterion)) {
+			best = i
+		}
+	}
+	return best
+}
+
+// Consolidate is items with each criterion c records once (#68): the first
+// item that stands for it (Which) is kept, with the finding IDs of the
+// others that do, and they are dropped, whichever step listed them, so the
+// operator records one outcome for it (J3.10). Any other item is kept.
+func (c Commands) Consolidate(items []Item) []Item {
+	var out []Item
+	kept := map[int]int{} // a recorded criterion's index: its item's index in out
+	for _, x := range items {
+		i := c.Which(x.Criterion)
+		if i < 0 {
+			out = append(out, x)
+			continue
+		}
+		at, ok := kept[i]
+		if !ok {
+			kept[i] = len(out)
+			out = append(out, x)
+			continue
+		}
+		if x.Finding != "" && !slices.Contains(strings.Split(out[at].Finding, ", "), x.Finding) {
+			out[at].Finding = strings.TrimPrefix(out[at].Finding+", "+x.Finding, ", ")
+		}
+	}
+	return out
 }
 
 // FixNote is what a review fix step is told of the criteria c records, ""
@@ -130,7 +182,7 @@ func (c Commands) VerifyNote() string {
 	for _, u := range c.Criteria {
 		s.WriteString(" " + strconv.Quote(oneLine(u.Criterion)) + ";")
 	}
-	s.WriteString(" a finding whose only gap left is proof from one of their commands, which fix-handoff.json's review.missing_evidence lists, is not_confirmable, with criterion naming that criterion word for word.")
+	s.WriteString(" a finding whose only gap left is proof from one of their commands, which fix-handoff.json's review.missing_evidence or review.operator_needed lists, is not_confirmable, with criterion naming that criterion word for word.")
 	return s.String()
 }
 
@@ -465,18 +517,36 @@ func checkboxItems(body string) []string {
 			continue
 		}
 		if m := listMarker.FindStringSubmatch(rest); m != nil {
-			width := len(m[1]) + len(m[2])
-			if len(m[2]) > 4 || len(m[2]) == 0 {
-				// Content indented five or more is code within the item.
-				width = len(m[1]) + 1
+			// The item's content, after its marker, is read as a block of
+			// its own: another list marker nests, a box makes it a task, a
+			// fence opens code in the item, and content five or more spaces
+			// in is code (R1-3).
+			content := ""
+			for ; m != nil; m = listMarker.FindStringSubmatch(content) {
+				width := len(m[1]) + len(m[2])
+				code := len(m[2]) > 4
+				if code || len(m[2]) == 0 {
+					width = len(m[1]) + 1
+				}
+				lists = append(lists, indent+width)
+				indent += width
+				content = rest[len(m[0]):]
+				if code {
+					content = ""
+					break
+				}
+				rest = content
 			}
-			lists = append(lists, indent+width)
-			if t := taskBox.FindStringSubmatch(rest[min(len(rest), len(m[0])):]); t != nil {
+			switch t := taskBox.FindStringSubmatch(content); {
+			case t != nil:
 				items = append(items, oneLine(t[1]))
 				open, para = true, true
-				continue
+			case fence.MatchString(content):
+				inFence, fenceCol = fence.FindStringSubmatch(content)[1], container()
+				open, para = false, false
+			default:
+				open, para = false, strings.TrimSpace(content) != "" && !blockStart.MatchString(content)
 			}
-			open, para = false, strings.TrimSpace(rest[len(m[0]):]) != ""
 			continue
 		}
 		if blockStart.MatchString(rest) {

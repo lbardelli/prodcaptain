@@ -487,12 +487,12 @@ func TestDevelopIssueWarnsOfACriterionItCantRun(t *testing.T) {
 
 // #68 (R3-1): a review finding whose only gap is proof from the command the
 // run recorded before the implementation never parks the run for the
-// operator. The fix step and the verifier are told of the recorded
-// criterion: the fix step gives the finding as missing evidence naming it,
-// the verifier agrees, and the run delivers, with the criterion listed once
-// as not confirmed. Each stub answers so only when its prompt tells it of
-// the criterion; otherwise the fix step asks the operator, as the finding's
-// remedy is a command it can't run.
+// operator, even when the fix step asks the operator for that proof. The
+// fix step and the verifier are told of the recorded criterion. Here the
+// fix step fixes F-1 and, for F-2, asks the operator to run the command; the
+// verifier, given the criterion, names it. The run's record is the other
+// side of the agreement (J3.8): F-2 goes to the criterion, which is listed
+// once, with F-2's ID, and the run delivers without waiting.
 func TestDevelopIssueLeavesARecordedCriterionsProofToItsOutcome(t *testing.T) {
 	t.Parallel()
 	d := newDelivery(t)
@@ -506,35 +506,55 @@ func TestDevelopIssueLeavesARecordedCriterionsProofToItsOutcome(t *testing.T) {
 	const command = "docker compose run --rm app"
 	write(t, filepath.Join(d.stub, "criteria-commands.json"),
 		`{"criteria":[{"criterion":"Make a.txt say fixed.","command":"`+command+`","reason":"No check or task runs it, and the project has no runtime."}]}`, 0o600)
-	write(t, filepath.Join(d.stub, "reviewer.json"), `{"reviewed":null,"findings":[{"id":null,"path":"a.txt","line":1,"severity":"medium","evidence":"no result of `+command+` is given","contract_ref":null,"problem":"the criterion is not shown to pass","remedy":"give the result of `+command+`"}],"assumptions":[],"follow_ups":[],"reported_problems":[]}`, 0o600)
+	write(t, filepath.Join(d.stub, "reviewer.json"), `{"reviewed":null,"findings":[`+
+		`{"id":null,"path":"a.txt","line":1,"severity":"high","evidence":"a.txt says broken","contract_ref":null,"problem":"it is broken","remedy":"say fixed twice"},`+
+		`{"id":null,"path":"a.txt","line":1,"severity":"medium","evidence":"no result of `+command+` is given","contract_ref":null,"problem":"the criterion is not shown to pass","remedy":"give the result of `+command+`"}`+
+		`],"assumptions":[],"follow_ups":[],"reported_problems":[]}`, 0o600)
+	// Both findings accepted.
+	write(t, filepath.Join(d.stub, "challenger.sh"), `answer='{"decisions":['
+sep=
+for f in $(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/challenge/findings.json"); do
+  answer="$answer$sep"'{"finding_id":"'$f'","decision":"accepted","rationale":"real","invariant":"i","narrowed_remedy":null,"assumptions":[],"follow_ups":[]}'
+  sep=,
+done
+answer="$answer"']}'
+`, 0o644)
 	d.phase(t, "implement", repairFixed+handoffDone("Made a.txt say it.", "[]"))
-	d.phase(t, "remediate", `id=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run"remediate-*/accepted.json | head -1)
-review='{"description":null,"proof":[],"corrections":[],"missing_evidence":[],"operator_needed":[{"finding_id":"'$id'","action":"run `+command+` and give its result"}]}'
-case "$args" in
-*"Make a.txt say fixed.: needs"*"For a finding all that is left of which is proof from one of them, give"*)
-  review='{"description":null,"proof":[],"corrections":[],"missing_evidence":[{"finding_id":"'$id'","criterion":"Make a.txt say fixed.","missing":"the result of `+command+`","why":"no step of the run can execute it"}],"operator_needed":[]}' ;;
-esac
-printf '%s' '{"status":"done","reason":null,"summary":"Left the proof to the criterion.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":{"status":"not_needed","detail":"no change"},"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[],"review":'"$review"'}' > "$handoff"
+	// The fallback: whatever its prompt says, the fix step fixes the first
+	// finding and asks the operator for the second's proof.
+	d.phase(t, "remediate", `ids=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run"remediate-*/accepted.json)
+f1=$(echo "$ids" | sed -n 1p); f2=$(echo "$ids" | sed -n 2p)
+echo 'fixed twice' > a.txt
+review='{"description":null,"proof":[],"corrections":[],"missing_evidence":[],"operator_needed":[{"finding_id":"'$f2'","action":"run `+command+` and give its result"}]}'
+printf '%s' '{"status":"done","reason":null,"summary":"Fixed F-1; F-2 needs the operator.","addressed_ids":["'$f1'"],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":{"status":"not_needed","detail":"no change"},"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[],"review":'"$review"'}' > "$handoff"
 `)
-	write(t, filepath.Join(d.stub, "verifier.sh"), `case "$args" in
-*"already listed as not confirmed: \"Make a.txt say fixed.\";"*)
-  answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$id'","verdict":"not_confirmable","evidence":"only the recorded command can show it","criterion":"Make a.txt say fixed."}],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}' ;;
-*)
-  answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$id'","verdict":"unresolved","evidence":"no proof","criterion":null}],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}' ;;
+	// The verifier resolves F-1, and names the recorded criterion for F-2
+	// only when its prompt tells it of that criterion.
+	write(t, filepath.Join(d.stub, "verifier.sh"), `ids=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/verify-$n/accepted.json")
+f1=$(echo "$ids" | sed -n 1p); f2=$(echo "$ids" | sed -n 2p)
+second='{"finding_id":"'$f2'","verdict":"unresolved","evidence":"no proof","criterion":null}'
+case "$args" in
+*"already listed as not confirmed: \"Make a.txt say fixed.\";"*"review.missing_evidence or review.operator_needed lists"*)
+  second='{"finding_id":"'$f2'","verdict":"not_confirmable","evidence":"only the recorded command can show it","criterion":"Make a.txt say fixed."}' ;;
 esac
+answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$f1'","verdict":"resolved","evidence":"a.txt says fixed twice","criterion":null},'"$second"'],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}'
 `, 0o644)
 
 	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
 	want(t, r, runs.Completed, "", "", "")
-	if phases := d.recorded(t, "phases"); !strings.Contains(phases, "remediate") {
-		t.Fatalf("no fix round ran: %s", phases)
+	if phases := d.recorded(t, "phases"); strings.Count(phases, "remediate") != 1 {
+		t.Fatalf("phases %q; want one fix round", phases)
+	}
+	// The fix step was told of the criterion.
+	if launches := d.recorded(t, "launches"); !strings.Contains(launches, "For a finding all that is left of which is proof from one of them, give `review.missing_evidence` naming that criterion") {
+		t.Errorf("the fix step was not told of the recorded criterion:\n%s", launches)
 	}
 
 	line := "Make a.txt say fixed.: needs `" + command + "`, which the implementer can't execute: No check or task runs it, and the project has no runtime."
 	text := d.prodcaptain(t, "status", r.ID)
-	if !strings.Contains(text, "1 criteria not confirmed") || !strings.Contains(text, "1. "+line+": not confirmed") || strings.Contains(text, "2. ") {
-		t.Errorf("status doesn't list the criterion once as not confirmed:\n%s", text)
+	if !strings.Contains(text, "1 criteria not confirmed") || !regexp.MustCompile(`1\. `+regexp.QuoteMeta(line)+` \(finding F-[0-9a-f]+-2\): not confirmed`).MatchString(text) || strings.Contains(text, "\n    2. ") {
+		t.Errorf("status doesn't list the criterion once as not confirmed, with F-2's ID:\n%s", text)
 	}
 	var body string
 	for _, c := range d.gh.Calls(t) {

@@ -155,6 +155,10 @@ func TestReadOnlyStepViolationIsNeverAWarning(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(w, "x.md"), []byte("x\n"), 0o600)
 		}}, false},
 		{"ran with Bash", readOnlyRunner{tools: `["Read","Grep","Glob","Bash","StructuredOutput"]`, result: answered}, false},
+		// R2-1, round 4: a turn that ran with Bash and then failed broke the
+		// rule too; one that failed with its tools read-only is a failure.
+		{"ran with Bash and exited 1", readOnlyRunner{tools: `["Read","Grep","Glob","Bash","StructuredOutput"]`, result: `{"type":"result","subtype":"error_during_execution","is_error":true}`, exit: 1}, false},
+		{"exited 1 with read-only tools", readOnlyRunner{tools: readOnlyTools, result: `{"type":"result","subtype":"error_during_execution","is_error":true}`, exit: 1}, true},
 		{"gave no answer", readOnlyRunner{tools: readOnlyTools, result: `{"type":"result","subtype":"success","is_error":false,"result":"done"}`}, true},
 		// R2-1: a write no check could rule out is never tolerated.
 		{"left a worktree whose state can't be read", readOnlyRunner{tools: readOnlyTools, result: answered, work: func(w string) {
