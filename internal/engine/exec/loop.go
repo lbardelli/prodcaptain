@@ -674,9 +674,10 @@ func finishIterationBodyStep(
 		return iterationResult{aborted: true}, true
 	}
 
-	// A quota failure stops the loop before its break condition is read, so
-	// no break_if can end the loop as a success past it (ADR-008).
-	if quotaFailure(iterCtx, step, outcome) {
+	// A quota failure, or a read-only step's write, stops the loop before its
+	// break condition is read, so no break_if can end the loop as a success
+	// past it (ADR-008, P7).
+	if quotaFailure(iterCtx, step, outcome) || permissionFailure(iterCtx, outcome) {
 		iterCtx.PropagateFailure()
 		persistIterationFailState(iterCtx, loopStepID, iteration, step, bodyCompleted)
 		return iterationResult{failed: true}, true

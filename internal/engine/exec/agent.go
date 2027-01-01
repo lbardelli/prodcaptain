@@ -380,7 +380,7 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 				// A step that broke its read-only check fails on that, never
 				// as quota: the run must not park and resume past the write.
 				invocation.Quota = nil
-				invocation.Violation = agentcli.IsPermissionViolation(err)
+				invocation.Violation = agentcli.IsPermissionViolation(err) || errors.Is(err, errWriteUnchecked)
 				invocation.Outcome = OutcomeFailed
 				invocation.Stderr = strings.TrimSpace(invocation.Stderr + "\n" + err.Error())
 				RecordPreStartFailure(ctx, step, prefix, err)
@@ -536,6 +536,14 @@ func finishAgentStep(
 	// An interrupted run stops cleanly; returning the error would fail it.
 	if errors.Is(runErr, ErrRunInterrupted) {
 		return invocation.Outcome, nil
+	}
+	// A CLI that passed its launch check but whose process never started ran
+	// no session, as a missing CLI runs none: the step fails, and its own
+	// flow control, such as warn_on_failure, decides whether the run goes on
+	// (#68). A canceled or timed-out session stays an error.
+	if runErr != nil && !invocation.CLILaunched && invocation.Outcome == OutcomeFailed &&
+		!errors.Is(runErr, context.Canceled) && !errors.Is(runErr, context.DeadlineExceeded) && ToleratedFailure(ctx, step, OutcomeFailed) {
+		return OutcomeFailed, nil
 	}
 	return invocation.Outcome, runErr
 }

@@ -1564,9 +1564,16 @@ describe('webview', function () {
       run.criteria = [
         { n: 1, criterion: 'The app launches on a real Mac', outcome: null, note: '' },
         { n: 2, criterion: 'Android shows the screen', outcome: 'not-met', note: 'blank screen' },
+        { n: 3, criterion: "The DB test passes.: needs `printf 'a  b' | db-test`, which the implementer can't execute: No check runs it.", outcome: null, note: '' },
       ];
       deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: done });
       tab(m, 'Output');
+      // Issue 68 (R1-6): a criterion's line keeps the spaces of the command it
+      // names. jsdom lays nothing out: the stylesheet's rule keeps them on screen.
+      assert.equal(m.container.querySelector('[data-criterion="3"] .criterion-text')?.textContent?.includes("`printf 'a  b' | db-test`"), true, 'the line holds the command');
+      const listed = /(^|\n)\.run-criteria \.criterion-text\s*\{([^}]*)\}/.exec(readFileSync(join(__dirname, '..', '..', '..', 'webview', 'styles.css'), 'utf8'));
+      assert.equal(listed !== null, true, 'styles.css has a rule for .run-criteria .criterion-text');
+      assert.match(listed![2], /white-space:\s*pre-wrap;/);
       const text = (selector: string) => m.container.querySelector(selector)?.textContent ?? '';
       assert.equal(text('[data-check="named"]'), 'named PASS 2 tests skipped: TestDevicesLive (prodcaptain/internal/device), TestOther (x)');
       assert.equal(text('[data-check="none"]'), 'none PASS no test skipped');
@@ -1622,6 +1629,7 @@ describe('webview', function () {
       assert.equal(code !== null, true, 'styles.css has a rule for .criteria-commands code');
       assert.match(code![2], /white-space:\s*pre-wrap;/);
       assert.equal(panel.querySelector('.criteria-commands-warning')?.textContent, 'left out, as not word for word in the issue: "The scraper runs nightly."');
+
 
       view.criteria_commands = { checked: false, criteria: [], warning: 'the acceptance criteria were not checked for a command the implementer can\'t execute' };
       deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });

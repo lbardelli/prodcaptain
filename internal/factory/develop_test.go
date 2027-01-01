@@ -91,7 +91,9 @@ if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
     n=$(ls -d "$run"verify-* | sed 's/.*verify-//' | sort -n | tail -1)
     id=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/verify-$n/accepted.json" | head -1)
     shas=$(printf '%%s\n' "$args" | sed -n 's/.*Return baseline_sha \([0-9a-f]*\), head_sha \([0-9a-f]*\),.*/\1 \2/p' | head -1)
-    answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$id'","verdict":"resolved","evidence":"a.txt holds on every path","criterion":null}],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}' ;;
+    answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$id'","verdict":"resolved","evidence":"a.txt holds on every path","criterion":null}],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}'
+    # $stub/verifier.sh may change the verdict.
+    [ -e "$stub/verifier.sh" ] && . "$stub/verifier.sh" ;;
   *"Skill: implementation-plan-review"*) answer=$(cat "$stub/plan-review.json") ;;
   # #68: the criteria that need a command the implementer can't execute;
   # none unless $stub/criteria-commands.json lists some.
@@ -480,6 +482,68 @@ func TestDevelopIssueWarnsOfACriterionItCantRun(t *testing.T) {
 	}
 	if !strings.Contains(text, "1 criteria not confirmed") || !strings.Contains(text, "1. "+line+": not confirmed") {
 		t.Errorf("status doesn't list the criterion as not confirmed:\n%s", text)
+	}
+}
+
+// #68 (R3-1): a review finding whose only gap is proof from the command the
+// run recorded before the implementation never parks the run for the
+// operator. The fix step and the verifier are told of the recorded
+// criterion: the fix step gives the finding as missing evidence naming it,
+// the verifier agrees, and the run delivers, with the criterion listed once
+// as not confirmed. Each stub answers so only when its prompt tells it of
+// the criterion; otherwise the fix step asks the operator, as the finding's
+// remedy is a command it can't run.
+func TestDevelopIssueLeavesARecordedCriterionsProofToItsOutcome(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	profilePath := filepath.Join(filepath.Dir(d.stub), "home", "projects", "demo.json")
+	prof, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const docs = `"context": {"docs": []},`
+	write(t, profilePath, strings.Replace(string(prof), docs, docs+` "roles": {"reviewer": {"cli": "claude"}},`, 1), 0o600)
+	const command = "docker compose run --rm app"
+	write(t, filepath.Join(d.stub, "criteria-commands.json"),
+		`{"criteria":[{"criterion":"Make a.txt say fixed.","command":"`+command+`","reason":"No check or task runs it, and the project has no runtime."}]}`, 0o600)
+	write(t, filepath.Join(d.stub, "reviewer.json"), `{"reviewed":null,"findings":[{"id":null,"path":"a.txt","line":1,"severity":"medium","evidence":"no result of `+command+` is given","contract_ref":null,"problem":"the criterion is not shown to pass","remedy":"give the result of `+command+`"}],"assumptions":[],"follow_ups":[],"reported_problems":[]}`, 0o600)
+	d.phase(t, "implement", repairFixed+handoffDone("Made a.txt say it.", "[]"))
+	d.phase(t, "remediate", `id=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run"remediate-*/accepted.json | head -1)
+review='{"description":null,"proof":[],"corrections":[],"missing_evidence":[],"operator_needed":[{"finding_id":"'$id'","action":"run `+command+` and give its result"}]}'
+case "$args" in
+*"Make a.txt say fixed.: needs"*"For a finding all that is left of which is proof from one of them, give"*)
+  review='{"description":null,"proof":[],"corrections":[],"missing_evidence":[{"finding_id":"'$id'","criterion":"Make a.txt say fixed.","missing":"the result of `+command+`","why":"no step of the run can execute it"}],"operator_needed":[]}' ;;
+esac
+printf '%s' '{"status":"done","reason":null,"summary":"Left the proof to the criterion.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":{"status":"not_needed","detail":"no change"},"production_evidence":[],"release_checks_due":[],"unfixed_problems":[],"criteria_not_confirmed":[],"review":'"$review"'}' > "$handoff"
+`)
+	write(t, filepath.Join(d.stub, "verifier.sh"), `case "$args" in
+*"already listed as not confirmed: \"Make a.txt say fixed.\";"*)
+  answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$id'","verdict":"not_confirmable","evidence":"only the recorded command can show it","criterion":"Make a.txt say fixed."}],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}' ;;
+*)
+  answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$id'","verdict":"unresolved","evidence":"no proof","criterion":null}],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}' ;;
+esac
+`, 0o644)
+
+	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Completed, "", "", "")
+	if phases := d.recorded(t, "phases"); !strings.Contains(phases, "remediate") {
+		t.Fatalf("no fix round ran: %s", phases)
+	}
+
+	line := "Make a.txt say fixed.: needs `" + command + "`, which the implementer can't execute: No check or task runs it, and the project has no runtime."
+	text := d.prodcaptain(t, "status", r.ID)
+	if !strings.Contains(text, "1 criteria not confirmed") || !strings.Contains(text, "1. "+line+": not confirmed") || strings.Contains(text, "2. ") {
+		t.Errorf("status doesn't list the criterion once as not confirmed:\n%s", text)
+	}
+	var body string
+	for _, c := range d.gh.Calls(t) {
+		if args := strings.Join(c.Args, " "); strings.HasPrefix(args, "pr create") || strings.HasPrefix(args, "pr edit") {
+			body = c.Stdin
+		}
+	}
+	if !strings.Contains(body, "Part of #7") || strings.Count(body, "Make a.txt say fixed.") != 1 {
+		t.Errorf("the description doesn't list the criterion once, as Part of #7:\n%s", body)
 	}
 }
 

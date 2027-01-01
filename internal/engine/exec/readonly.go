@@ -107,6 +107,11 @@ func validateAnswer(schemaPath string, answer []byte) error {
 	return nil
 }
 
+// errWriteUnchecked is a read-only step whose worktree's state can't be read
+// after its session: no write is ruled out, so it fails as a permission
+// violation does, and nothing tolerates it (P7).
+var errWriteUnchecked = errors.New("read-only step: the worktree's state can't be read, so no write could be ruled out")
+
 // finishReadOnly fails a read-only step that wrote (P7): HEAD or the
 // worktree's git status changed, or its session ran with tools able to
 // write. A change while another run held the worktree's claim, at the start
@@ -119,7 +124,7 @@ func finishReadOnly(ctx context.Context, step *model.Step, adapter agentcli.Adap
 	inv *AgentInvocationResult, log Logger) error {
 	after, err := agentcli.CaptureWorktreeState(ctx, step.Workdir)
 	if err != nil {
-		return fmt.Errorf("read-only step: the worktree's state can't be read, so no write could be ruled out: %w", err)
+		return fmt.Errorf("%w: %w", errWriteUnchecked, err)
 	}
 	if err := start.state.CheckUnchanged(after); err != nil {
 		run := start.editor

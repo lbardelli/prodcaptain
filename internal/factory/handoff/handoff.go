@@ -425,12 +425,11 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 // criterion the run found before the implementation to need a command the
 // implementer can't execute (criteria.CommandsFile, #68) added to its
 // criteria not confirmed, once: the run reports it as not confirmed, whatever
-// the agent listed. An entry of the agent's own that holds the criterion's
-// text, in whatever words around it, is that criterion, so the operator
-// records one outcome for it (J3.10). Each entry is one criterion only, and
-// the longest criteria are matched first, so a recorded criterion that holds
-// another's text never takes that other's entry. Without such a criterion,
-// data is returned unchanged.
+// the agent listed. An entry of the agent's own that names the criterion
+// (criteria.Names) is that criterion, so the operator records one outcome for it
+// (J3.10); an entry for another criterion, even one whose text holds this
+// one's, is not. Each entry is one criterion only, and the longest criteria
+// are matched first. Without such a criterion, data is returned unchanged.
 func withUnrunnable(runDir string, data []byte, h *Handoff) ([]byte, error) {
 	c, ok, err := criteria.ReadCommands(runDir)
 	if err != nil || !ok {
@@ -447,7 +446,7 @@ func withUnrunnable(runDir string, data []byte, h *Handoff) ([]byte, error) {
 	for _, i := range order {
 		criterion := flat(c.Criteria[i].Criterion)
 		for j, s := range own {
-			if !taken[j] && strings.Contains(flat(s), criterion) {
+			if !taken[j] && criteria.Names(s, criterion) {
 				taken[j], named[i] = true, true
 				break
 			}

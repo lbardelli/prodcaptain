@@ -307,8 +307,15 @@ func (d *delivery) edits(round, issue int) (blockEdit, error) {
 	if err != nil {
 		return e, err
 	}
+	// One line for a recorded criterion, as in the record (#68).
+	found, _, err := criteria.ReadCommands(d.in.RunDir)
+	if err != nil {
+		return e, err
+	}
 	for _, u := range moved {
-		e.criteria = append(e.criteria, u.Line())
+		if !found.Holds(u.Criterion) {
+			e.criteria = append(e.criteria, u.Line())
+		}
 	}
 	return e, nil
 }

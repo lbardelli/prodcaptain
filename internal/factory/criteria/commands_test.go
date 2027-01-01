@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -121,6 +122,14 @@ func TestCommandsRecordsTheCriteriaAndWarns(t *testing.T) {
 			true, "2",
 			[]string{"The page is saved.: needs `x`", "The log is kept.: needs `y`",
 				`left out, as not word for word an acceptance criterion of the issue: "The example passes.", "Still the example."`},
+			[]string{"- The page is saved.: needs `x`"}},
+		// R1-3: a task list in a fence nested under an ordered item, its
+		// content indented four, is an example too; the real item is kept.
+		{"a fence nested under an ordered item", "Do it.\n\n1.  Example of the format:\n\n    ```md\n    - [ ] The example passes.\n    ```\n\n- [ ] The page is saved.",
+			`{"criteria": [{"criterion": "The example passes.", "command": "x", "reason": "r"},
+			  {"criterion": "The page is saved.", "command": "x", "reason": "r"}]}`,
+			true, "1",
+			[]string{"The page is saved.: needs `x`", `left out, as not word for word an acceptance criterion of the issue: "The example passes."`},
 			[]string{"- The page is saved.: needs `x`"}},
 		// An issue whose only task items are ordered has criteria, so a
 		// fragment of one is left out.
@@ -251,6 +260,96 @@ func TestUnrunnableLineKeepsTheCommand(t *testing.T) {
 			if err != nil || unquoted != tc.command {
 				t.Errorf("the quoted command gives back %q (%v); want %q", unquoted, err, tc.command)
 			}
+		}
+	}
+}
+
+// R1-3 (#68): the task items are read with their blocks, as GitHub renders
+// them: code blocks, fenced or indented, at any list depth, hold none.
+func TestCheckboxItemsReadTheBlocks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		want       []string
+	}{
+		{"a fence nested under an ordered item", "1.  Example:\n\n    ```md\n    - [ ] Example.\n    ```\n\n- [ ] Real.", []string{"Real."}},
+		{"a fence nested under a bullet", "- Example:\n  ~~~\n  - [ ] Example.\n  ~~~\n- [ ] Real.", []string{"Real."}},
+		{"indented code", "Intro.\n\n    - [ ] Example.\n\n- [ ] Real.", []string{"Real."}},
+		{"indented code in an item", "- Example:\n\n      - [ ] Example.\n\n- [ ] Real.", []string{"Real."}},
+		{"a fence its item's end closes", "- Example:\n  ```\n  - [ ] Example.\n- [ ] Real.", []string{"Real."}},
+		{"nested items", "- [ ] Outer.\n  - [x] Inner.\n    1. [ ] Deepest.", []string{"Outer.", "Inner.", "Deepest."}},
+		{"wrapped text", "- [ ] The page is\nsaved,\n      even offline.\n- [ ] Next.", []string{"The page is saved, even offline.", "Next."}},
+		{"a heading ends an item", "- [ ] The page is saved.\n# Notes\nMore.", []string{"The page is saved."}},
+		{"CRLF and tabs", "-\t[ ] Saved.\r\n1. [x] Kept.\r\n", []string{"Saved.", "Kept."}},
+		{"no task items", "Do it.\n\n- Not a task.", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := checkboxItems(tc.body); !slices.Equal(got, tc.want) {
+				t.Errorf("checkboxItems(%q) = %q; want %q", tc.body, got, tc.want)
+			}
+		})
+	}
+}
+
+// R1-6 (#68): a command is a Markdown code span that GitHub shows byte for
+// byte, backticks and edge spaces included. spanText reads a span as
+// CommonMark 6.1 does.
+func TestCodeSpanKeepsTheCommand(t *testing.T) {
+	t.Parallel()
+	spanText := func(span string) string {
+		n := len(span) - len(strings.TrimLeft(span, "`"))
+		inner := span[n : len(span)-n]
+		if len(inner) > 1 && inner[0] == ' ' && inner[len(inner)-1] == ' ' && strings.TrimSpace(inner) != "" {
+			inner = inner[1 : len(inner)-1]
+		}
+		return inner
+	}
+	for _, command := range []string{
+		"make test",
+		"echo `date`",
+		"`which go` test",
+		"sh -c 'echo ``a``'",
+		"echo a`",
+		" padded ",
+		`grep -q "a  b" out.txt`,
+	} {
+		span := codeSpan(command)
+		if got := spanText(span); got != command {
+			t.Errorf("codeSpan(%q) = %q, which shows %q", command, span, got)
+		}
+		fence := span[:len(span)-len(strings.TrimLeft(span, "`"))]
+		if inner := span[len(fence) : len(span)-len(fence)]; strings.Contains(inner, fence) {
+			t.Errorf("codeSpan(%q) = %q: its fence %q occurs inside and closes it early", command, span, fence)
+		}
+	}
+	u := Unrunnable{Criterion: "The clock test passes.", Command: "test \"`date +%Y`\" = 2027", Reason: "No check runs it."}
+	if want := "The clock test passes.: needs ``test \"`date +%Y`\" = 2027``, which the implementer can't execute: No check runs it."; u.Line() != want {
+		t.Errorf("Line() = %q; want %q", u.Line(), want)
+	}
+}
+
+// R1-4 (#68): an entry names a criterion only when the criterion's whole
+// text stands in it as a unit.
+func TestNamesMatchesTheWholeCriterion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		entry, criterion string
+		want             bool
+	}{
+		{"The smoke test passes: not run.", "The smoke test passes", true},
+		{"The smoke test passes on Linux: not run.", "The smoke test passes", false},
+		{"Not run: The DB test\npasses. It needs Docker.", "The DB test passes.", true},
+		{"The page is saved — needs a browser.", "The page is saved.", true},
+		{"“The page is saved.” needs a browser.", "The page is saved.", true},
+		{"The page is saved offline: not run.", "The page is saved.", false},
+		{"Whether the page is saved: not run.", "The page is saved.", false},
+		{"The page is saved (needs a browser).", "The page is saved.", true},
+		{"The smoke test passes on Linux; The smoke test passes: not run.", "The smoke test passes", true},
+		{"anything", "", false},
+	} {
+		if got := Names(tc.entry, tc.criterion); got != tc.want {
+			t.Errorf("Names(%q, %q) = %v; want %v", tc.entry, tc.criterion, got, tc.want)
 		}
 	}
 }

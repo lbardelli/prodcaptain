@@ -808,19 +808,28 @@ func TestPromptComposeListsTheImplementersCommands(t *testing.T) {
 		name           string
 		usable, extras bool
 		want, absent   []string
+		unrun          []string // checks given a not_applicable_reason
 	}{
 		{"sandbox usable, a task and a runtime", true, true,
 			[]string{"Commands the implementer can execute in its edit step", "`prodcaptain check <id>`, in the check sandbox,\n  with no network, no git metadata and no credentials: go-test go-vet.",
 				"`prodcaptain task <id>`: db-reset.", "Any command in the project's VM, with `prodcaptain exec -- <command>`",
 				// R2-2, ADR-024: the guest's own disk is in reach; only the host's files outside the worktree are not.
 				"the guest's own disk, such as its\n  /tmp, which it can read and write", "It never reaches\n  the operator's Docker, a host network or the host's files outside the worktree."},
-			[]string{"No check:", "No task:", "No command in a VM"}},
+			[]string{"No check:", "No task:", "No command in a VM", "not applicable"}, nil},
 		{"sandbox usable, no task or runtime", true, false,
 			[]string{"`prodcaptain check <id>`", "No task: the profile registers none the implementer can run.", "No command in a VM: the project has no runtime the implementer can use."},
-			[]string{"No check:", "prodcaptain exec"}},
+			[]string{"No check:", "prodcaptain exec"}, nil},
 		{"no sandbox", false, true,
 			[]string{"No check: the check sandbox can't apply where the run's driver runs", "runs the registered checks after the step: go-test go-vet.", "No task:", "No command in a VM"},
-			[]string{"prodcaptain check <id>", "prodcaptain exec"}},
+			[]string{"prodcaptain check <id>", "prodcaptain exec"}, nil},
+		// R3-2: a check that never runs is no way to verify a criterion.
+		{"a check not applicable", true, false,
+			[]string{"with no network, no git metadata and no credentials: go-test.",
+				"- Never a check registered as not applicable here, which no step runs, in the\n  step or after it, so it verifies no criterion: go-vet."},
+			[]string{"credentials: go-test go-vet."}, []string{"go-vet"}},
+		{"every check not applicable", true, false,
+			[]string{"- No check: every registered check is not applicable here, so none runs.", "verifies no criterion: go-test go-vet."},
+			[]string{"prodcaptain check <id>"}, []string{"go-test", "go-vet"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sandboxUsable = func(context.Context) bool { return tc.usable }
@@ -841,6 +850,16 @@ func TestPromptComposeListsTheImplementersCommands(t *testing.T) {
 				}
 				extra := `"runtime": {"kind": "lima"}, "tasks": [{"id": "db-reset", "command": "reset", "timeout_s": 60, "runtime": true}], "checks":`
 				if err := os.WriteFile(path, []byte(strings.Replace(string(doc), `"checks":`, extra, 1)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, id := range tc.unrun {
+				path := filepath.Join(homeOf(in.RunDir), "projects", "demo.json")
+				doc, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(strings.Replace(string(doc), `{"id": "`+id+`",`, `{"id": "`+id+`", "not_applicable_reason": "not on this machine",`, 1)), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}

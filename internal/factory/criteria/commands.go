@@ -60,7 +60,100 @@ func (u Unrunnable) Line() string {
 	if strings.ContainsFunc(command, unicode.IsControl) {
 		command = strconv.Quote(command)
 	}
-	return oneLine(u.Criterion) + ": needs `" + command + "`, which the implementer can't execute: " + oneLine(u.Reason)
+	return oneLine(u.Criterion) + ": needs " + codeSpan(command) + ", which the implementer can't execute: " + oneLine(u.Reason)
+}
+
+// Names reports whether entry, a criterion not confirmed as an agent wrote
+// it, is criterion: the criterion's whole text, with or without its closing
+// period, stands in it as a unit. Before it, the entry starts, or a colon,
+// dash, parenthesis, quote or sentence ends; after it, the entry ends, or
+// one of those follows, or its sentence ends. "Not run: The DB test passes.
+// It needs Docker." names "The DB test passes."; "The smoke test passes on
+// Linux: not run" names another criterion than "The smoke test passes".
+func Names(entry, criterion string) bool {
+	e, c := oneLine(entry), strings.TrimRight(oneLine(criterion), ".!?")
+	if c == "" {
+		return false
+	}
+	for from := 0; ; {
+		i := strings.Index(e[from:], c)
+		if i < 0 {
+			return false
+		}
+		i += from
+		before := strings.TrimRight(e[:i], " ")
+		rest := e[i+len(c):]
+		ended := strings.IndexAny(rest, ".!?") == 0
+		rest = strings.TrimLeft(rest, ".!?")
+		rest = strings.TrimLeft(rest, "\"'`”’")
+		after := strings.TrimLeft(rest, " ")
+		if (before == "" || strings.ContainsAny(before[len(before)-1:], ":;,-(\"'`.!?") || strings.HasSuffix(before, "—") || strings.HasSuffix(before, "–") ||
+			strings.HasSuffix(before, "“") || strings.HasSuffix(before, "‘")) &&
+			(after == "" || (ended && rest != after) || strings.ContainsRune(":;,—–-(", []rune(after)[0])) {
+			return true
+		}
+		from = i + 1
+	}
+}
+
+// Holds reports whether text, a criterion as a step named it, is one c
+// records (Names).
+func (c Commands) Holds(text string) bool {
+	return slices.ContainsFunc(c.Criteria, func(u Unrunnable) bool { return Names(text, u.Criterion) })
+}
+
+// FixNote is what a review fix step is told of the criteria c records, ""
+// for none: a finding whose only gap is proof from one of their commands
+// leaves its criterion not confirmed, as it already is, and never waits for
+// the operator (#68).
+func (c Commands) FixNote() string {
+	if len(c.Criteria) == 0 {
+		return ""
+	}
+	var s strings.Builder
+	s.WriteString("Before the implementation, ProdCaptain found that these acceptance criteria need a command no step of this run can execute, and lists each as not confirmed for the operator (J3.10):\n")
+	for _, u := range c.Criteria {
+		s.WriteString("- " + u.Line() + "\n")
+	}
+	s.WriteString("Don't try those commands or a variant of them. For a finding all that is left of which is proof from one of them, give `review.missing_evidence` naming that criterion, word for word; never `review.operator_needed`. Fix the other findings, and what else such a finding asks, all the same.")
+	return s.String()
+}
+
+// VerifyNote is what a fix round's verifier is told of the criteria c
+// records, "" for none (#68).
+func (c Commands) VerifyNote() string {
+	if len(c.Criteria) == 0 {
+		return ""
+	}
+	var s strings.Builder
+	s.WriteString("These acceptance criteria need a command no step of this run can execute, as ProdCaptain found before the implementation; each is already listed as not confirmed:")
+	for _, u := range c.Criteria {
+		s.WriteString(" " + strconv.Quote(oneLine(u.Criterion)) + ";")
+	}
+	s.WriteString(" a finding whose only gap left is proof from one of their commands, which fix-handoff.json's review.missing_evidence lists, is not_confirmable, with criterion naming that criterion word for word.")
+	return s.String()
+}
+
+// codeSpan is text as a Markdown code span that GitHub shows as text, byte
+// for byte (CommonMark 6.1): fenced by more backticks than the longest run
+// in it, and padded with one space each side when it starts or ends with a
+// backtick, or both starts and ends with a space, which the span strips.
+func codeSpan(text string) string {
+	longest, run := 0, 0
+	for _, r := range text {
+		if r == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", longest+1)
+	if strings.HasPrefix(text, "`") || strings.HasSuffix(text, "`") ||
+		(len(text) > 1 && strings.HasPrefix(text, " ") && strings.HasSuffix(text, " ") && strings.TrimSpace(text) != "") {
+		text = " " + text + " "
+	}
+	return fence + text + fence
 }
 
 // Commands is CommandsFile: whether the step that reads the criteria
@@ -282,52 +375,118 @@ func read(runDir, name, outcome string) (Commands, error) {
 	return c, nil
 }
 
-// checkboxItem is a task list item's first line: its marker, bullet or
-// ordered, the box, checked or not, and its text.
-var checkboxItem = regexp.MustCompile(`^\s*(?:[-*+]|\d{1,9}[.)])\s+\[[ xX]\]\s+(.*)$`)
+// listMarker starts a list item, after its indentation: a bullet or an
+// ordered marker, then spaces or tabs, or the line's end (CommonMark 5.2).
+var listMarker = regexp.MustCompile(`^([-*+]|\d{1,9}[.)])([ \t]+|$)`)
 
-// listOrBlock starts a line that ends a task list item's text: another list
-// item, a heading, a fence or a quote.
-var listOrBlock = regexp.MustCompile(`^\s*(?:[-*+]\s|\d+[.)]\s|#|` + "```" + `|~~~|>)`)
+// taskBox is a list item's task box, checked or not, and its text.
+var taskBox = regexp.MustCompile(`^\[[ xX]\]\s+(.*)$`)
 
-// fence opens or closes a fenced code block: three or more backticks or
-// tildes, indented at most three spaces.
-var fence = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
+// fence opens or closes a fenced code block, after its indentation: three or
+// more backticks or tildes.
+var fence = regexp.MustCompile("^(`{3,}|~{3,})")
+
+// blockStart is a heading, a quote or a thematic break, after indentation:
+// each ends a paragraph, as a list item or a fence does.
+var blockStart = regexp.MustCompile(`^(?:#{1,6}(?:\s|$)|>|(?:[-*_][ \t]*){3,}$)`)
+
+// indentOf is line's indentation, in columns, tabs to the next multiple of
+// four, and the rest of the line.
+func indentOf(line string) (int, string) {
+	col := 0
+	for i, r := range line {
+		switch r {
+		case ' ':
+			col++
+		case '\t':
+			col += 4 - col%4
+		default:
+			return col, line[i:]
+		}
+	}
+	return col, ""
+}
 
 // checkboxItems is the acceptance criteria of an issue that has task list
 // items: each item's text, with the lines it wraps onto joined, whitespace
-// collapsed. A line in a fenced code block, as an example of a task list, is
-// no item. It is nil for an issue with none.
+// collapsed. It reads the body's blocks as GitHub's Markdown does: list
+// items, bullet or ordered, nest by their content's column, and a line in a
+// fenced or indented code block, as an example of a task list, is no item,
+// however deep in a list the block is. It is nil for an issue with none.
 func checkboxItems(body string) []string {
 	var items []string
-	open := false
-	inFence := "" // the fence a code block opened with, or ""
-	for _, line := range strings.Split(body, "\n") {
-		if m := fence.FindStringSubmatch(line); m != nil {
-			switch {
-			case inFence == "":
-				inFence = m[1]
-			case m[1][0] == inFence[0] && len(m[1]) >= len(inFence) && strings.TrimSpace(line[len(m[0]):]) == "":
-				inFence = ""
-			}
-			open = false
-			continue
-		}
+	var lists []int            // the content column of each open list item, innermost last
+	open := false              // the last line is a task item's text, so a line may continue it
+	para := false              // the last line is paragraph text
+	inFence, fenceCol := "", 0 // the open fence, and its container's content column
+	for _, line := range strings.Split(strings.ReplaceAll(body, "\r", ""), "\n") {
+		indent, rest := indentOf(line)
+		blank := strings.TrimSpace(line) == ""
 		if inFence != "" {
+			if !blank && indent < fenceCol {
+				// The list item holding the fence ended, and the fence with it.
+				inFence = ""
+			} else {
+				if m := fence.FindStringSubmatch(rest); m != nil && indent-fenceCol <= 3 &&
+					m[1][0] == inFence[0] && len(m[1]) >= len(inFence) && strings.TrimSpace(rest[len(m[1]):]) == "" {
+					inFence = ""
+				}
+				continue
+			}
+		}
+		if blank {
+			open, para = false, false
 			continue
 		}
-		if m := checkboxItem.FindStringSubmatch(line); m != nil {
-			items = append(items, oneLine(m[1]))
-			open = true
+		container := func() int {
+			if len(lists) == 0 {
+				return 0
+			}
+			return lists[len(lists)-1]
+		}
+		// A line indented less than the innermost item's content leaves that
+		// item, unless it continues a paragraph lazily.
+		if !para || listMarker.MatchString(rest) || fence.MatchString(rest) || blockStart.MatchString(rest) {
+			for len(lists) > 0 && indent < container() {
+				lists = lists[:len(lists)-1]
+			}
+		}
+		rel := indent - container()
+		switch {
+		case rel >= 4:
+			// Indented code, or a paragraph's continuation: never an item.
+			if open {
+				items[len(items)-1] = oneLine(items[len(items)-1] + " " + rest)
+			}
+			continue
+		case fence.MatchString(rest):
+			inFence, fenceCol = fence.FindStringSubmatch(rest)[1], container()
+			open, para = false, false
 			continue
 		}
-		if strings.TrimSpace(line) == "" || listOrBlock.MatchString(line) {
-			open = false
+		if m := listMarker.FindStringSubmatch(rest); m != nil {
+			width := len(m[1]) + len(m[2])
+			if len(m[2]) > 4 || len(m[2]) == 0 {
+				// Content indented five or more is code within the item.
+				width = len(m[1]) + 1
+			}
+			lists = append(lists, indent+width)
+			if t := taskBox.FindStringSubmatch(rest[min(len(rest), len(m[0])):]); t != nil {
+				items = append(items, oneLine(t[1]))
+				open, para = true, true
+				continue
+			}
+			open, para = false, strings.TrimSpace(rest[len(m[0]):]) != ""
+			continue
+		}
+		if blockStart.MatchString(rest) {
+			open, para = false, false
 			continue
 		}
 		if open {
-			items[len(items)-1] = oneLine(items[len(items)-1] + " " + line)
+			items[len(items)-1] = oneLine(items[len(items)-1] + " " + rest)
 		}
+		para = true
 	}
 	return items
 }

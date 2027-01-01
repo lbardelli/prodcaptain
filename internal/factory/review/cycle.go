@@ -17,6 +17,7 @@ import (
 
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
+	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
@@ -956,7 +957,14 @@ func (r *reviewRun) prompt() (steps.Result, error) {
 	if err := stateio.WriteJSONDurable(filepath.Join(r.in.ProjectRoot, rel), input); err != nil {
 		return steps.Result{}, err
 	}
-	captures := map[string]string{"cycle": strconv.Itoa(n), "input": rel, "accepted_count": strconv.Itoa(len(input))}
+	// The criteria the run found before the implementation to need a
+	// command no step can execute: a finding that asks only for that proof
+	// leaves its criterion not confirmed, never parks the run (#68).
+	found, _, err := criteria.ReadCommands(r.in.RunDir)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	captures := map[string]string{"cycle": strconv.Itoa(n), "input": rel, "accepted_count": strconv.Itoa(len(input)), "note": found.FixNote()}
 	return steps.Result{Outcome: steps.OK(), Output: map[string]any{"cycle": n, "input": rel, "accepted": c.Accepted}, Captures: captures}, nil
 }
 

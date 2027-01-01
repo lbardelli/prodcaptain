@@ -271,6 +271,17 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 			return steps.Result{}, err
 		}
 		b.commandsOf = of
+		// A check with a not_applicable_reason never runs, in the step or
+		// after it: it verifies no criterion (R3-2).
+		registered, err := prof.Checks()
+		if err != nil {
+			return steps.Result{}, err
+		}
+		for _, c := range registered {
+			if c.NotApplicableReason != nil {
+				b.unrun = append(b.unrun, c.ID)
+			}
+		}
 	}
 	if kind == "handoff" {
 		// The agent is shown the schema itself: schemas/ is a folder of
@@ -777,6 +788,9 @@ type block struct {
 	profileJSON string
 	docs        []contractDoc
 	checks      []string
+	// unrun are the checks, of checks, with a not_applicable_reason, which
+	// never run; set only for commandsOfRole.
+	unrun       []string
 	checksAfter bool
 	inputs      []input
 	handoff     string
@@ -981,15 +995,22 @@ func (b block) commandsOfRole(p func(string, ...any)) {
 	p("Commands the %s can execute in its edit step (it runs no other: any other", b.commandsOf)
 	p("command is refused, for an approval nobody can give in an unattended step):")
 	p("- Reading, searching and editing the worktree's files.")
+	checks := slices.DeleteFunc(slices.Clone(b.checks), func(id string) bool { return slices.Contains(b.unrun, id) })
 	switch {
 	case len(b.checks) == 0:
 		p("- No check: the profile registers none.")
+	case len(checks) == 0:
+		p("- No check: every registered check is not applicable here, so none runs.")
 	case b.checkCommand == "":
 		p("- No check: the check sandbox can't apply where the run's driver runs, so the")
-		p("  %s runs none. ProdCaptain runs the registered checks after the step: %s.", b.commandsOf, strings.Join(b.checks, " "))
+		p("  %s runs none. ProdCaptain runs the registered checks after the step: %s.", b.commandsOf, strings.Join(checks, " "))
 	default:
 		p("- Each registered check, with `prodcaptain check <id>`, in the check sandbox,")
-		p("  with no network, no git metadata and no credentials: %s.", strings.Join(b.checks, " "))
+		p("  with no network, no git metadata and no credentials: %s.", strings.Join(checks, " "))
+	}
+	if len(b.unrun) > 0 {
+		p("- Never a check registered as not applicable here, which no step runs, in the")
+		p("  step or after it, so it verifies no criterion: %s.", strings.Join(b.unrun, " "))
 	}
 	if b.taskCommand != "" {
 		p("- Each registered task, with `prodcaptain task <id>`: %s.", strings.Join(b.tasks, " "))

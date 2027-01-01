@@ -265,18 +265,31 @@ func TestHandoffValidateReportsNestedCriteriaOnce(t *testing.T) {
 		quoted, _ := json.Marshal(append([]string{}, entries...))
 		return strings.Replace(done, `"criteria_not_confirmed":[]`, `"criteria_not_confirmed":`+string(quoted), 1)
 	}
+	// R1-4: an entry for another criterion that holds the recorded one's
+	// text is not that criterion.
+	shorter := criteria.Commands{Checked: true, Criteria: found.Criteria[1:]}
+	period := criteria.Commands{Checked: true, Criteria: []criteria.Unrunnable{{Criterion: "The page is saved.", Command: "make e2e", Reason: "No check runs it."}}}
 	for _, tc := range []struct {
 		name, doc string
 		want      []string
+		found     *criteria.Commands
 	}{
-		{"none listed", listed(), []string{line[0], line[1]}},
-		{"the longer listed", listed("The smoke test passes on Linux: not run."), []string{"The smoke test passes on Linux: not run.", line[1]}},
+		{"none listed", listed(), []string{line[0], line[1]}, nil},
+		{"only another criterion holding it listed", listed("The smoke test passes on Linux: not run."),
+			[]string{"The smoke test passes on Linux: not run.", shorter.NotConfirmed()[0]}, &shorter},
+		{"listed without its period", listed("The page is saved: not run."), []string{"The page is saved: not run."}, &period},
+		{"listed in quotes", listed(`"The page is saved." — not run.`), []string{`"The page is saved." — not run.`}, &period},
+		{"the longer listed", listed("The smoke test passes on Linux: not run."), []string{"The smoke test passes on Linux: not run.", line[1]}, nil},
 		{"both listed", listed("The smoke test passes on Linux: not run.", "The smoke test passes: not run."),
-			[]string{"The smoke test passes on Linux: not run.", "The smoke test passes: not run."}},
+			[]string{"The smoke test passes on Linux: not run.", "The smoke test passes: not run."}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := setupWith(t, tc.doc, map[string]string{"record": ""})
-			if err := stateio.WriteJSONDurable(filepath.Join(in.RunDir, criteria.CommandsFile), found); err != nil {
+			recorded := found
+			if tc.found != nil {
+				recorded = *tc.found
+			}
+			if err := stateio.WriteJSONDurable(filepath.Join(in.RunDir, criteria.CommandsFile), recorded); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := validate(context.Background(), in); err != nil {
