@@ -1712,7 +1712,7 @@ func TestCloseoutWithCriteriaWaits(t *testing.T) {
 	if _, err := criteria.Save(f.home, "demo", "o/r", 1, 0, "child-old", []string{"The app launches on a real Mac"}); err != nil {
 		t.Fatal(err)
 	}
-	f.milestone(t, page(openIssue(1, ""), openIssue(2, "")))
+	f.milestone(t, page(openIssue(1, ""), openIssue(2, "## Dependencies\n- Blocked by #1\n")))
 	work, err := f.earlier(t)
 	if err != nil || len(work.unconfirmed) != 1 || work.unconfirmed[1].PR != 0 {
 		t.Fatalf("earlier work = %+v, %v; want only #1, with no pull request", work.unconfirmed, err)
@@ -1738,6 +1738,32 @@ func TestCloseoutWithCriteriaWaits(t *testing.T) {
 	}
 	if got := waitReasons(f.ledger(t)); len(got) == 0 || !strings.HasPrefix(got[0], "#1: its closeout with no change left criteria not confirmed") {
 		t.Errorf("waiting = %q, want #1 waiting for its criteria' outcomes", got)
+	}
+}
+
+// TestCloseoutWaitingUnblocks (#84, J3.7): in the run that delivered it, a
+// closeout that left criteria not confirmed blocks no issue, though its own is
+// still open on GitHub; an issue set aside still blocks the ones after it.
+func TestCloseoutWaitingUnblocks(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		item Item
+		want string
+	}{
+		{"waiting closeout", Item{Issue: 1, Title: "Issue 1", State: StateClosed, Criteria: true}, "2"},
+		{"set aside", Item{Issue: 1, Title: "Issue 1", State: StateSetAside}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, "", nil)
+			f.milestone(t, page(openIssue(1, ""), openIssue(2, "## Dependencies\n- Blocked by #1\n")))
+			led := f.ledger(t)
+			led.Items = append(led.Items, c.item)
+			f.setLedger(t, led)
+			res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
+			if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["issue"] != c.want {
+				t.Fatalf("next = %+v %v, %v; want issue %q", res.Outcome, res.Captures, err, c.want)
+			}
+		})
 	}
 }
 

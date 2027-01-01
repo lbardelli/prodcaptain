@@ -344,8 +344,9 @@ func (m *milestoneRun) waits(ctx context.Context, i issue, round Round, statuses
 		}
 		// An issue merged into the milestone's release-candidate branch, by
 		// this run or an earlier one, is delivered: the issues it blocks go
-		// on from that branch, and it closes at promotion (J3b.2, J3b.9).
-		if state == "open" && b.Repo == m.ledger.Repo && m.inRC(b.Number, earlier) {
+		// on from that branch, and it closes at promotion (J3b.2, J3b.9). So is
+		// a closeout with no change that waits for its criteria (#84).
+		if state == "open" && b.Repo == m.ledger.Repo && (m.inRC(b.Number, earlier) || m.reported(b.Number, earlier)) {
 			continue
 		}
 		if state != "closed" {
@@ -435,6 +436,17 @@ func (m *milestoneRun) inRC(issue int, earlier earlierWork) bool {
 	}
 	_, ok := earlier.inRC[issue]
 	return ok
+}
+
+// reported tells whether issue is a docs or tests closeout that changed
+// nothing and left criteria not confirmed, in this run or an earlier one: its
+// issue stays open for their outcomes, with nothing left to deliver (#84).
+func (m *milestoneRun) reported(issue int, earlier earlierWork) bool {
+	if it := m.ledger.item(issue); it != nil {
+		return it.State == StateClosed && it.Criteria
+	}
+	r, ok := earlier.unconfirmed[issue]
+	return ok && r.PR == 0
 }
 
 // earlierWork reads what earlier runs left on the issues: the open pull
