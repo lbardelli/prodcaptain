@@ -5,7 +5,7 @@
 // snapshot's. Screens reach their host only through the api they are given
 // (ADR-017): the sidebar is its own root, in Sidebar.tsx.
 import { useEffect, useRef, useState } from 'react';
-import { Settings } from './Settings';
+import { CIMemo, CIMemory, emptyCIMemo, readAgain, Settings } from './Settings';
 import { SetupScreen } from './Setup';
 import { Home } from './Home';
 import { JourneyBuilder, JourneyReview, JourneysScreen, Navigate } from './Journeys';
@@ -51,6 +51,13 @@ export function App({ api }: { api: VsCodeApi }) {
   const [outcomes, setOutcomes] = useState<ReadonlyMap<number, boolean>>(new Map());
   // What each action that succeeded answered, by its id, for a screen that shows it (issue 81).
   const [results, setResults] = useState<ReadonlyMap<number, unknown>>(new Map());
+  // The same two maps as the message handler last left them, which it reads.
+  const outcomesNow = useRef<ReadonlyMap<number, boolean>>(new Map());
+  const resultsNow = useRef<ReadonlyMap<number, unknown>>(new Map());
+  // Settings' CI actions, kept here so they outlast Settings: a failed read or another screen unmounts it (issue 81).
+  const ciMemo = useRef<CIMemo>(emptyCIMemo());
+  const [, setCIVersion] = useState(0);
+  const ciChanged = () => setCIVersion((v) => v + 1);
   const [lists, setLists] = useState<ReadonlyMap<string, PickerList>>(new Map());
   const [start] = useState(firstId);
   const lastId = useRef(start);
@@ -89,6 +96,10 @@ export function App({ api }: { api: VsCodeApi }) {
       switch (m.type) {
         case 'snapshot': {
           keep(m.route);
+          if (m.route.screen === 'settings' && !m.envelope.error) {
+            readAgain(ciMemo.current, m.envelope.result as ConfigView, resultsNow.current, outcomesNow.current);
+            ciChanged();
+          }
           setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection, folders: m.folders, navigation: m.navigation });
           break;
         }
@@ -115,8 +126,8 @@ export function App({ api }: { api: VsCodeApi }) {
           setNotice(m.envelope.error ? errorText(m.envelope) : '');
           answered(m.id, !m.envelope.error);
           if (m.id !== undefined && !m.envelope.error) {
-            const id = m.id;
-            setResults((r) => new Map(r).set(id, m.envelope.result));
+            resultsNow.current = new Map(resultsNow.current).set(m.id, m.envelope.result);
+            setResults(resultsNow.current);
           }
           if (m.id !== undefined && starts.current.has(m.id)) {
             const started = starts.current.get(m.id)!;
@@ -146,7 +157,8 @@ export function App({ api }: { api: VsCodeApi }) {
     // An outcome without an id answers no action the webview can tell.
     const answered = (id: number | undefined, ok: boolean) => {
       if (id !== undefined) {
-        setOutcomes((o) => new Map(o).set(id, ok));
+        outcomesNow.current = new Map(outcomesNow.current).set(id, ok);
+        setOutcomes(outcomesNow.current);
       }
     };
     const listed = (kind: string, list: PickerList) => setLists((l) => new Map(l).set(kind, list));
@@ -214,6 +226,7 @@ export function App({ api }: { api: VsCodeApi }) {
       ) : (
         <ActionOutcomes.Provider value={outcomes}>
           <ActionResults.Provider value={results}>
+          <CIMemory.Provider value={{ memo: ciMemo.current, changed: ciChanged }}>
           <Pickers.Provider value={{ lists, ask }}>
             <Files.Provider value={files}>
               <Drafts.Provider value={draftsOf}>
@@ -235,6 +248,7 @@ export function App({ api }: { api: VsCodeApi }) {
               </Drafts.Provider>
             </Files.Provider>
           </Pickers.Provider>
+          </CIMemory.Provider>
           </ActionResults.Provider>
         </ActionOutcomes.Provider>
       )}

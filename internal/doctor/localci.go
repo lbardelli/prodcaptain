@@ -203,13 +203,21 @@ func SetupFor(ctx context.Context, e Env, p *profile.Profile, mode string) CISet
 		}
 	} else {
 		s.Steps = RepositorySteps(ctx, e, p)
-		// A repository with no workflow on pull_request gets GitHub-hosted CI as its fix, and no hosted_ci step; one whose workflows can't be read still gets it.
-		if !slices.ContainsFunc(s.Steps, func(st CIStep) bool { return st.ID == StepWorkflow && len(st.Action) > 0 }) && s.Repo != "" {
+		if !slices.ContainsFunc(s.Steps, noPullRequestWorkflow) && s.Repo != "" {
 			s.Steps = append(s.Steps, hostedCIStep(p))
 		}
 	}
 	s.Ready = !slices.ContainsFunc(s.Steps, func(st CIStep) bool { return st.Status == StepMissing || st.Status == StepWarning })
 	return s
+}
+
+// noPullRequestWorkflow reports whether st is the step of a repository with
+// no workflow on any pull-request event: Local CI has nothing to replace
+// there, so GitHub-hosted CI is its one fix, and no other step is given. A
+// workflow on another pull-request event keeps Local CI possible, with the
+// gate's text, and one that can't be read has no action.
+func noPullRequestWorkflow(st CIStep) bool {
+	return st.ID == StepWorkflow && len(st.Action) > 0 && !st.PullRequest
 }
 
 // SetupsFor is SetupFor for each project with the mode it is given, in the
@@ -335,7 +343,8 @@ func RepositorySteps(ctx context.Context, e Env, p *profile.Profile) []CIStep {
 			"%s run on pull requests on another event, whatever the mode", base, repo, strings.Join(others, ", "))
 		hosted.Fix = fmt.Sprintf("run the pull requests' checks in a workflow on pull_request, with the Local CI gate as %s shows, in a pull request into %s; or %s", guide, base, hosted.Fix)
 		hosted.PullRequest, hosted.Text = true, LocalCIGate
-		return []CIStep{hosted}
+		// Its fix keeps Local CI possible: the steps that don't read the workflows are read all the same, and its text is the gate.
+		steps = append(steps, hosted)
 	case len(workflows) == 0:
 		hosted.Message = fmt.Sprintf("no workflow on origin/%s runs on pull requests, so Local CI has no hosted job to replace in %s: "+
 			"GitHub-hosted CI already uses only the checks ProdCaptain runs on the Mac there", base, repo)
@@ -363,7 +372,7 @@ func RepositorySteps(ctx context.Context, e Env, p *profile.Profile) []CIStep {
 	}
 
 	// The gate counts only in a workflow that runs on pull requests: the text anywhere else gates nothing.
-	// Workflows that can't be read say nothing of it: the workflow step names that, and no gate step is given.
+	// Workflows that can't be read, or none on pull_request, say nothing of it: the workflow step names that, and no gate step is given.
 	var gated []string
 	for file, text := range workflows {
 		if strings.Contains(text, profile.LocalCIContext) {
@@ -372,7 +381,7 @@ func RepositorySteps(ctx context.Context, e Env, p *profile.Profile) []CIStep {
 	}
 	slices.Sort(gated)
 	switch {
-	case unread != nil:
+	case unread != nil || len(workflows) == 0:
 	case len(gated) == 0:
 		steps = append(steps, CIStep{
 			ID:     StepGate,

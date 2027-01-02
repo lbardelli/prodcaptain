@@ -24,11 +24,11 @@
 //
 // This project's Review setup opens the project's setup view, inside
 // Settings (J1.7, issue 350): Setup.tsx.
-import { createContext, useContext, useRef, useState } from 'react';
+import { createContext, useContext, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Host } from './App';
 import type { CIReport, CISetup, CIStep, Connection, ConfigProject, ConfigView, ValueSource } from './protocol';
-import { ActionOutcomes, ActionResults, ConfirmDialog, Send, Setting } from './parts';
+import { ActionResults, ConfirmDialog, Send, Setting } from './parts';
 
 type Scope = 'project' | 'all';
 
@@ -38,7 +38,7 @@ export function Settings({ view, send, host, connection }: { view: ConfigView; s
   // The project value All projects' Go to it leads to, which takes the focus.
   const [focus, setFocus] = useState<string>();
   const shown: Scope = project ? scope : 'all';
-  const answers = useCIAnswers(view, send);
+  const answers = useCIAnswers(send);
   return (
     <CIAnswers.Provider value={answers}>
       <div className="settings">
@@ -109,7 +109,7 @@ interface CIAnswersValue {
   setupOf: (read: CISetup) => CISetup;
   /** Each project an answer put on GitHub-hosted CI with something to say, such as a variable still set to local, with its newest answer while that says hosted. */
   hosted: CISetup[];
-  /** Whether a CI action is waiting for its answer: no other is sent until it comes, so no answer rests on a read the other's change made stale. */
+  /** Whether a CI action is waiting for its answer or for the read after it: no other is sent meanwhile (CIMemo.waiting). */
   busy: boolean;
 }
 
@@ -124,42 +124,70 @@ function setupsOf(answer: unknown): CISetup[] {
 }
 
 /**
- * The answers of the CI actions of Settings. A project shows its newest
- * answer, in the order the actions were sent, whatever scope sent it. An
- * answer holds until a later read of its project's setup, a snapshot's
- * local_ci that lists the project, comes in after it: the panel posts after an
- * action's outcome only a read that started once the action had finished. A
- * project the snapshot doesn't list keeps it. The CI actions go one at a
- * time: each reads GitHub and the settings that another could change.
+ * The CI actions Settings sent and what became of them. App keeps it, so it
+ * outlasts Settings itself: a failed read, or another screen, unmounts it.
  */
-function useCIAnswers(view: ConfigView, send: Send): CIAnswersValue {
-  const results = useContext(ActionResults);
-  const outcomes = useContext(ActionOutcomes);
-  // The last CI action sent, set as it is sent: a second one in the same moment sees it.
-  const last = useRef<number | undefined>(undefined);
-  const busy = last.current !== undefined && !outcomes.has(last.current);
-  // Every action sent: one still waiting for its answer never hides an earlier one's.
-  const [sent, setSent] = useState<number[]>([]);
-  const [choices, setChoices] = useState<Record<string, number>>({});
-  // Each answer a later read replaced, as action:project.
-  const [read, setRead] = useState<ReadonlySet<string>>(new Set());
-  // The snapshot the answers were last checked against: a new one replaces the answers it reads again.
-  const [seen, setSeen] = useState(view);
-  if (seen !== view) {
-    const listed = new Set((view.local_ci ?? []).map((s) => s.project));
-    const again = sent.flatMap((id) => setupsOf(results.get(id)).flatMap((s) => (listed.has(s.project) ? [`${id}:${s.project}`] : [])));
-    setSeen(view);
-    if (again.length > 0) {
-      setRead((r) => new Set([...r, ...again]));
+export interface CIMemo {
+  /** Every CI action sent: one still waiting for its answer never hides an earlier one's. */
+  sent: number[];
+  /** The last choice of the mode sent from each scope, by its key. */
+  choices: Record<string, number>;
+  /** Each answer a later read replaced, as action:project. */
+  read: Set<string>;
+  /** The last CI action sent. */
+  last?: number;
+  /**
+   * Whether the last CI action waits for its answer, or for the Settings read
+   * that follows it: no other is sent meanwhile, as each reads GitHub and the
+   * settings the other may change, and a choice of the mode is judged against
+   * the settings it left.
+   */
+  waiting: boolean;
+}
+
+export function emptyCIMemo(): CIMemo {
+  return { sent: [], choices: {}, read: new Set(), waiting: false };
+}
+
+/** The memo App keeps, and how to say it changed. */
+export const CIMemory = createContext<{ memo: CIMemo; changed: () => void }>({ memo: emptyCIMemo(), changed: () => undefined });
+
+/**
+ * A Settings read that came after the CI actions' answers: the panel posts
+ * after an action's outcome only a read that started once the action had
+ * finished. Each answer whose project its local_ci lists gives way to it, and
+ * the last action, once answered, waits no more.
+ */
+export function readAgain(memo: CIMemo, view: ConfigView, results: ReadonlyMap<number, unknown>, outcomes: ReadonlyMap<number, boolean>): void {
+  const listed = new Set((view.local_ci ?? []).map((s) => s.project));
+  for (const id of memo.sent) {
+    for (const s of setupsOf(results.get(id))) {
+      if (listed.has(s.project)) {
+        memo.read.add(`${id}:${s.project}`);
+      }
     }
   }
+  if (memo.last !== undefined && outcomes.has(memo.last)) {
+    memo.waiting = false;
+  }
+}
+
+/**
+ * The answers of the CI actions of Settings. A project shows its newest
+ * answer, in the order the actions were sent, whatever scope sent it, until a
+ * later read of its setup replaces it (readAgain). A project the read doesn't
+ * list keeps it. The CI actions go one at a time (CIMemo.waiting).
+ */
+function useCIAnswers(send: Send): CIAnswersValue {
+  const results = useContext(ActionResults);
+  const { memo, changed } = useContext(CIMemory);
   const answered = new Map<string, CISetup>();
   // The projects an answer put on GitHub-hosted CI with something to say: each keeps its card, with its newest answer, while that says hosted.
   const flagged = new Set<string>();
   // The newest answer first.
-  for (const id of [...sent].sort((a, b) => b - a)) {
+  for (const id of [...memo.sent].sort((a, b) => b - a)) {
     for (const s of setupsOf(results.get(id))) {
-      if (read.has(`${id}:${s.project}`)) {
+      if (memo.read.has(`${id}:${s.project}`)) {
         continue;
       }
       if (!answered.has(s.project)) {
@@ -171,12 +199,14 @@ function useCIAnswers(view: ConfigView, send: Send): CIAnswersValue {
     }
   }
   const act = (argv: string[]) => {
-    if (last.current !== undefined && !outcomes.has(last.current)) {
+    if (memo.waiting) {
       return undefined;
     }
     const id = send(argv);
-    last.current = id;
-    setSent((s) => [...s, id]);
+    memo.sent.push(id);
+    memo.last = id;
+    memo.waiting = true;
+    changed();
     return id;
   };
   return {
@@ -184,13 +214,14 @@ function useCIAnswers(view: ConfigView, send: Send): CIAnswersValue {
     choose: (key, argv) => {
       const id = act(argv);
       if (id !== undefined) {
-        setChoices((c) => ({ ...c, [key]: id }));
+        memo.choices[key] = id;
+        changed();
       }
     },
-    choices,
+    choices: memo.choices,
     setupOf: (r) => answered.get(r.project) ?? r,
     hosted: [...flagged].map((p) => answered.get(p)!).filter((s) => s.mode === 'hosted'),
-    busy,
+    busy: memo.waiting,
   };
 }
 

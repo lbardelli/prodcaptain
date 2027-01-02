@@ -353,15 +353,22 @@ func TestSetupForNamesEachStep(t *testing.T) {
 	}
 
 	// A workflow on another pull-request event runs its jobs whatever the mode: named, and hosted CI isn't said to use only the Mac's checks.
-	target := SetupFor(ctx, env, project("target", "on:\n  push:\n  pull_request_target:\n# pull_request\n", allowed), profile.CILocal)
-	if target.Ready || len(target.Steps) != 1 || target.Steps[0].ID != StepWorkflow || target.Steps[0].Status != StepMissing ||
-		!strings.Contains(target.Steps[0].Message, "no workflow on origin/main runs on pull_request") ||
-		!strings.Contains(target.Steps[0].Message, ".github/workflows/ci.yml run on pull requests on another event, whatever the mode") ||
-		strings.Contains(target.Steps[0].Message, "already uses only the checks") ||
-		!strings.Contains(target.Steps[0].Fix, "run the pull requests' checks in a workflow on pull_request") ||
-		!target.Steps[0].PullRequest || target.Steps[0].Text != LocalCIGate ||
-		!slices.Equal(target.Steps[0].Action, []string{"profile", "set", "ci.mode", "--profile=target", "--", "hosted"}) {
+	// Its fix keeps Local CI possible, so the steps that don't read the workflows come with it, each with its fix.
+	gh.On(t, "variable list --repo o/target", ghtest.Reply{Stdout: `[]`})
+	gh.On(t, "api --include repos/o/target/rules/branches/main", ghtest.Reply{Stdout: `[]`})
+	target := SetupFor(ctx, env, project("target", "on:\n  push:\n  pull_request_target:\n# pull_request\n", ""), profile.CILocal)
+	wf := steps(target)[StepWorkflow]
+	if target.Ready || wf.Status != StepMissing ||
+		!strings.Contains(wf.Message, "no workflow on origin/main runs on pull_request") ||
+		!strings.Contains(wf.Message, ".github/workflows/ci.yml run on pull requests on another event, whatever the mode") ||
+		strings.Contains(wf.Message, "already uses only the checks") ||
+		!strings.Contains(wf.Fix, "run the pull requests' checks in a workflow on pull_request") ||
+		!wf.PullRequest || wf.Text != LocalCIGate ||
+		!slices.Equal(wf.Action, []string{"profile", "set", "ci.mode", "--profile=target", "--", "hosted"}) {
 		t.Errorf("a repository whose only pull-request workflow is on pull_request_target: %+v; want the workflow step missing, naming the file, as a pull request with the gate's text, and not saying hosted CI uses only the Mac's checks", target)
+	}
+	if got := steps(target); got[StepVariable].Status != StepMissing || got[StepRequiredCheck].Status != StepNote || got[StepHostedCI].Status != StepWarning || len(got[StepGate].ID) != 0 {
+		t.Errorf("pull_request_target only, with the variable, the ruleset and hosted_ci missing: %+v; want each named with its fix, and no gate step beside the workflow step's", target)
 	}
 
 	back := SetupFor(ctx, env, project("back", gated, ""), profile.CIHosted)
