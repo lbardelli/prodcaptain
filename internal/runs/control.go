@@ -997,6 +997,34 @@ func Abandon(dir string) (AbandonResult, error) {
 	return result, errors.Join(err, releaseErr)
 }
 
+// Idle reads the status of the run in dir while it holds the run's lock, as
+// Status gives it when no driver runs the run, and then calls do with it
+// before it lets the lock go, so no driver starts the run meanwhile: a
+// milestone run cleans up after its child this way (#82). A run a driver
+// holds is Running, and do isn't called.
+func Idle(dir string, do func(Info) error) (Info, error) {
+	active, err := runlock.Acquire(dir)
+	if err != nil {
+		return Info{}, fmt.Errorf("lock the run: %w", err)
+	}
+	if active > 0 {
+		info, err := Status(dir)
+		info.Status = Running // its driver held the lock a moment ago
+		return info, err
+	}
+	defer runlock.Delete(dir)
+	run, err := ReadRun(dir)
+	if err != nil {
+		return Info{}, err
+	}
+	s, err := readSnapshot(dir)
+	if err != nil {
+		return Info{}, err
+	}
+	info := describe(run, dir, s)
+	return info, do(info)
+}
+
 // settle changes the status of a run no driver holds. It takes the run lock,
 // so no driver starts meanwhile, and checks under it that the run's status
 // still allows action, unless action is empty. It then ends the process

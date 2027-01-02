@@ -15,6 +15,7 @@ import (
 	"prodcaptain/internal/devices"
 	"prodcaptain/internal/devices/devicestest"
 	"prodcaptain/internal/engine/interactive"
+	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/lima"
 	"prodcaptain/internal/lima/limatest"
@@ -319,5 +320,113 @@ func TestStopDuringTheHandoff(t *testing.T) {
 	}
 	if got := w.vmStub.State(t); got != lima.StatusStopped {
 		t.Errorf("the VM is %q after the exit cleanup; want it stopped", got)
+	}
+}
+
+// childHoldsTheVM makes issue's child run, which a run before this one
+// started, hold the VM and the simulator, as its own, with status info: the
+// milestone run's own are stopped first.
+func (w *runtimeWorld) childHoldsTheVM(t *testing.T, issue int, info runs.Info) string {
+	t.Helper()
+	f := w.f
+	if err := errors.Join(lima.Cleanup(context.Background(), f.dir, io.Discard), devices.Cleanup(context.Background(), f.dir, io.Discard)); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := f.children.Start(f.dir, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.use(dir); err != nil {
+		t.Fatalf("the child's checks: %v", err)
+	}
+	f.children.mu.Lock()
+	info.ID = filepath.Base(dir)
+	f.children.status[dir] = info
+	f.children.mu.Unlock()
+	return dir
+}
+
+// TestRecordedOutcomeCleansUpAfterTheChild (R1-2): an issue whose outcome
+// is already recorded, as an earlier version recorded it with its child's
+// VM still running, is finished only once that VM is stopped: while it
+// can't be, the step fails with the resume; once limactl works, the resume
+// stops it and finishes the issue.
+func TestRecordedOutcomeCleansUpAfterTheChild(t *testing.T) {
+	w := newRuntimeWorld(t)
+	f := w.f
+	dir := w.childHoldsTheVM(t, 1, runs.Info{Status: runs.Completed})
+	led := f.ledger(t)
+	led.Repo, led.Milestone = "o/r", Milestone{Number: 6}
+	led.Items = append(led.Items, Item{Issue: 1, Title: "Issue 1", State: StateReady, Child: "child-1"})
+	f.setLedger(t, led)
+
+	w.breakLimactl(t, true)
+	res, it, err := w.call(t, context.Background(), 1)
+	if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "its run child-1, which delivers #1, started could not be stopped") ||
+		!strings.Contains(res.Outcome.Next, "`prodcaptain resume m-1`") {
+		t.Fatalf("#1, recorded ready with its run's VM running = %+v, %v; want failed, naming the resume", res.Outcome, err)
+	}
+	if it.Left {
+		t.Error("#1 left the worktree while its run's VM ran; want nothing done before it is stopped")
+	}
+	if got := w.vmStub.State(t); got != lima.StatusRunning {
+		t.Errorf("the VM is %q; want child-1's still running, as its cleanup failed", got)
+	}
+
+	w.breakLimactl(t, false)
+	res, it, err = w.call(t, context.Background(), 1)
+	if err != nil || res.Outcome.Status != steps.StatusOK || it.State != StateReady || !it.Left {
+		t.Fatalf("#1 resumed = %+v, %s, left %t, %v; want ok and ready, the worktree left", res.Outcome, it.State, it.Left, err)
+	}
+	if got := w.vmStub.State(t); got != lima.StatusStopped {
+		t.Errorf("the VM is %q after the resume; want it stopped", got)
+	}
+	for _, name := range []string{lima.RecordFile, devices.RecordFile} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("child-1's %s: %v; want it gone, with what it recorded stopped", name, err)
+		}
+	}
+}
+
+// TestAChildItsDriverRunsIsLeftAlone (R2-2): while a driver of the child
+// holds its run lock, as a resume of the child on its own does, the step
+// refuses with its next action, and neither reads the child as idle nor
+// stops what it runs; once that driver ends, the step stops what the child
+// left and drives it.
+func TestAChildItsDriverRunsIsLeftAlone(t *testing.T) {
+	w := newRuntimeWorld(t)
+	f := w.f
+	dir := w.childHoldsTheVM(t, 1, runs.Info{Status: runs.Interrupted})
+	led := f.ledger(t)
+	led.Repo, led.Milestone = "o/r", Milestone{Number: 6}
+	led.Items = append(led.Items, Item{Issue: 1, Title: "Issue 1", State: StateDelivering, Child: "child-1"})
+	f.setLedger(t, led)
+	var used []string
+	f.children.drive = w.useAndExit(t, &used, nil)
+
+	if active, err := runlock.Acquire(dir); err != nil || active != 0 {
+		t.Fatalf("hold child-1's run lock: %d, %v", active, err)
+	}
+	res, it, err := w.call(t, context.Background(), 1)
+	if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "runs in its own driver") {
+		t.Fatalf("#1 while its run's driver holds it = %+v, %v; want failed: it runs in its own driver", res.Outcome, err)
+	}
+	if got := w.vmStub.State(t); got != lima.StatusRunning {
+		t.Errorf("the VM is %q; want the running child's left running", got)
+	}
+	if _, found, err := lima.ReadRecord(dir); !found || err != nil {
+		t.Errorf("child-1's runtime.json: %t, %v; want it untouched", found, err)
+	}
+	if n := f.children.count(); n != 0 || it.State != StateDelivering {
+		t.Errorf("the child was driven %d times, #1 %s; want none, still in delivery", n, it.State)
+	}
+
+	runlock.Delete(dir) // its driver ends
+	res, it, err = w.call(t, context.Background(), 1)
+	if err != nil || res.Outcome.Status != steps.StatusOK || it.State != StateReady {
+		t.Fatalf("#1 once its driver ended = %+v, %s (%s), %v; want ok and ready", res.Outcome, it.State, it.Reason, err)
+	}
+	if want := "child-1"; strings.Join(used, " ") != want {
+		t.Errorf("the children that used the VM = %q, want %q: child-1 got it again once what it left was stopped", used, want)
 	}
 }

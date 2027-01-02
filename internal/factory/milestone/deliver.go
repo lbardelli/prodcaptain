@@ -75,6 +75,13 @@ func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 	}
 	m.keepAwake(ctx)
 	if it.State != StateDelivering {
+		// Its outcome is recorded, maybe by an earlier version that
+		// didn't clean up after the child first.
+		if dir := m.childDir(it); dir != "" {
+			if _, res, stop, err := m.idle(ctx, it, dir); stop || err != nil {
+				return res, err
+			}
+		}
 		return m.after(ctx, it)
 	}
 	budget, err := m.budget("quota_retries")
@@ -93,16 +100,8 @@ func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 	resumed := true // by the operator: the first drive continues the child as it is
 	var driveErr error
 	for {
-		info, err := m.children.Status(dir)
-		if err != nil {
-			return steps.Result{}, err
-		}
-		if info.Status == runs.Running {
-			return steps.Result{Outcome: steps.Failed(
-				fmt.Sprintf("the run %s, which delivers #%d, runs in its own driver", it.Child, it.Issue),
-				fmt.Sprintf("wait for it to end (`prodcaptain status %s`), then `%s`", it.Child, m.resume()))}, nil
-		}
-		if res, stop, err := m.release(ctx, it, dir); stop || err != nil {
+		info, res, stop, err := m.idle(ctx, it, dir)
+		if stop || err != nil {
 			return res, err
 		}
 		switch info.Status {
@@ -145,11 +144,48 @@ func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 	}
 }
 
+// childDir is the folder of the child run the ledger records for it; ""
+// when it records none, or the folder is gone.
+func (m *milestoneRun) childDir(it *Item) string {
+	if it.Child == "" {
+		return ""
+	}
+	home, ok := runs.HomeOf(m.in.RunDir)
+	if !ok {
+		return ""
+	}
+	dir, _ := runs.Find(home, it.Child)
+	return dir
+}
+
+// idle reads the status of the child run in dir under its run lock and,
+// when no driver runs it, releases what it and the milestone run left
+// (release) before it lets the lock go, so no driver of the child starts
+// meanwhile (R2-2). A child a driver runs is refused, and nothing is
+// touched. stop says the step ends with res, or err.
+func (m *milestoneRun) idle(ctx context.Context, it *Item, dir string) (info runs.Info, res steps.Result, stop bool, err error) {
+	info, err = m.children.Idle(dir, func(runs.Info) error {
+		var releaseErr error
+		res, stop, releaseErr = m.release(ctx, it, dir)
+		return releaseErr
+	})
+	if err != nil {
+		return info, steps.Result{}, true, err
+	}
+	if info.Status == runs.Running {
+		return info, steps.Result{Outcome: steps.Failed(
+			fmt.Sprintf("the run %s, which delivers #%d, runs in its own driver", it.Child, it.Issue),
+			fmt.Sprintf("wait for it to end (`prodcaptain status %s`), then `%s`", it.Child, m.resume()))}, true, nil
+	}
+	return info, res, stop, nil
+}
+
 // release stops what the milestone run itself started in the project's VM
 // and on its test devices, and what the child run in dir left there, as
 // their runtime.json and devices.json record them (#82). The run calls it
-// whenever the child isn't running: before it drives the child, and before
-// it acts on the child's status, so the next child never meets them.
+// whenever the child isn't running, under its run lock (idle): before it
+// drives the child, and before it acts on the child's status, a recorded
+// one included, so the next child never meets them.
 //
 // The round's checks may have started them, and a run uses only a VM or
 // device it started itself. One owner at a time keeps that rule: the child
@@ -399,12 +435,7 @@ func (m *milestoneRun) abandon(dir string) error {
 // once the worktree is left as leave leaves it, and a set-aside child is
 // abandoned: a step that stopped half-way finishes on resume.
 func (m *milestoneRun) after(ctx context.Context, it *Item) (steps.Result, error) {
-	dir := ""
-	if it.Child != "" {
-		if home, ok := runs.HomeOf(m.in.RunDir); ok {
-			dir, _ = runs.Find(home, it.Child)
-		}
-	}
+	dir := m.childDir(it)
 	if !it.Left {
 		if res, err := m.leave(ctx, it, dir); err != nil || res.Outcome.Status != steps.StatusOK {
 			return res, err
@@ -554,6 +585,11 @@ func (Runs) Drive(ctx context.Context, dir string) (runs.Info, error) {
 
 // Status is the child run's status.
 func (Runs) Status(dir string) (runs.Info, error) { return runs.Status(dir) }
+
+// Idle is runs.Idle.
+func (Runs) Idle(dir string, do func(runs.Info) error) (runs.Info, error) {
+	return runs.Idle(dir, do)
+}
 
 // Abandon abandons the child run in dir (runs.Abandon). It releases no
 // claim: the milestone run holds the worktree's, and only lent it.
