@@ -5,15 +5,15 @@
 // snapshot's. Screens reach their host only through the api they are given
 // (ADR-017): the sidebar is its own root, in Sidebar.tsx.
 import { useEffect, useRef, useState } from 'react';
-import { Settings } from './Settings';
+import { CIMemo, CIMemory, emptyCIMemo, readAgain, Settings } from './Settings';
 import { SetupScreen } from './Setup';
 import { Home } from './Home';
 import { JourneyBuilder, JourneyReview, JourneysScreen, Navigate } from './Journeys';
 import { ContractsReview, ContractsScreen } from './Contracts';
 import { Run } from './Run';
 import { StartRun } from './Start';
-import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, SetupView, StartRoute, ViewState, VsCodeApi } from './protocol';
-import { ActionOutcomes, Drafts, FileResult, Files, PickerList, Pickers, Send } from './parts';
+import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, SavedCI, SetupView, StartRoute, ViewState, VsCodeApi } from './protocol';
+import { ActionOutcomes, ActionResults, Drafts, FileResult, Files, PickerList, Pickers, Send } from './parts';
 import { useNarrow } from './narrow';
 
 /** What the screen draws: the latest snapshot, or why the latest read failed. */
@@ -48,14 +48,24 @@ export function App({ api }: { api: VsCodeApi }) {
   const [snapshot, setSnapshot] = useState<Shown>();
   const [notice, setNotice] = useState('');
   // Each answered action's outcome, by the id the webview gave it.
-  const [outcomes, setOutcomes] = useState<ReadonlyMap<number, boolean>>(new Map());
+  // Start a run's values, by workflow, kept with the route so they outlast
+  // another screen and a reload of the hidden panel (issue 189).
+  const kept = useRef<ViewState | undefined>(api.getState());
+  // Settings' CI actions, and their outcomes and answers, as the last webview left them (issue 81).
+  const saved = kept.current?.ci;
+  const [outcomes, setOutcomes] = useState<ReadonlyMap<number, boolean>>(() => new Map(Object.entries(saved?.outcomes ?? {}).map(([id, ok]) => [Number(id), ok])));
+  // What each action that succeeded answered, by its id, for a screen that shows it (issue 81).
+  const [results, setResults] = useState<ReadonlyMap<number, unknown>>(() => new Map(Object.entries(saved?.results ?? {}).map(([id, r]) => [Number(id), r])));
+  // The same two maps as the message handler last left them, which it reads.
+  const outcomesNow = useRef<ReadonlyMap<number, boolean>>(outcomes);
+  const resultsNow = useRef<ReadonlyMap<number, unknown>>(results);
+  // Settings' CI actions, kept here so they outlast Settings: a failed read, another screen or a reload unmounts it (issue 81).
+  const ciMemo = useRef<CIMemo>(saved ? { sent: saved.sent, choices: saved.choices, read: new Set(saved.read), last: saved.last, waiting: saved.waiting, restored: saved.waiting } : emptyCIMemo());
+  const [, setCIVersion] = useState(0);
   const [lists, setLists] = useState<ReadonlyMap<string, PickerList>>(new Map());
   const [start] = useState(firstId);
   const lastId = useRef(start);
   const narrow = useNarrow();
-  // Start a run's values, by workflow, kept with the route so they outlast
-  // another screen and a reload of the hidden panel (issue 189).
-  const kept = useRef<ViewState | undefined>(api.getState());
   const drafts = useRef<Record<string, Record<string, string>>>(kept.current?.drafts ?? {});
   // The hand-off each workflow's form last opened with, so it fills the form once.
   const handoffs = useRef<Record<string, string>>(kept.current?.handoffs ?? {});
@@ -76,9 +86,21 @@ export function App({ api }: { api: VsCodeApi }) {
         ...(Object.keys(handoffs.current).length > 0 ? { handoffs: handoffs.current } : {}),
         ...(starts.current.size > 0 ? { starts: Object.fromEntries(starts.current) } : {}),
         ...(opened.current !== undefined ? { opened: opened.current } : {}),
+        ...(ciMemo.current.sent.length > 0 ? { ci: savedCI() } : {}),
       };
       api.setState(kept.current);
     }
+  };
+
+  // What a reload keeps of Settings' CI actions.
+  const savedCI = (): SavedCI => {
+    const memo = ciMemo.current;
+    const of = <T,>(m: ReadonlyMap<number, T>) => Object.fromEntries(memo.sent.filter((id) => m.has(id)).map((id) => [String(id), m.get(id)!]));
+    return { sent: memo.sent, choices: memo.choices, read: [...memo.read], last: memo.last, waiting: memo.waiting, outcomes: of(outcomesNow.current), results: of(resultsNow.current) };
+  };
+  const ciChanged = () => {
+    setCIVersion((v) => v + 1);
+    keep();
   };
 
   useEffect(() => {
@@ -87,6 +109,16 @@ export function App({ api }: { api: VsCodeApi }) {
       switch (m.type) {
         case 'snapshot': {
           keep(m.route);
+          const memo = ciMemo.current;
+          // A CI action restored from an earlier load that the panel no longer runs or holds will never answer, as after a reload of the window: it waits no more.
+          if (memo.restored && memo.waiting && memo.last !== undefined && !outcomesNow.current.has(memo.last) && !(m.pending ?? []).includes(memo.last)) {
+            memo.waiting = false;
+            ciChanged();
+          }
+          if (m.route.screen === 'settings' && !m.envelope.error) {
+            readAgain(memo, m.envelope.result as ConfigView, resultsNow.current, outcomesNow.current);
+            ciChanged();
+          }
           setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection, folders: m.folders, navigation: m.navigation });
           break;
         }
@@ -112,6 +144,13 @@ export function App({ api }: { api: VsCodeApi }) {
         case 'result':
           setNotice(m.envelope.error ? errorText(m.envelope) : '');
           answered(m.id, !m.envelope.error);
+          if (m.id !== undefined && !m.envelope.error) {
+            resultsNow.current = new Map(resultsNow.current).set(m.id, m.envelope.result);
+            setResults(resultsNow.current);
+          }
+          if (m.id !== undefined && ciMemo.current.sent.includes(m.id)) {
+            keep();
+          }
           if (m.id !== undefined && starts.current.has(m.id)) {
             const started = starts.current.get(m.id)!;
             starts.current.delete(m.id);
@@ -130,17 +169,25 @@ export function App({ api }: { api: VsCodeApi }) {
         case 'failed':
           setNotice(m.message);
           answered(m.id, false);
+          if (m.id !== undefined && ciMemo.current.sent.includes(m.id)) {
+            keep();
+          }
           // A start that was refused or failed keeps its values.
           if (m.id !== undefined && starts.current.delete(m.id)) {
             keep();
           }
           break;
       }
+      // What the outcome needs is kept: the panel holds it no longer.
+      if ((m.type === 'result' || m.type === 'refused' || m.type === 'failed') && m.id !== undefined) {
+        api.postMessage({ type: 'received', id: m.id });
+      }
     };
     // An outcome without an id answers no action the webview can tell.
     const answered = (id: number | undefined, ok: boolean) => {
       if (id !== undefined) {
-        setOutcomes((o) => new Map(o).set(id, ok));
+        outcomesNow.current = new Map(outcomesNow.current).set(id, ok);
+        setOutcomes(outcomesNow.current);
       }
     };
     const listed = (kind: string, list: PickerList) => setLists((l) => new Map(l).set(kind, list));
@@ -207,6 +254,8 @@ export function App({ api }: { api: VsCodeApi }) {
         <Failure route={snapshot.route} text={snapshot.failure} host={host} />
       ) : (
         <ActionOutcomes.Provider value={outcomes}>
+          <ActionResults.Provider value={results}>
+          <CIMemory.Provider value={{ memo: ciMemo.current, changed: ciChanged }}>
           <Pickers.Provider value={{ lists, ask }}>
             <Files.Provider value={files}>
               <Drafts.Provider value={draftsOf}>
@@ -228,6 +277,8 @@ export function App({ api }: { api: VsCodeApi }) {
               </Drafts.Provider>
             </Files.Provider>
           </Pickers.Provider>
+          </CIMemory.Provider>
+          </ActionResults.Provider>
         </ActionOutcomes.Provider>
       )}
     </main>

@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { match, Refusal, request, Request, toArgv } from './commandTable';
-import { homeLacksFields, locate, Located, tooOld } from './binary';
+import { configLacksFields, homeLacksFields, locate, Located, tooOld } from './binary';
 import { coalesce } from './coalesce';
 import { Connection, PanelManager, startedScreen, VIEW_TYPE } from './panel';
 import { BULK_ACTIONS, BulkAction, HostCommand, isStartRoute, parseRoute, Route, Screen, StartRoute, TerminalSpec, terminalSpec, WebviewMessage } from './router';
@@ -379,14 +379,16 @@ class Shim implements Api {
   }
 
   /**
-   * Reads r. A Home that lacks a field the webview reads is refused, never
-   * drawn: its prodcaptain is older than this extension, though its Home failed,
-   * and so passed, when it was looked for.
+   * Reads r. A Home, or a Settings read, that lacks a field the webview reads
+   * is refused, never drawn: its prodcaptain is older than this extension,
+   * though its Home failed, and so passed, when it was looked for, or answers
+   * Home with every field and Settings without the Local CI notice (#81).
    */
   async read(r: Request): Promise<Envelope> {
     const runner = this.requireRunner();
     const env = await runner.run(r);
-    const old = r.spec.id === 'home' || r.spec.id === 'home-readiness' ? this.oldHome(runner, env) : undefined;
+    const lacks = r.spec.id === 'home' || r.spec.id === 'home-readiness' ? homeLacksFields : r.spec.id === 'config-get' ? configLacksFields : undefined;
+    const old = lacks ? this.oldHome(runner, env, lacks) : undefined;
     if (old) {
       throw new CommandFailure(old);
     }
@@ -394,11 +396,11 @@ class Shim implements Api {
   }
 
   /**
-   * The too-old message when env is a successful Home that lacks a field the
+   * The too-old message when env is a successful read that lacks a field the
    * webview reads; its fix is shown, once while it is on screen.
    */
-  private oldHome(runner: Runner, env: Envelope): string | undefined {
-    if (env.error || !homeLacksFields(env.result)) {
+  private oldHome(runner: Runner, env: Envelope, lacks: (result: unknown) => boolean = homeLacksFields): string | undefined {
+    if (env.error || !lacks(env.result)) {
       return undefined;
     }
     const message = tooOld(runner.binary, this.version);

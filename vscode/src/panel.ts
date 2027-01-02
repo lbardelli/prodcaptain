@@ -53,7 +53,7 @@ export interface PanelHost {
 
 /** What the shim posts to the webview. */
 export type PanelMessage =
-  | { type: 'snapshot'; route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; navigation?: number }
+  | { type: 'snapshot'; route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; navigation?: number; pending?: number[] }
   /** The route's read failed, so there is no snapshot of it to draw. */
   | { type: 'snapshot-failed'; route: Route; message: string }
   /** A picker's list, or why it could not be read. */
@@ -122,6 +122,12 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   private navigations = Date.now();
   /** The number of the snapshot request whose answer was posted last. */
   private postedRequest = 0;
+  /**
+   * The last snapshot request started before an action finished: its answer,
+   * and that of any earlier one, may predate the action, so it is never posted
+   * after the action's outcome.
+   */
+  private beforeAction = 0;
   /** How many snapshot requests have had their answer, posted or not. */
   private answered = 0;
   /**
@@ -140,10 +146,23 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
    */
   private undelivered: PanelMessage[] = [];
   /**
+   * The actions running now, by the id the webview gave them. A snapshot names
+   * them, with those whose outcome is held, so a webview that loaded again
+   * knows which of its actions will still answer.
+   */
+  private readonly acting = new Set<number>();
+  /**
    * Whether the webview has said it is ready since it last loaded. It loads
    * again each time the panel is shown, as it keeps no context when hidden.
    */
   private ready = false;
+  /**
+   * Counts the webview's loads: each attach and each hide starts one. A ready
+   * counts only for the load it came from, so a ready whose snapshot was still
+   * being read when the panel was hidden never lets an outcome through to the
+   * next load, which has no listener yet (#81).
+   */
+  private loads = 0;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -240,15 +259,31 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     }
     switch (msg.type) {
       case 'ready': {
+        const load = this.loads;
         await this.sendSnapshot();
+        if (load !== this.loads) {
+          // Hidden while it read: the outcomes stay held for the next load's ready.
+          return;
+        }
         this.ready = true;
-        const outcomes = this.undelivered;
-        this.undelivered = [];
+        // Every outcome this load has not said it received, in order: it may
+        // have gone to an earlier load that was not listening yet.
+        const outcomes = [...this.undelivered];
         for (const m of outcomes) {
-          await this.post(m);
+          if (load !== this.loads || !this.undelivered.includes(m)) {
+            continue;
+          }
+          await this.panel?.webview.postMessage(m);
+        }
+        // A read follows each outcome, as after an action: one held while the webview loaded gets it now.
+        if (outcomes.length > 0) {
+          await this.sendSnapshot();
         }
         return;
       }
+      case 'received':
+        this.undelivered = this.undelivered.filter((m) => !('id' in m) || m.id !== msg.id);
+        return;
       case 'navigate':
         this.route = msg.route;
         this.navigations++;
@@ -311,9 +346,15 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
           }
           this.starting.add(start);
         }
+        if (msg.id !== undefined) {
+          this.acting.add(msg.id);
+        }
         try {
           const from = this.route;
-          const envelope = await this.host.act(msg.request, msg.folder).finally(() => this.starting.delete(start ?? ''));
+          const envelope = await this.host.act(msg.request, msg.folder).finally(() => {
+            this.starting.delete(start ?? '');
+            this.beforeAction = this.snapshots;
+          });
           await this.post({ type: 'result', envelope, ...withId(msg.id) });
           // A deleted run has no screen left: a screen on it goes back to Home.
           if (msg.request.spec.id === 'delete' && !envelope.error) {
@@ -326,6 +367,8 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
           }
         } catch (e) {
           await this.post({ type: 'failed', message: (e as Error).message, ...withId(msg.id) });
+        } finally {
+          this.acting.delete(msg.id ?? NaN);
         }
         await this.sendSnapshot();
         return;
@@ -344,9 +387,11 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   private attach(panel: vscode.WebviewPanel): void {
     this.panel = panel;
     this.ready = false;
+    this.loads++;
     panel.onDidChangeViewState((e) => {
       if (!e.webviewPanel.visible) {
         this.ready = false;
+        this.loads++;
       }
     });
     panel.webview.html = pageHtml(panel.webview, this.extensionUri, 'panel');
@@ -365,7 +410,9 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   /**
    * Reads the current route and posts it. Reads can overlap (navigation,
    * actions, watch), and finish in any order: an answer is posted only when
-   * no later request has started, so an older read never replaces a newer one.
+   * no later request has started, so an older read never replaces a newer one,
+   * and only when it started after the last action finished, so a read from
+   * before an action never replaces what the action answered.
    */
   private async sendSnapshot(): Promise<void> {
     const n = ++this.snapshots;
@@ -391,12 +438,13 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         ...(connection ? { connection } : {}),
         ...(folders && folders.length > 1 ? { folders } : {}),
         ...(route.form ? { navigation: this.navigations } : {}),
+        ...this.pendingIds(),
       };
     } catch (e) {
       m = { type: 'snapshot-failed', route, message: (e as Error).message };
     }
     this.answered++;
-    if (n === this.snapshots) {
+    if (n === this.snapshots && n > this.beforeAction) {
       this.postedRequest = n;
       this.host.routed?.(route);
       await this.post(m);
@@ -411,14 +459,22 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     // An action's outcome counts as received only by a webview that said it
     // is ready: VS Code's true means only that the webview was live.
     const outcome = (m.type === 'result' || m.type === 'refused' || m.type === 'failed') && m.id !== undefined;
-    if (outcome && this.panel && !this.ready) {
+    if (outcome && this.panel) {
+      // Held until the webview says it received it: postMessage's true says
+      // only that it was posted, not that a listener had it (#81).
       this.hold(m);
-      return;
+      if (!this.ready) {
+        return;
+      }
     }
-    const delivered = await this.panel?.webview.postMessage(m);
-    if (outcome && delivered === false) {
-      this.hold(m);
-    }
+    await this.panel?.webview.postMessage(m);
+  }
+
+  /** The actions that will still answer: running, or answered while the webview couldn't take it. */
+  private pendingIds(): { pending?: number[] } {
+    const held = this.undelivered.flatMap((m) => ('id' in m && typeof m.id === 'number' ? [m.id] : []));
+    const pending = [...this.acting, ...held];
+    return pending.length > 0 ? { pending } : {};
   }
 
   private hold(m: PanelMessage): void {

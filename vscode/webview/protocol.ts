@@ -13,6 +13,8 @@ export type { BulkAction, Connection, Envelope, HostCommand, PanelMessage, Route
 /** What the webview posts to the shim, which checks it against its router. */
 export type WebviewMessage =
   | { type: 'ready' }
+  /** Says an action's outcome arrived and what it needs of it is kept: the panel posts it again to a later load until then (#81). */
+  | { type: 'received'; id: number }
   | { type: 'navigate'; route: Route }
   /** Asks for the list of the picker a view model's parameter names. */
   | { type: 'pick'; kind: string }
@@ -63,6 +65,19 @@ export interface ViewState {
   starts?: Record<string, string>;
   /** The navigation whose form the panel last opened: a reload doesn't open it again (issue 198). */
   opened?: number;
+  /** Settings' CI actions and what they answered, so a reload keeps them (issue 81). */
+  ci?: SavedCI;
+}
+
+/** Settings' CI actions as a reload keeps them: the memo, and each action's outcome and, when it succeeded, its answer. */
+export interface SavedCI {
+  sent: number[];
+  choices: Record<string, number>;
+  read: string[];
+  last?: number;
+  waiting: boolean;
+  outcomes: Record<string, boolean>;
+  results: Record<string, unknown>;
 }
 
 /** What the shim posts to the sidebar: the latest Home, or why there is none. */
@@ -668,6 +683,50 @@ export interface ConfigView {
   /** The open folder's project, whose values win over these (issue 272); absent without one, and no_project says why. */
   project?: ConfigProject;
   no_project?: string;
+  /** The CI setup of every project whose next run uses Local CI, read now, each ready or not (issue 81). */
+  local_ci?: CISetup[];
+  /** What the operator is told before turning Local CI on (issue 81). */
+  local_ci_notice?: string;
+}
+
+/**
+ * A project's CI setup for the mode its next run uses (J1.6, issue 81), as
+ * config get, config set, profile set and ci status give it. In Local CI it
+ * is ready only once every step but a note is done; on GitHub-hosted CI it
+ * is not ready while the repository is still set up for Local CI.
+ */
+export interface CISetup {
+  project: string;
+  repo?: string;
+  mode: 'hosted' | 'local';
+  ready: boolean;
+  steps: CIStep[];
+}
+
+/**
+ * One step of a CI setup: done, missing (a run on Local CI is refused),
+ * warning (the setup isn't ready) or note. action is the command that does
+ * it, when ProdCaptain can, with label its button's words; confirm, when it
+ * changes the repository on GitHub, names the repository and the change. A
+ * step that needs a pull request says so, with the text to add.
+ */
+export interface CIStep {
+  id: string;
+  status: 'done' | 'missing' | 'warning' | 'note';
+  message: string;
+  fix?: string;
+  action?: string[];
+  label?: string;
+  confirm?: { title: string; body: string; yes: string };
+  pull_request?: boolean;
+  text?: string;
+}
+
+/** What config set and profile set of ci.mode answer with (issue 81): the mode chosen, the notice, and each project it applies to. */
+export interface CIReport {
+  mode: 'hosted' | 'local';
+  notice?: string;
+  projects: CISetup[];
 }
 
 /**

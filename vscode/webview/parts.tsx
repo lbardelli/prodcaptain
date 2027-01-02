@@ -251,6 +251,9 @@ export function Check({ check, send }: { check: CheckResult; send: Send }) {
 /** The outcome of each action the shim has answered, by the action's id: whether it succeeded. */
 export const ActionOutcomes = createContext<ReadonlyMap<number, boolean>>(new Map());
 
+/** What each action that succeeded answered, by the action's id: the result of its envelope (issue 81). */
+export const ActionResults = createContext<ReadonlyMap<number, unknown>>(new Map());
+
 /**
  * One setting's editor: its value, and Save once it changes, which runs
  * command, by default `config set <key>`, with `-- <value>`. An empty value

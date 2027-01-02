@@ -30,7 +30,7 @@ supersedes: ADR-026 (in part: every hosted job on every pull request)
 - **Hosted** keeps ADR-026 as it is.
 - **Local.** A pull request from one of the repository's own branches, which only people with write access can push, runs none of the hosted jobs whose checks ProdCaptain ran on the Mac. The base branch's required check passes only on a passing local result for its exact head, which names the tree it tested and where it ran. A missing, stale or failed result blocks it, with a next action. Hosted jobs that check what the Mac doesn't, such as the workflow linters, still run.
 - **Trust comes from where the branch is, never from what its author wrote.** A pull request from a fork, or from any branch outside the repository, runs every hosted job, whatever its branch name, labels or text, and never a job on the operator's Mac.
-- **The operator sets the repository up once.** Changing the setting edits no repository setting. The user guide gives the one-time setup; `doctor` and preflight read whether it is done, and name what is missing before a run goes on.
+- **The operator sets the repository up once.** Changing the setting edits no repository setting. The user guide gives the one-time setup; `doctor` and preflight read whether it is done, and name what is missing before a run goes on. Choosing Local CI reads it at once, for each project the choice applies to, and Settings shows each as ready or not (#81). ProdCaptain offers to do a step it can: the Actions variable, which it sets only on a command the operator confirms, naming the repository and the change, never as a side effect of the setting; and `hosted_ci`, a local permission. The gate in the workflow stays a pull request the operator merges.
 
 <!-- prodcaptain:later local-ci-required-check -->
 - **The local result** is a commit status, `prodcaptain/local-ci`, on the pull request's head. A run that pinned `local` posts it right after each push, and review readiness posts it on a head the run certified but didn't push, such as a pull request it reviewed, then runs that head's failed workflow jobs again. It is only ever posted as `success`, only on a head whose required checks and secret scan all passed on its exact tree, and its description names where they ran (the operator's Mac), the tree and the run. Posting a status needs write access, which a fork's workflow token never has.
@@ -53,7 +53,7 @@ The rules are in [architecture, Settings and profiles](../architecture.md#settin
 
 - **Decide trust from a label, a branch name or the pull request's text:** its author controls them.
 - **A self-hosted runner on the Mac:** a stranger's pull request would run code on it (ADR-026).
-- **Let the setting change the repository's rules:** a local preference would silently change a repository-wide policy.
+- **Let the setting change the repository's rules:** a local preference would silently change a repository-wide policy. A separate command that changes one only once the operator confirms it, naming the repository and the change, is not silent (#81).
 - **Skip the whole workflow for trusted pull requests:** the required check would stay pending.
 
 ## Approval record

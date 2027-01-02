@@ -377,6 +377,54 @@ describe('extension against a real prodcaptain', function () {
     assert.deepEqual(posted.map((m) => m.type === 'snapshot' && m.route.screen), ['settings']);
   });
 
+  it("never posts, after an action's outcome, a read that started before the action finished", async () => {
+    const reads: ((e: Envelope) => void)[] = [];
+    let finish: (e: Envelope) => void = () => undefined;
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: () => new Promise<Envelope>((resolve) => reads.push(resolve)),
+      act: () => new Promise<Envelope>((resolve) => (finish = resolve)),
+      log: () => undefined,
+    });
+    // A webview takes its time to take a message: the action's outcome is still being posted when the earlier read ends.
+    const delivered: string[] = [];
+    let taken: () => void = () => undefined;
+    const fake = {
+      visible: true,
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'test',
+        asWebviewUri: (u: vscode.Uri) => u,
+        onDidReceiveMessage: () => ({ dispose: () => undefined }),
+        postMessage: (m: PanelMessage) => {
+          delivered.push(m.type === 'snapshot' ? `snapshot ${(m.envelope.result as { read?: string }).read}` : m.type);
+          return m.type === 'result' ? new Promise<boolean>((resolve) => (taken = () => resolve(true))) : Promise.resolve(true);
+        },
+      },
+      onDidChangeViewState: () => ({ dispose: () => undefined }),
+      onDidDispose: () => ({ dispose: () => undefined }),
+      dispose: () => undefined,
+    };
+    await p.deserializeWebviewPanel(fake as unknown as vscode.WebviewPanel, { route: { screen: 'settings' } });
+    const ready = p.handleMessage({ type: 'ready' });
+    await until(() => reads.length === 1);
+    reads[0]({ v: 1, result: { read: 'first' } });
+    await ready;
+    // A read of Settings is under way when the action starts, and ends while its outcome is being posted.
+    const before = p.handleMessage({ type: 'navigate', route: { screen: 'settings' } });
+    await until(() => reads.length === 2);
+    const action = p.handleMessage({ type: 'action', argv: ['stop', 'r1'], id: 1 });
+    finish({ v: 1, result: { id: 'r1' } });
+    await until(() => delivered.includes('result'));
+    reads[1]({ v: 1, result: { read: 'before' } });
+    await before;
+    taken();
+    await until(() => reads.length === 3);
+    reads[2]({ v: 1, result: { read: 'after' } });
+    await action;
+    assert.deepEqual(delivered, ['snapshot first', 'result', 'snapshot after']);
+  });
+
   it("answers each action with the id it carried: its result, its failure, or the router's refusal", async () => {
     const p = new PanelManager(vscode.Uri.file(process.cwd()), {
       read: () => Promise.resolve({ v: 1, result: {} }),
@@ -432,10 +480,13 @@ describe('extension against a real prodcaptain', function () {
     };
     const results = () => delivered.filter((m) => m.type === 'result').map((m) => (m.type === 'result' ? m.id : undefined));
     const start = (id: number) => p.handleMessage({ type: 'action', argv: ['run', 'feature-intake'], params: { goal: 'A goal' }, id });
+    // A listening webview says it received each outcome it had (#81).
+    const receive = (id: number) => p.handleMessage({ type: 'received', id });
     await p.deserializeWebviewPanel(fake as unknown as vscode.WebviewPanel, { route: { screen: 'start', workflow: 'feature-intake' } });
     await p.handleMessage({ type: 'ready' });
     await start(6);
     assert.deepEqual(results(), [6], 'a ready webview gets the outcome at once');
+    await receive(6);
 
     // Shown again, the webview is live but still loading: postMessage says
     // true, yet no listener has it. The outcome waits for its ready.
@@ -445,13 +496,15 @@ describe('extension against a real prodcaptain', function () {
     delivered.length = 0;
     await p.handleMessage({ type: 'ready' });
     assert.deepEqual(
-      delivered.map((m) => [m.type, 'id' in m ? m.id : undefined]),
+      delivered.map((m) => [m.type, 'id' in m ? m.id : undefined, m.type === 'snapshot' ? m.pending : undefined]),
       [
-        ['snapshot', undefined],
-        ['result', 7],
+        ['snapshot', undefined, [7]],
+        ['result', 7, undefined],
+        ['snapshot', undefined, [7]],
       ],
-      'the snapshot, then the outcome it missed',
+      'the snapshot naming the action still to answer, the outcome it missed, then the read that follows an outcome, still naming it until the webview says it received it (#81)',
     );
+    await receive(7);
 
     // Not delivered at all: VS Code dropped it, and the next load gets it.
     live = false;
@@ -460,10 +513,120 @@ describe('extension against a real prodcaptain', function () {
     delivered.length = 0;
     await p.handleMessage({ type: 'ready' });
     assert.deepEqual(results(), [8], 'an outcome VS Code dropped');
-    // Posted once: the next load does not get it again.
+    await receive(8);
+    // Once received, the next load does not get it again.
     delivered.length = 0;
     await p.handleMessage({ type: 'ready' });
     assert.deepEqual(results(), [], 'each outcome once');
+    assert.deepEqual(delivered.map((m) => m.type), ['snapshot'], 'with nothing held, one read');
+
+    // VS Code reloads a visible webview without hiding it (Developer: Reload
+    // Webviews): postMessage says true, yet the new load has no listener. The
+    // outcome it never said it received goes to that load's ready (#81).
+    await start(9);
+    assert.deepEqual(results(), [9], 'posted to the load VS Code is replacing');
+    delivered.length = 0;
+    await p.handleMessage({ type: 'ready' });
+    assert.deepEqual(results(), [9], 'posted again to the load that said ready');
+    assert.deepEqual(
+      delivered.filter((m) => m.type === 'snapshot').map((m) => (m.type === 'snapshot' ? m.pending : undefined)),
+      [[9], [9]],
+      'named as pending until received: the read after the replay, before the webview says so, still names it',
+    );
+    await receive(9);
+    delivered.length = 0;
+    await p.handleMessage({ type: 'ready' });
+    assert.deepEqual(results(), [], 'received, it is not posted again');
+  });
+
+  it('holds an outcome for the next load when the panel is hidden while a ready reads its snapshot (#81)', async () => {
+    let answer: (e: Envelope) => void = () => undefined;
+    let reads = 0;
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      // The second read, the ready's, waits until the test lets it finish.
+      read: () => (++reads === 2 ? new Promise<Envelope>((resolve) => (answer = resolve)) : Promise.resolve({ v: 1, result: {} })),
+      act: () => Promise.resolve({ v: 1, run_id: 'r5', result: { workflow: 'feature-intake' } }),
+      log: () => undefined,
+    });
+    let hidden: ((e: { webviewPanel: { visible: boolean } }) => void) | undefined;
+    const delivered: PanelMessage[] = [];
+    const fake = {
+      visible: true,
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'test',
+        asWebviewUri: (u: vscode.Uri) => u,
+        onDidReceiveMessage: () => ({ dispose: () => undefined }),
+        postMessage: (m: PanelMessage) => {
+          delivered.push(m);
+          return Promise.resolve(true);
+        },
+      },
+      onDidChangeViewState: (f: (e: { webviewPanel: { visible: boolean } }) => void) => {
+        hidden = f;
+        return { dispose: () => undefined };
+      },
+      onDidDispose: () => ({ dispose: () => undefined }),
+      dispose: () => undefined,
+    };
+    const results = () => delivered.filter((m) => m.type === 'result').map((m) => (m.type === 'result' ? m.id : undefined));
+    await p.deserializeWebviewPanel(fake as unknown as vscode.WebviewPanel, { route: { screen: 'start', workflow: 'feature-intake' } });
+    await p.handleMessage({ type: 'ready' });
+    // Hidden, then shown: that load says ready, and the panel is hidden again while it reads.
+    hidden?.({ webviewPanel: { visible: false } });
+    const stale = p.handleMessage({ type: 'ready' });
+    hidden?.({ webviewPanel: { visible: false } });
+    answer({ v: 1, result: {} });
+    await stale;
+    // The next load has no listener yet: an outcome now is held, not posted.
+    await p.handleMessage({ type: 'action', argv: ['run', 'feature-intake'], params: { goal: 'A goal' }, id: 5 });
+    assert.deepEqual(results(), [], 'nothing goes to a load that has not said ready');
+    await p.handleMessage({ type: 'ready' });
+    assert.deepEqual(results(), [5], 'the load that said ready gets it');
+    await p.handleMessage({ type: 'received', id: 5 });
+  });
+
+  it('names in each snapshot the actions that will still answer, so a webview that loaded again waits for them (#81)', async () => {
+    let finish: (e: Envelope) => void = () => undefined;
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: () => Promise.resolve({ v: 1, result: {} }),
+      act: () => new Promise<Envelope>((resolve) => (finish = resolve)),
+      log: () => undefined,
+    });
+    const delivered: PanelMessage[] = [];
+    const fake = {
+      visible: true,
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'test',
+        asWebviewUri: (u: vscode.Uri) => u,
+        onDidReceiveMessage: () => ({ dispose: () => undefined }),
+        postMessage: (m: PanelMessage) => {
+          delivered.push(m);
+          return Promise.resolve(true);
+        },
+      },
+      onDidChangeViewState: () => ({ dispose: () => undefined }),
+      onDidDispose: () => ({ dispose: () => undefined }),
+      dispose: () => undefined,
+    };
+    const pending = () => delivered.filter((m) => m.type === 'snapshot').map((m) => (m.type === 'snapshot' ? m.pending : undefined));
+    await p.deserializeWebviewPanel(fake as unknown as vscode.WebviewPanel, { route: { screen: 'settings' } });
+    await p.handleMessage({ type: 'ready' });
+    const acting = p.handleMessage({ type: 'action', argv: ['ci', 'variable', 'local', '--profile=sample', '--confirm=o/sample'], id: 4 });
+    delivered.length = 0;
+    await p.handleMessage({ type: 'ready' });
+    assert.deepEqual(pending(), [[4]], 'a load while the action runs is told it will answer');
+    delivered.length = 0;
+    finish({ v: 1, result: {} });
+    await acting;
+    assert.deepEqual(pending(), [[4]], 'answered, it is still named until the webview says it received it');
+    await p.handleMessage({ type: 'received', id: 4 });
+    delivered.length = 0;
+    await p.handleMessage({ type: 'navigate', route: { screen: 'settings' } });
+    assert.deepEqual(pending(), [undefined], 'received, it waits no more');
   });
 
   /**
@@ -1114,6 +1277,45 @@ describe('extension against a real prodcaptain', function () {
       assert.ok((drawn.type === 'snapshot' ? (drawn.envelope.result as { design_backlog?: unknown }) : {}).design_backlog);
       await until(() => a.sidebar.latest);
     }
+  });
+
+  it('refuses Settings from a prodcaptain whose config get has no Local CI notice, and offers the fix (#81)', async () => {
+    const a = await api();
+    await a.ready();
+    await idle(a);
+    const real = a.runner!;
+    const last = () => [...a.panel.posted].reverse().find((m) => (m.type === 'snapshot' || m.type === 'snapshot-failed') && m.route.screen === 'settings');
+    // A prodcaptain from before #81: its Home has every field, its Settings no notice.
+    const old = {
+      binary,
+      run: async (r: Parameters<typeof real.run>[0]) => {
+        const env = await real.run(r);
+        if (r.spec.id !== 'config-get' || env.error) {
+          return env;
+        }
+        const result = { ...(env.result as Record<string, unknown>) };
+        delete result.local_ci_notice;
+        return { ...env, result };
+      },
+    };
+    (a as unknown as { runner: unknown }).runner = old;
+    try {
+      a.panel.show({ screen: 'settings' });
+      const m = await until(() => {
+        const l = last();
+        return l?.type === 'snapshot-failed' && l.message.includes('older than this extension') ? l : undefined;
+      }, 30000, 'Settings to be refused');
+      assert.match(m.type === 'snapshot-failed' ? m.message : '', /Rebuild or update prodcaptain, then choose Find Again/);
+    } finally {
+      (a as unknown as { runner: unknown }).runner = real;
+    }
+    a.panel.show({ screen: 'home' });
+    a.panel.show({ screen: 'settings' });
+    const drawn = await until(() => {
+      const l = last();
+      return l?.type === 'snapshot' && l.envelope.error === undefined ? l : undefined;
+    }, 30000, 'Settings to be drawn from the current prodcaptain');
+    assert.equal(typeof (drawn.type === 'snapshot' ? (drawn.envelope.result as { local_ci_notice?: unknown }).local_ci_notice : undefined), 'string');
   });
 
   it('drops a Home read that a failed lookup of prodcaptain overtook', async () => {

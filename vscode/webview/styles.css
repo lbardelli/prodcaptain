@@ -292,6 +292,14 @@ input, select, textarea {
 .mark-warning { color: var(--pc-attention); }
 .mark-skipped { color: var(--pc-text-quiet); }
 .problem-message, .problem-fix { display: block; }
+/* Local CI setup in Settings (issue 81): each project ready or not, each step with its fix, a button or the text a pull request adds. */
+.ci-setups, .ci-report { display: grid; gap: var(--pc-space-3); margin-top: var(--pc-space-3); }
+.ci-setup.ci-not-ready { border-color: var(--pc-attention); }
+.ci-steps { display: grid; gap: var(--pc-space-2); margin-top: var(--pc-space-2); }
+.ci-step-status { font-weight: 700; }
+.ci-step-done .ci-step-status { color: var(--pc-text-quiet); }
+.ci-step-text { background: var(--pc-sunken); border: 1px solid var(--pc-line); border-radius: var(--pc-radius-button); padding: var(--pc-space-2); margin-top: var(--pc-space-1); }
+.ci-step-action { margin-top: var(--pc-space-1); display: block; }
 .drift { display: flex; align-items: center; gap: var(--pc-space-3); }
 .contracts-need { display: flex; align-items: center; gap: var(--pc-space-3); }
 

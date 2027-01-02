@@ -103,6 +103,14 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'setup-diagnose', parts: [lit('setup'), lit('--diagnose')] },
   { id: 'setup-stop', parts: [lit('setup'), lit('--stop')] },
   ...PERMISSIONS.map((p): CommandSpec => ({ id: `setup-allow-${p}-fix`, parts: [lit('setup'), lit(`--allow=${p}`), lit('--fix'), { kind: 'options', names: ['for'] }] })),
+  // Local CI's setup in Settings (J1.6, issue 81): allow hosted_ci for a project it lists, which changes nothing on GitHub.
+  { id: 'setup-allow-hosted_ci-profile', parts: [lit('setup'), lit('--allow=hosted_ci'), { kind: 'value', flag: '--profile', name: 'profile' }] },
+  // The repository's Actions variable PRODCAPTAIN_CI, set to local or deleted for hosted, once the operator confirms the
+  // change Settings names; --confirm names the repository, as Go requires (J1.6, issue 81).
+  {
+    id: 'ci-variable',
+    parts: [lit('ci'), lit('variable'), word('mode', ['local', 'hosted']), { kind: 'value', flag: '--profile', name: 'profile' }, { kind: 'value', flag: '--confirm', name: 'repo' }],
+  },
   // Home stops showing the newer-release warning Go names by key, until its words change (SEC-2).
   { id: 'dismiss-newer-release', parts: [lit('dismiss'), lit('newer-release'), word('key')] },
   { id: 'config-set', parts: [lit('config'), lit('set'), word('key'), { kind: 'rest', name: 'value' }] },
