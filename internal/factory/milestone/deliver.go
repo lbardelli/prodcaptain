@@ -3,7 +3,9 @@ package milestone
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"prodcaptain/internal/devices"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
@@ -19,6 +22,7 @@ import (
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/factory/secretscan"
+	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
@@ -55,6 +59,9 @@ func QuotaDelay(n int) time.Duration {
 //   - A cause that affects every issue (everyIssue) fails the step instead,
 //     and the run's resume goes on with the child.
 //   - An abandoned child skips its issue: the run goes on without it.
+//
+// Before each drive of the child, the run stops what it started itself in
+// the project's VM and on its test devices (release, #82).
 //
 // After each issue, the worktree is clean and at origin/<base>, detached
 // (leave). A resume of the milestone run resumes a child that may resume,
@@ -126,11 +133,34 @@ func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 			return m.childStopped(ctx, it, dir, info, driveErr)
 		}
 		resumed = false
+		if res, stop := m.release(it); stop {
+			return res, nil
+		}
 		_, driveErr = m.children.Drive(ctx, dir)
 		if ctx.Err() != nil {
 			return steps.Result{}, ctx.Err()
 		}
 	}
+}
+
+// release stops what the milestone run itself started in the project's VM
+// and on its test devices, as its runtime.json and devices.json record them,
+// before it drives its child (#82): the round's checks may have started
+// them, and a run uses only a VM or device it started itself. One owner at a
+// time keeps that rule: the child starts them again when a check needs them,
+// and its own driver stops them when it exits. What another run, a crashed
+// run or the operator started is never touched, and the child's run still
+// refuses it. A cleanup that fails stops the step, with its fix, before the
+// child runs into the refusal.
+func (m *milestoneRun) release(it *Item) (steps.Result, bool) {
+	ctx := context.Background() // a stop in the middle would leave the VM half stopped
+	err := errors.Join(lima.Cleanup(ctx, m.in.RunDir, io.Discard), devices.Cleanup(ctx, m.in.RunDir, io.Discard))
+	if err == nil {
+		return steps.Result{}, false
+	}
+	return steps.Result{Outcome: steps.Failed(
+		fmt.Sprintf("the project's VM or test devices that this run started could not be stopped before the run %s, which delivers #%d, needs them: %v", it.Child, it.Issue, err),
+		fmt.Sprintf("fix what the error names, or stop them as it says, then `%s`, which stops what is left before it goes on with #%d", m.resume(), it.Issue))}, true
 }
 
 // child is the folder of the child run that delivers it: the one the ledger
