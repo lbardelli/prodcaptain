@@ -61,6 +61,9 @@ type AgentInvocationResult struct {
 	// Quota is set when a crashed headless turn's adapter classified it as
 	// quota (E4).
 	Quota *model.Quota
+	// ModelRefused is set when a crashed headless turn's adapter found that
+	// its CLI refused the model, and the turn wasn't quota (#93).
+	ModelRefused *model.ModelRefusal
 	// Violation is set when a read-only step wrote to the worktree or ran
 	// with tools able to (P7): its failure is never a warning.
 	Violation bool
@@ -178,6 +181,11 @@ func InvokeAgent(input *AgentInvocation, runner ProcessRunner, fallbackLog Logge
 				} else {
 					result.Quota = &quota
 				}
+			}
+		}
+		if classifier, ok := input.Adapter.(agentcli.ModelRefusalClassifier); ok && result.Quota == nil && result.Crashed {
+			if evidence, refused := classifier.ClassifyModelRefusal(processResult.ExitCode, processResult.Stdout, processResult.Stderr); refused {
+				result.ModelRefused = &model.ModelRefusal{Model: input.Model, Evidence: evidence}
 			}
 		}
 	}

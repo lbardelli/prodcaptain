@@ -57,6 +57,9 @@ type Env struct {
 	// Content is the shipped content whose skills the skills check reads;
 	// nil is the binary's own.
 	Content fs.FS
+	// Roles are the roles a run start pins, which the models check reads in
+	// place of the profiles and the settings; nil under doctor.
+	Roles *RunRoles
 }
 
 // Problem is one thing wrong, with the one action that fixes it.
@@ -339,6 +342,7 @@ func newDefault() *Registry {
 	r.Add(Check{ID: NewerReleaseCheck, UsesHome: true, NotRun: newerReleaseNotRun, Run: checkNewerRelease})
 	r.Add(Check{ID: AccountsCheck, UsesHome: true, Run: checkAccounts})
 	r.Add(Check{ID: SignInCheck, UsesHome: true, Run: checkSignIns})
+	r.Add(Check{ID: ModelsCheck, UsesHome: true, Run: checkModels})
 	r.Add(Check{ID: NewProjectCheck, UsesHome: true, PrerequisiteOnly: true, Run: checkNewProject})
 	r.Add(Check{ID: "worktree.clean", RunOnly: true, Run: checkCleanWorktree})
 	r.Add(Check{ID: RequiredChecksCheck, RunOnly: true, Run: checkRequiredChecks})

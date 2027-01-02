@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/engine/stateio"
@@ -197,6 +198,9 @@ type fakeChildren struct {
 	abandoned []string
 	// drive, when set, is the status the child has after drive n (from 1).
 	drive func(ctx context.Context, dir string, n int) runs.Info
+	// repinned are the IDs of the children Repin found failed on a refused
+	// model, in order.
+	repinned []string
 }
 
 func (c *fakeChildren) Start(_ string, issue int) (string, error) {
@@ -262,6 +266,17 @@ func (c *fakeChildren) Abandon(dir string) error {
 	info.Status, info.Park = runs.Abandoned, nil
 	c.status[dir] = info
 	c.abandoned = append(c.abandoned, filepath.Base(dir))
+	return nil
+}
+
+// Repin records a child that failed on a model its CLI refused: Runs.Repin
+// pins its role as the milestone run does (TestRepinTakesTheMilestonePin).
+func (c *fakeChildren) Repin(_, dir string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.status[dir].ModelRefused != nil {
+		c.repinned = append(c.repinned, filepath.Base(dir))
+	}
 	return nil
 }
 
@@ -1603,6 +1618,102 @@ func TestEveryIssueCause(t *testing.T) {
 				t.Errorf("#12 %s, abandoned %q; want still delivering, the child kept", it.State, f.children.abandoned)
 			}
 		})
+	}
+}
+
+// TestModelRefusedStopsTheMilestone (#93): a child whose CLI refused a
+// role's model fails the step as a cause that affects every issue, since
+// every child is pinned to it: the child stays, not set aside nor abandoned,
+// and the next action is the milestone run's resume on another model. That
+// resume repins the child before it drives it, and goes on with it.
+func TestModelRefusedStopsTheMilestone(t *testing.T) {
+	f := newFixtureGH(t, "", nil)
+	f.picked(t)
+	refused := runs.Info{Status: runs.Failed, Step: "review", Reason: "agent_crash_after_repair (model_refused): the CLI refused gpt-5.6-terra, the model of the role reviewer",
+		Next: "prodcaptain resume child-12 --role reviewer --model <model>", ModelRefused: &model.ModelRefusal{Role: "reviewer", Model: "gpt-5.6-terra"}}
+	f.children.drive = func(_ context.Context, _ string, n int) runs.Info {
+		if n == 1 {
+			return refused
+		}
+		return runs.Info{Status: runs.Completed}
+	}
+	res, err := f.deliver(t, context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "`prodcaptain resume m-1 --role reviewer --model <model>`, with a model you choose: it goes on with #12's run, and every later issue's, on that model"
+	if res.Outcome.Status != steps.StatusFailed || res.Outcome.Next != want ||
+		!strings.Contains(res.Outcome.Reason, "its CLI refused gpt-5.6-terra, the model of the role reviewer, which every issue's run is pinned to") {
+		t.Fatalf("deliver = %+v; want failed, with next %q", res.Outcome, want)
+	}
+	if it := f.ledger(t).Items[0]; it.State != StateDelivering || len(f.children.abandoned) > 0 {
+		t.Errorf("#12 %s, abandoned %q; want still delivering, the child kept for its resume", it.State, f.children.abandoned)
+	}
+	// The next action, followed: the resume repins the child and goes on.
+	res, err = f.deliver(t, context.Background())
+	if err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("deliver after the resume = %+v, %v; want ok", res.Outcome, err)
+	}
+	if !slices.Equal(f.children.repinned, []string{"child-12"}) {
+		t.Errorf("repinned %q; want child-12, before its drive", f.children.repinned)
+	}
+}
+
+// TestRepinTakesTheMilestonePin (#93): a child that failed on a model its
+// CLI refused takes the milestone run's pin of that role, which the
+// operator's resume of the milestone run set, so its resume runs the new
+// model; a child that failed otherwise, or pinned alike, is left as it is.
+func TestRepinTakesTheMilestonePin(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	parent := filepath.Join(runs.RunsDir(home), "demo", "m-1")
+	child := filepath.Join(runs.RunsDir(home), "demo", "child-12")
+	writeRun(t, child, runs.Run{ID: "child-12", Workflow: ChildWorkflow, Project: "demo", Within: "m-1"})
+	pins := profile.Pins{Roles: map[string]config.RolePin{"reviewer": {Provider: "codex", Model: "gpt-5.6-terra"}}, Budgets: map[string]int{}, Changes: []profile.PinChange{}}
+	for _, dir := range []string{parent, child} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := profile.WritePins(dir, pins); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed := func(kind model.FailureKind, refused *model.ModelRefusal) {
+		t.Helper()
+		state := model.RunState{FailureKind: kind, Crashes: []model.CrashRecord{{ModelRefused: refused}}}
+		if err := stateio.WriteState(&state, child); err != nil {
+			t.Fatal(err)
+		}
+		if err := stateio.UpdateLifecycle(child, func(l *model.Lifecycle) { l.Status = model.StatusFailed }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reviewer := func() config.RolePin {
+		t.Helper()
+		p, err := profile.ReadPins(child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Effective().Roles["reviewer"]
+	}
+	// The operator's resume of the milestone run, on another model.
+	if err := profile.AppendPinChange(parent, profile.PinChange{Key: "roles.reviewer.model", To: "gpt-6.2-sol"}); err != nil {
+		t.Fatal(err)
+	}
+	failed(model.FailureInfrastructure, nil)
+	if err := (Runs{}).Repin(parent, child); err != nil || reviewer().Model != "gpt-5.6-terra" {
+		t.Errorf("a child that failed otherwise: %v, reviewer %+v; want it left as it is", err, reviewer())
+	}
+	failed(model.FailureModel, &model.ModelRefusal{Role: "reviewer", Model: "gpt-5.6-terra"})
+	if err := (Runs{}).Repin(parent, child); err != nil || reviewer() != (config.RolePin{Provider: "codex", Model: "gpt-6.2-sol"}) {
+		t.Fatalf("a child its CLI refused the model: %v, reviewer %+v; want gpt-6.2-sol", err, reviewer())
+	}
+	// Pinned alike now: nothing more is recorded.
+	if err := (Runs{}).Repin(parent, child); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := profile.ReadPins(child); len(p.Changes) != 1 {
+		t.Errorf("changes %+v; want the one repin", p.Changes)
 	}
 }
 

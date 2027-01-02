@@ -97,13 +97,13 @@ func TestWriteIndependenceFollowsThePins(t *testing.T) {
 		d.Reviewer.Model == nil || *d.Reviewer.Model != model || d.Challenger.Family != "anthropic" {
 		t.Errorf("independence.json = %+v, want independent: openai reviewer, anthropic challenger", d)
 	}
-	for _, c := range []profile.PinChange{
+	// Together, as resume records them: a Claude reviewer on gpt-5.5 is
+	// refused (#93).
+	if err := profile.AppendPinChanges(runDir, []profile.PinChange{
 		{Key: "roles.reviewer.provider", To: Claude},
 		{Key: "roles.reviewer.model", To: "claude-sonnet-5-5"},
-	} {
-		if err := profile.AppendPinChange(runDir, c); err != nil {
-			t.Fatal(err)
-		}
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if d := read(); d.Status != Reduced || d.Reviewer.CLI != Claude || d.Reviewer.Family != "anthropic" {
 		t.Errorf("independence.json after the resume = %+v, want reduced, with the reviewer on claude", d)

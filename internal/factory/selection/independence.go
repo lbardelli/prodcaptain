@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -25,28 +24,11 @@ const (
 )
 
 // UnknownFamily is the family of a model ID ModelFamily can't place.
-const UnknownFamily = "unknown"
-
-var oSeries = regexp.MustCompile(`^o[0-9]`)
+const UnknownFamily = profile.UnknownFamily
 
 // ModelFamily is the family of a model ID: anthropic, openai or google, or
-// UnknownFamily.
-func ModelFamily(model string) string {
-	m := strings.ToLower(model)
-	switch {
-	case m == "":
-		return UnknownFamily
-	case strings.Contains(m, "claude") || strings.HasPrefix(m, "opus") || strings.HasPrefix(m, "sonnet") ||
-		strings.HasPrefix(m, "haiku") || strings.HasPrefix(m, "fable"):
-		return "anthropic"
-	case strings.HasPrefix(m, "gpt") || oSeries.MatchString(m) ||
-		strings.Contains(m, "codex") || strings.HasPrefix(m, "chatgpt"):
-		return "openai"
-	case strings.HasPrefix(m, "gemini"):
-		return "google"
-	}
-	return UnknownFamily
-}
+// UnknownFamily, as profile.ModelFamily tells it.
+func ModelFamily(model string) string { return profile.ModelFamily(model) }
 
 // Side is one side of the review's independence: the role, the provider it
 // runs on, its model (nil when the run leaves it to the CLI) and that model's

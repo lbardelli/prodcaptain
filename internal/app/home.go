@@ -385,14 +385,16 @@ func (a *app) checkoutProfile(home string) (*profile.Profile, *doctor.Problem, e
 
 // homeWorkflows evaluates every workflow's prerequisites once, through the
 // registry run start uses, in the project's worktree, and with them the
-// newer-release check, which every run start runs too (SEC-2); with
-// withSignIns, the sign-in checks too, whose results it returns apart.
+// checks every run start runs too: the newer-release check (SEC-2), and the
+// roles' models (#93), which each workflow lists, so one a run start would
+// refuse is never Ready. With withSignIns, the sign-in checks too, whose
+// results it returns apart.
 func (a *app) homeWorkflows(home, worktree string, hasProject, withSignIns bool) ([]homeWorkflow, doctor.Result, []doctor.Result, error) {
 	list, err := runs.Workflows(a.env.content)
 	if err != nil {
 		return nil, doctor.Result{}, nil, err
 	}
-	ids := []string{doctor.NewerReleaseCheck}
+	ids := []string{doctor.NewerReleaseCheck, doctor.ModelsCheck}
 	if withSignIns {
 		ids = append(ids, signInChecks...)
 	}
@@ -419,7 +421,11 @@ func (a *app) homeWorkflows(home, worktree string, hasProject, withSignIns bool)
 	for _, w := range list {
 		// A setup workflow makes the profile, so it needs none to start.
 		hw := homeWorkflow{Workflow: w, Checks: []doctor.Result{}, Ready: hasProject || isSetup(w.Name), Actions: []action{}}
-		for _, id := range w.Prerequisites {
+		checks := w.Prerequisites
+		if !slices.Contains(checks, doctor.ModelsCheck) {
+			checks = append(slices.Clone(checks), doctor.ModelsCheck)
+		}
+		for _, id := range checks {
 			r := results[id]
 			hw.Checks = append(hw.Checks, r)
 			if r.Status == doctor.StatusProblem {
@@ -631,6 +637,8 @@ var readiness = map[string]struct{ label, start, mark string }{
 	// New project's prerequisite (J8.1): a checkout with a commit and no
 	// profile.
 	doctor.NewProjectCheck: {"This checkout is a new project", "Fix the checkout first", "Checkout not ready"},
+	// The roles' models, which every run start checks (#93).
+	doctor.ModelsCheck: {"Each role's model is one its provider offers", "Fix a role's model first", "Needs a model"},
 	// Every card of a workflow this build doesn't ship (unshippedCard): Feature
 	// intake's and the setup cards.
 	"workflow.shipped": {"This build ships the workflow", "Not in this build", "Not in this build"},

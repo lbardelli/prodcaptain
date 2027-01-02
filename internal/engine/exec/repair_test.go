@@ -360,9 +360,6 @@ func (quotaClaudeAdapter) ClassifyQuota(_ int, stdout, _ string) (model.Quota, b
 	return model.Quota{Structured: true, Evidence: "usage limit"}, strings.Contains(stdout, "usage limit")
 }
 
-// An inline repair agent that fails on quota ends the cycle at once with the
-// quota failure and its crash record; no further attempt runs, whatever
-// budget is left (ADR-008).
 // useQuotaClaudeAdapter makes Claude steps classify quota for the test.
 func useQuotaClaudeAdapter(t *testing.T) {
 	t.Helper()
@@ -377,41 +374,57 @@ func useQuotaClaudeAdapter(t *testing.T) {
 	t.Cleanup(func() { agentAdapter = original })
 }
 
+// An inline repair agent that fails on quota, or whose CLI refused its model
+// (#93), ends the cycle at once with that failure and its crash record; no
+// further attempt runs, whatever budget is left (ADR-008).
 func TestExecuteCheckStepInlineRepairStopsOnQuota(t *testing.T) {
 	useQuotaClaudeAdapter(t)
-	auditLog := &mockAuditLogger{}
-	ctx := makeCtx()
-	ctx.AuditLogger = auditLog
-	maxAttempts := 3
-	step := model.Step{
-		ID: "check", Command: "check-it",
-		Repair: &model.Repair{Prompt: "fix it", Agent: "implementor", Max: &maxAttempts},
-	}
-	runner := &mockRunner{results: []ProcessResult{
-		{ExitCode: 1, Stderr: "still broken"},
-		{Started: true, ExitCode: 1, Stdout: "usage limit"},
-		{Started: true, ExitCode: 0, Stdout: claudeUsageOutput("tried", 0)},
-		{ExitCode: 0},
-	}}
+	for _, tt := range []struct {
+		name   string
+		failed ProcessResult
+		kind   model.FailureKind
+	}{
+		{"quota", ProcessResult{Started: true, ExitCode: 1, Stdout: "usage limit"}, model.FailureQuota},
+		{"model refused", ProcessResult{Started: true, ExitCode: 1, Stderr: `[claude-code:unrecognized_model] {"model":"gpt-5.6-terra"}`}, model.FailureModel},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			auditLog := &mockAuditLogger{}
+			ctx := makeCtx()
+			ctx.AuditLogger = auditLog
+			maxAttempts := 3
+			step := model.Step{
+				ID: "check", Command: "check-it",
+				Repair: &model.Repair{Prompt: "fix it", Agent: "implementor", Max: &maxAttempts},
+			}
+			runner := &mockRunner{results: []ProcessResult{
+				{ExitCode: 1, Stderr: "still broken"},
+				tt.failed,
+				{Started: true, ExitCode: 0, Stdout: claudeUsageOutput("tried", 0)},
+				{ExitCode: 0},
+			}}
 
-	outcome, err := ExecuteCheckStep(&step, ctx, runner, &mockLogger{})
-	if err != nil || outcome != OutcomeFailed {
-		t.Fatalf("outcome = %q, err = %v; want failed", outcome, err)
-	}
-	if len(runner.calls) != 2 {
-		t.Fatalf("process runs = %d, want 2 (the check and one repair agent): %v", len(runner.calls), runner.calls)
-	}
-	if ctx.StepFailure.Kind != model.FailureQuota || ctx.StepFailure.Origin == nil || ctx.StepFailure.Origin.Quota == nil {
-		t.Fatalf("step failure = %+v, want quota with its crash record", ctx.StepFailure)
-	}
-	if ctx.RepairFrame == nil || ctx.RepairFrame.Phase != model.RepairPhaseFailed || ctx.LastFailure.RepairAttempts != 1 {
-		t.Fatalf("frame = %+v, last failure = %+v; want failed after 1 attempt", ctx.RepairFrame, ctx.LastFailure)
+			outcome, err := ExecuteCheckStep(&step, ctx, runner, &mockLogger{})
+			if err != nil || outcome != OutcomeFailed {
+				t.Fatalf("outcome = %q, err = %v; want failed", outcome, err)
+			}
+			if len(runner.calls) != 2 {
+				t.Fatalf("process runs = %d, want 2 (the check and one repair agent): %v", len(runner.calls), runner.calls)
+			}
+			origin := ctx.StepFailure.Origin
+			if ctx.StepFailure.Kind != tt.kind || origin == nil || (origin.Quota == nil) == (tt.kind == model.FailureQuota) || (origin.ModelRefused == nil) == (tt.kind == model.FailureModel) {
+				t.Fatalf("step failure = %+v, want %s with its crash record", ctx.StepFailure, tt.kind)
+			}
+			if ctx.RepairFrame == nil || ctx.RepairFrame.Phase != model.RepairPhaseFailed || ctx.LastFailure.RepairAttempts != 1 {
+				t.Fatalf("frame = %+v, last failure = %+v; want failed after 1 attempt", ctx.RepairFrame, ctx.LastFailure)
+			}
+		})
 	}
 }
 
 // A replayed step that fails on quota ends a rerun-form cycle at once, with
-// budget left, keeping the quota failure and its crash record; an
-// infrastructure crash still re-arms the next replay (ADR-008).
+// budget left, keeping the quota failure and its crash record; so does a
+// model the CLI refused (#93); an infrastructure crash still re-arms the next
+// replay (ADR-008).
 func TestAbsorbReplayFailureStopsOnQuota(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
@@ -420,12 +433,16 @@ func TestAbsorbReplayFailureStopsOnQuota(t *testing.T) {
 		kind  model.FailureKind
 	}{
 		{"quota", &model.Quota{Evidence: "usage limit"}, true, model.FailureQuota},
+		{"model refused", nil, true, model.FailureModel},
 		{"infrastructure", nil, false, model.FailureInfrastructure},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := makeCtx()
 			ctx.AuditLogger = &mockAuditLogger{}
 			record := model.CrashRecord{StepID: "act", Prefix: "[act]", Quota: tt.quota}
+			if tt.kind == model.FailureModel {
+				record.ModelRefused = &model.ModelRefusal{Role: "implementer", Model: "gpt-5.6-terra"}
+			}
 			ctx.Crashes.Add(&record)
 			ctx.StepFailure = model.CrashFailure(&record)
 			ctx.RepairFrame = &model.RepairFrame{CheckID: "check", Form: string(model.RepairRerun), Target: "act", Budget: 3, Phase: model.RepairPhaseReplaying}

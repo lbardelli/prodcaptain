@@ -1015,7 +1015,12 @@ func finalizeRun(rs *runState, result WorkflowResult) {
 			}
 			rs.log.Printf("\n%s\n", failureReason)
 		}
-		rs.log.Printf("\nto resume: prodcaptain resume %s\n", rs.sessionID)
+		if failureNext != "" && rs.ctx.StepFailure.Kind == model.FailureModel {
+			// Resuming on the same model would fail the same way (#93).
+			rs.log.Printf("\nto resume on another model: %s\n", failureNext)
+		} else {
+			rs.log.Printf("\nto resume: prodcaptain resume %s\n", rs.sessionID)
+		}
 	}
 
 	if rs.ctx.AuditLogger != nil {
@@ -1077,7 +1082,8 @@ func classifyRunFailure(rs *runState) (reason, next string) {
 				}
 			}
 		}
-		return exec.ClassifyCrash(rs.ctx.StepFailure.Origin, attempts), ""
+		origin := rs.ctx.StepFailure.Origin
+		return exec.ClassifyCrash(origin, attempts), exec.ModelRefusalNext(rs.sessionID, origin.ModelRefused)
 	}
 	if rs.ctx.LastFailure == nil {
 		return "", ""

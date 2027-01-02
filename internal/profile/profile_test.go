@@ -1123,3 +1123,156 @@ func TestSetProjectGitHubProject(t *testing.T) {
 		t.Errorf("project still set after removing its owner: %s", p.Doc)
 	}
 }
+
+// #93: a model's provider is told from its ID when its family is clearly
+// one provider's, and not otherwise.
+func TestModelProvider(t *testing.T) {
+	t.Parallel()
+	for id, want := range map[string]string{
+		"claude-opus-5-5": "claude", "Claude-Sonnet-5-5": "claude", "opus": "claude", "sonnet[1m]": "claude", "haiku": "claude", "fable": "claude", "opusplan": "claude",
+		"gpt-5.6-terra": "codex", "GPT-6.2-sol": "codex", "codex-auto-review": "codex", "o3": "codex", "o4-mini": "codex",
+		"": "", "my-model": "", "gemini-3-pro": "", "ollama/llama3": "", "o": "", "omni": "",
+	} {
+		if got := ModelProvider(id); got != want {
+			t.Errorf("ModelProvider(%q) = %q; want %q", id, got, want)
+		}
+	}
+}
+
+// #93: a role whose model clearly belongs to another provider is refused,
+// also when no model list names it: a Claude role given a GPT model merged
+// from two layers, when the run is resolved, and by config set and profile
+// set for the project they affect, with nothing written. A model whose
+// provider can't be told is taken. Setting the role a model of its own
+// provider, or none, clears the refusal.
+func TestRoleModelOfAnotherProvider(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	const doc = `{"version": 1, "id": "sample", "worktree": "/w", "lifecycle": "inception", "context": {"docs": [{"role": "brief", "path": "docs/brief.md"}]},
+		"checks": [{"id": "test", "command": "make test", "required": true, "timeout_s": 60, "not_applicable_reason": null}],
+		"roles": {"reviewer": {"cli": "claude"}}, "doc_triage_max_items": 20}`
+	writeProfile(t, home, "sample", doc)
+	p, err := Load(home, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := Layer{Roles: map[string]Role{"reviewer": {Model: "gpt-5.6-terra"}}}
+	var me *ModelError
+	if _, err := Resolve(Layer{}, p.Layer, settings); !errors.As(err, &me) || *me != (ModelError{Role: "reviewer", Model: "gpt-5.6-terra", Of: "codex", Runs: "claude"}) ||
+		err.Error() != "roles.reviewer.model: gpt-5.6-terra is a codex model, and the role runs claude" {
+		t.Errorf("a Claude reviewer with gpt-5.6-terra from the settings resolves, %v; want the ModelError that names the role, model and providers", err)
+	}
+	if _, _, err := Explain(p.Layer, settings); !errors.As(err, &me) {
+		t.Errorf("Explain gives %v; want the same refusal", err)
+	}
+	if _, err := Resolve(Layer{}, p.Layer, Layer{Roles: map[string]Role{"reviewer": {Model: "my-model"}}}); err != nil {
+		t.Errorf("a model whose provider can't be told is refused: %v", err)
+	}
+	if _, err := Resolve(Layer{}, p.Layer, Layer{Models: map[string][]Model{"claude": {{ID: "gpt-proxy"}}}, Roles: map[string]Role{"reviewer": {Model: "gpt-proxy"}}}); err != nil {
+		t.Errorf("a model listed for the role's provider is refused: %v", err)
+	}
+
+	// config set refuses it for the project whose reviewer runs Claude, and
+	// writes nothing.
+	if err := Set(home, "roles.reviewer.model", "gpt-5.6-terra"); err == nil || !strings.Contains(err.Error(), "project sample: roles.reviewer.model: gpt-5.6-terra is a codex model, and the role runs claude") {
+		t.Errorf("config set of a GPT model for the reviewer: %v; want a refusal naming project sample", err)
+	}
+	if _, err := os.Stat(settingsPath(home)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the refused config set wrote the settings: %v", err)
+	}
+	if err := SetProject(home, p, "roles.reviewer.model", "o3"); err == nil || !strings.Contains(err.Error(), "o3 is a codex model, and the role runs claude") {
+		t.Errorf("profile set of o3 for a Claude reviewer: %v; want a refusal", err)
+	}
+	if data, err := os.ReadFile(p.Path); err != nil || string(data) != doc {
+		t.Errorf("after the refused profile set, the profile is %q (%v); want it unchanged", data, err)
+	}
+
+	// The fixes: a Claude model, or an empty value for Claude's default.
+	for _, model := range []string{"claude-opus-5-5", ""} {
+		if err := SetProject(home, p, "roles.reviewer.model", model); err != nil {
+			t.Errorf("profile set roles.reviewer.model %q: %v", model, err)
+		}
+	}
+	if err := SetProject(home, p, "roles.reviewer.cli", "codex"); err != nil {
+		t.Errorf("profile set roles.reviewer.cli codex: %v", err)
+	}
+	if err := Set(home, "roles.reviewer.model", "gpt-6.2-sol"); err != nil {
+		t.Errorf("config set of a GPT model once the project's reviewer runs Codex: %v", err)
+	}
+	// profile set refuses the CLI that would run the settings' GPT model.
+	before, err := os.ReadFile(p.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetProject(home, p, "roles.reviewer.cli", "claude"); err == nil || !strings.Contains(err.Error(), "gpt-6.2-sol is a codex model, and the role runs claude") {
+		t.Errorf("profile set of Claude for a reviewer the settings give gpt-6.2-sol: %v; want a refusal", err)
+	}
+	if data, err := os.ReadFile(p.Path); err != nil || string(data) != string(before) {
+		t.Errorf("after the refused profile set, the profile is %q (%v); want it unchanged", data, err)
+	}
+}
+
+// R1-6: a model list's change that gives a project's role a model of another
+// provider is refused, naming the project, and writes nothing.
+func TestModelListEditRefusedForAProject(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeProfile(t, home, "sample", `{"version": 1, "id": "sample", "worktree": "/w", "lifecycle": "inception", "context": {"docs": [{"role": "brief", "path": "docs/brief.md"}]},
+		"checks": [{"id": "test", "command": "make test", "required": true, "timeout_s": 60, "not_applicable_reason": null}],
+		"roles": {"implementer": {"model": "house-model"}}, "doc_triage_max_items": 20}`)
+	if err := Set(home, "models.codex.house-model.label", "House"); err == nil ||
+		!strings.Contains(err.Error(), "project sample: roles.implementer.model: house-model is a codex model, and the role runs claude") {
+		t.Errorf("listing the Claude implementer's house-model for codex: %v; want a refusal naming project sample", err)
+	}
+	if _, err := os.Stat(settingsPath(home)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the refused config set wrote the settings: %v", err)
+	}
+	// Listed for the role's own provider, it is taken.
+	if err := Set(home, "models.claude.house-model.label", "House"); err != nil {
+		t.Errorf("listing house-model for claude: %v", err)
+	}
+}
+
+// R1-7: with two roles of a layer on another provider's model, each fix
+// doctor and run print is taken on its own, while the other still waits; a
+// write that gives a role such a model is still refused.
+func TestModelFixesTakenOneAtATime(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	const doc = `{"version": 1, "id": "sample", "worktree": "/w", "lifecycle": "inception", "context": {"docs": [{"role": "brief", "path": "docs/brief.md"}]},
+		"checks": [{"id": "test", "command": "make test", "required": true, "timeout_s": 60, "not_applicable_reason": null}],
+		"roles": {"implementer": {"model": "gpt-6.2-sol"}, "verifier": {"model": "o3"}}, "doc_triage_max_items": 20}`
+	writeProfile(t, home, "sample", doc)
+	p, err := Load(home, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetProject(home, p, "roles.designer.model", "o4-mini"); err == nil || !strings.Contains(err.Error(), "roles.designer.model: o4-mini is a codex model") {
+		t.Errorf("profile set of o4-mini for the designer: %v; want it refused", err)
+	}
+	for _, role := range []string{"implementer", "verifier"} {
+		if err := SetProject(home, p, "roles."+role+".model", "claude-opus-5-5"); err != nil {
+			t.Fatalf("profile set roles.%s.model claude-opus-5-5, the fix doctor prints: %v", role, err)
+		}
+	}
+	if _, err := Resolve(Layer{}, p.Layer, Layer{}); err != nil {
+		t.Errorf("after both fixes: %v; want the project to resolve", err)
+	}
+
+	// The same in the settings.
+	writeSettings := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(settingsPath(home), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSettings(`{"roles": {"implementer": {"model": "gpt-6.2-sol"}, "designer": {"model": "o3"}}}`)
+	if err := Set(home, "roles.verifier.model", "o4-mini"); err == nil {
+		t.Error("config set of o4-mini for the verifier is taken; want it refused")
+	}
+	for _, role := range []string{"implementer", "designer"} {
+		if err := Set(home, "roles."+role+".model", ""); err != nil {
+			t.Fatalf("config set roles.%s.model \"\", the fix doctor prints: %v", role, err)
+		}
+	}
+}

@@ -150,7 +150,9 @@ echo '{"type":"result","subtype":"success","result":"done"}'
 // It records its launches and sign-in status checks in $stub/launches, as
 // claudeStub does, with CODEX_HOME as the account. An interactive session,
 // with --no-alt-screen, runs $stub/codex-work.sh, ends the step as its prompt
-// says, and runs the notify command its -c notify names.
+// says, and runs the notify command its -c notify names. debug models, which
+// every run start asks (#93), lists the model these tests pin to Codex, and
+// is no launch.
 const codexStub = `#!/bin/sh
 stub=%s
 # As codex does, a -c setting may come before the subcommand.
@@ -158,6 +160,7 @@ first=$1; [ "$first" = -c ] && first=$3
 case "$first" in
 --version) echo 'codex-cli 0.177.4'; exit ;;
 login) printf 'status codex\naccount %%s\n%%s' "${CODEX_HOME-unset}" %s >> "$stub/launches"; echo 'Logged in using ChatGPT'; exit ;;
+debug) echo '{"models":[{"slug":"gpt-5.2-codex","visibility":"list"}]}'; exit ;;
 esac
 { echo 'launch codex'; printf '%%s\n' "$@"; printf 'account %%s\n%%s' "${CODEX_HOME-unset}" %s; } >> "$stub/launches"
 args=$(printf '%%s\n' "$@")

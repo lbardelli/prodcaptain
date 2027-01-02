@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -100,9 +101,66 @@ func Listed(models map[string][]Model, provider, id string) (Model, bool) {
 	return models[provider][i], true
 }
 
-// checkModel refuses a role's model that the lists give another provider, and
-// an effort its listed model doesn't support. A model no list names is the
-// CLI's to accept or refuse.
+// UnknownFamily is the family of a model ID ModelFamily can't place.
+const UnknownFamily = "unknown"
+
+var oSeries = regexp.MustCompile(`^o[0-9]`)
+
+// ModelFamily is the family of a model ID: anthropic, openai or google, or
+// UnknownFamily. Review independence compares it, and ModelProvider tells a
+// model's provider from it.
+func ModelFamily(model string) string {
+	m := strings.ToLower(model)
+	switch {
+	case m == "":
+		return UnknownFamily
+	case strings.Contains(m, "claude") || strings.HasPrefix(m, "opus") || strings.HasPrefix(m, "sonnet") ||
+		strings.HasPrefix(m, "haiku") || strings.HasPrefix(m, "fable"):
+		return "anthropic"
+	case strings.HasPrefix(m, "gpt") || oSeries.MatchString(m) ||
+		strings.Contains(m, "codex") || strings.HasPrefix(m, "chatgpt"):
+		return "openai"
+	case strings.HasPrefix(m, "gemini"):
+		return "google"
+	}
+	return UnknownFamily
+}
+
+// ModelProvider is the provider whose models the ID clearly names (#93), as
+// its family tells: claude for an Anthropic model, such as claude-opus-5-5
+// or sonnet, and codex for an OpenAI one, such as gpt-6.2-sol or o3. It is
+// "" for any other ID, whose provider can't be told.
+func ModelProvider(id string) string {
+	switch ModelFamily(id) {
+	case "anthropic":
+		return "claude"
+	case "openai":
+		return "codex"
+	}
+	return ""
+}
+
+// ModelError is a role whose model belongs to another provider than the one
+// the role runs: the lists name it under that provider, or its ID does.
+type ModelError struct {
+	Role, Model string
+	// Of is the provider the model belongs to, and Runs the one the role runs.
+	Of, Runs string
+}
+
+func (e *ModelError) Error() string {
+	return fmt.Sprintf("roles.%s.model: %s is a %s model, and the role runs %s", e.Role, e.Model, e.Of, e.Runs)
+}
+
+// CheckRole is checkModel for one role of a merged layer's.
+func CheckRole(models map[string][]Model, name string, r Role) error {
+	return checkModel(models, name, r.CLI, r.Model, r.Effort)
+}
+
+// checkModel refuses a role's model that belongs to another provider, as the
+// lists say or, when no list names it, as its ID tells (ModelProvider), and
+// an effort its listed model doesn't support. Any other model is the CLI's to
+// accept or refuse. A model listed under the role's provider is taken.
 func checkModel(models map[string][]Model, role, provider, model, effort string) error {
 	if model == "" {
 		return nil
@@ -111,8 +169,11 @@ func checkModel(models map[string][]Model, role, provider, model, effort string)
 	if !listed {
 		for _, other := range slices.Sorted(maps.Keys(models)) {
 			if _, ok := Listed(models, other, model); ok && other != provider {
-				return fmt.Errorf("roles.%s.model: %s is a %s model, and the role runs %s", role, model, other, provider)
+				return &ModelError{Role: role, Model: model, Of: other, Runs: provider}
 			}
+		}
+		if of := ModelProvider(model); of != "" && of != provider {
+			return &ModelError{Role: role, Model: model, Of: of, Runs: provider}
 		}
 		return nil
 	}
