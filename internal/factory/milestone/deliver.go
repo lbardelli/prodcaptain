@@ -3,7 +3,10 @@ package milestone
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"prodcaptain/internal/devices"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
@@ -19,6 +23,7 @@ import (
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/factory/secretscan"
+	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
@@ -56,6 +61,11 @@ func QuotaDelay(n int) time.Duration {
 //     and the run's resume goes on with the child.
 //   - An abandoned child skips its issue: the run goes on without it.
 //
+// Before each drive of the child, and before it acts on the child's status,
+// the run stops what it started itself, and what the child left, in the
+// project's VM and on its test devices (release, #82); and first, what the
+// children of its other issues still record there (earlier).
+//
 // After each issue, the worktree is clean and at origin/<base>, detached
 // (leave). A resume of the milestone run resumes a child that may resume,
 // whatever stopped it: the operator's resume is the child's. With: issue.
@@ -66,7 +76,17 @@ func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	m.keepAwake(ctx)
+	if res, stop, err := m.earlier(ctx, it); stop || err != nil {
+		return res, err
+	}
 	if it.State != StateDelivering {
+		// Its outcome is recorded, maybe by an earlier version that
+		// didn't clean up after the child first.
+		if dir := m.childDir(it); dir != "" {
+			if _, res, stop, err := m.idle(ctx, it, dir); stop || err != nil {
+				return res, err
+			}
+		}
 		return m.after(ctx, it)
 	}
 	budget, err := m.budget("quota_retries")
@@ -85,9 +105,9 @@ func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 	resumed := true // by the operator: the first drive continues the child as it is
 	var driveErr error
 	for {
-		info, err := m.children.Status(dir)
-		if err != nil {
-			return steps.Result{}, err
+		info, res, stop, err := m.idle(ctx, it, dir)
+		if stop || err != nil {
+			return res, err
 		}
 		switch info.Status {
 		case runs.Completed:
@@ -98,10 +118,6 @@ func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 				return steps.Result{}, err
 			}
 			return m.after(ctx, it)
-		case runs.Running:
-			return steps.Result{Outcome: steps.Failed(
-				fmt.Sprintf("the run %s, which delivers #%d, runs in its own driver", it.Child, it.Issue),
-				fmt.Sprintf("wait for it to end (`prodcaptain status %s`), then `%s`", it.Child, m.resume()))}, nil
 		}
 		if ctx.Err() != nil {
 			return steps.Result{}, ctx.Err()
@@ -131,6 +147,110 @@ func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 			return steps.Result{}, ctx.Err()
 		}
 	}
+}
+
+// childDir is the folder of the child run the ledger records for it; ""
+// when it records none, or the folder is gone.
+func (m *milestoneRun) childDir(it *Item) string {
+	if it.Child == "" {
+		return ""
+	}
+	home, ok := runs.HomeOf(m.in.RunDir)
+	if !ok {
+		return ""
+	}
+	dir, _ := runs.Find(home, it.Child)
+	return dir
+}
+
+// earlier stops what the child runs of the ledger's other issues still
+// record in the project's VM and on its test devices, each under its run
+// lock, as idle does for its own (R1-2). Their outcomes are recorded, but a
+// child's own cleanup may have failed after that, or an earlier version
+// recorded it without cleaning up, and the next child would be refused what
+// they left. A child whose folder records nothing is passed over, with no
+// lock taken.
+func (m *milestoneRun) earlier(ctx context.Context, it *Item) (steps.Result, bool, error) {
+	for i := range m.ledger.Items {
+		x := &m.ledger.Items[i]
+		if x.Issue == it.Issue {
+			continue
+		}
+		if dir := m.childDir(x); dir != "" && records(dir) {
+			if _, res, stop, err := m.idle(ctx, x, dir); stop || err != nil {
+				return res, true, err
+			}
+		}
+	}
+	return steps.Result{}, false, nil
+}
+
+// records says whether the run in dir records something it started in the
+// project's VM or on its test devices; a record it can't read counts, so
+// its cleanup reports why.
+func records(dir string) bool {
+	for _, name := range []string{lima.RecordFile, devices.RecordFile} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
+// idle reads the status of the child run in dir under its run lock and,
+// when no driver runs it, releases what it and the milestone run left
+// (release) before it lets the lock go, so no driver of the child starts
+// meanwhile (R2-2). A child a driver runs is refused, and nothing is
+// touched. stop says the step ends with res, or err.
+func (m *milestoneRun) idle(ctx context.Context, it *Item, dir string) (info runs.Info, res steps.Result, stop bool, err error) {
+	info, err = m.children.Idle(dir, func(runs.Info) error {
+		var releaseErr error
+		res, stop, releaseErr = m.release(ctx, it, dir)
+		return releaseErr
+	})
+	if err != nil {
+		return info, steps.Result{}, true, err
+	}
+	if info.Status == runs.Running {
+		return info, steps.Result{Outcome: steps.Failed(
+			fmt.Sprintf("the run %s, which delivers #%d, runs in its own driver", it.Child, it.Issue),
+			fmt.Sprintf("wait for it to end (`prodcaptain status %s`), then `%s`", it.Child, m.resume()))}, true, nil
+	}
+	return info, res, stop, nil
+}
+
+// release stops what the milestone run itself started in the project's VM
+// and on its test devices, and what the child run in dir left there, as
+// their runtime.json and devices.json record them (#82). The run calls it
+// whenever the child isn't running, under its run lock (idle): before it
+// drives the child, and before it acts on the child's status, a recorded
+// one included, so the next child never meets them.
+//
+// The round's checks may have started them, and a run uses only a VM or
+// device it started itself. One owner at a time keeps that rule: the child
+// starts them again when a check needs them, and its own driver stops them
+// when it exits; a cleanup that failed there kept its records, and is tried
+// again here. What another run, a crashed run or the operator started is
+// never touched, and the child's run still refuses it.
+//
+// A cleanup that fails stops the step with its fix, and the child's run is
+// left as it is, so the resume tries again and reads its outcome. A Stop
+// ends the step at once (err is ctx's): what the cleanup didn't stop stays
+// recorded, and the driver's exit stops the milestone run's own.
+func (m *milestoneRun) release(ctx context.Context, it *Item, dir string) (res steps.Result, stop bool, err error) {
+	var errs []error
+	for _, d := range []string{m.in.RunDir, dir} {
+		errs = append(errs, lima.Cleanup(ctx, d, io.Discard), devices.Cleanup(ctx, d, io.Discard))
+	}
+	if ctx.Err() != nil {
+		return steps.Result{}, true, ctx.Err()
+	}
+	if err := errors.Join(errs...); err != nil {
+		return steps.Result{Outcome: steps.Failed(
+			fmt.Sprintf("the project's VM or test devices that this run or its run %s, which delivers #%d, started could not be stopped: %v", it.Child, it.Issue, err),
+			fmt.Sprintf("fix what the error names, or stop them as it says, then `%s`, which stops what is left before it goes on", m.resume()))}, true, nil
+	}
+	return steps.Result{}, false, nil
 }
 
 // child is the folder of the child run that delivers it: the one the ledger
@@ -354,12 +474,7 @@ func (m *milestoneRun) abandon(dir string) error {
 // once the worktree is left as leave leaves it, and a set-aside child is
 // abandoned: a step that stopped half-way finishes on resume.
 func (m *milestoneRun) after(ctx context.Context, it *Item) (steps.Result, error) {
-	dir := ""
-	if it.Child != "" {
-		if home, ok := runs.HomeOf(m.in.RunDir); ok {
-			dir, _ = runs.Find(home, it.Child)
-		}
-	}
+	dir := m.childDir(it)
 	if !it.Left {
 		if res, err := m.leave(ctx, it, dir); err != nil || res.Outcome.Status != steps.StatusOK {
 			return res, err
@@ -509,6 +624,11 @@ func (Runs) Drive(ctx context.Context, dir string) (runs.Info, error) {
 
 // Status is the child run's status.
 func (Runs) Status(dir string) (runs.Info, error) { return runs.Status(dir) }
+
+// Idle is runs.Idle.
+func (Runs) Idle(dir string, do func(runs.Info) error) (runs.Info, error) {
+	return runs.Idle(dir, do)
+}
 
 // Abandon abandons the child run in dir (runs.Abandon). It releases no
 // claim: the milestone run holds the worktree's, and only lent it.

@@ -415,6 +415,10 @@ type Children interface {
 	Drive(ctx context.Context, dir string) (runs.Info, error)
 	// Status is the child run's status.
 	Status(dir string) (runs.Info, error)
+	// Idle is the child run's status, read while it holds the child's run
+	// lock; when no driver runs the child, it calls do before it lets the
+	// lock go (runs.Idle).
+	Idle(dir string, do func(runs.Info) error) (runs.Info, error)
 	// Abandon abandons the child run in dir, which the run set aside.
 	Abandon(dir string) error
 }

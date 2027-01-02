@@ -34,9 +34,10 @@ const BootedAt = "2026-12-28T10:00:00Z"
 
 // The stubs. xcrun lists devices.json and runtimes.json, creates NEW-UDID,
 // and boots a simulator by listing it booted, as prodcaptain-shop, at
-// BootedAt. The emulator lists avds, and runs, with its serial in running,
-// until adb's emu kill removes it. adb lists the serial in running, and its
-// uiautomator can't read the screen once for each line in moving, nor can idb.
+// BootedAt; a shutdown lists it shut down. The emulator lists avds, and
+// runs, with its serial in running, until adb's emu kill removes it. adb
+// lists the serial in running, and its uiautomator can't read the screen
+// once for each line in moving, nor can idb.
 const (
 	xcrunStub = `#!/bin/sh
 stub=%s
@@ -48,6 +49,9 @@ case "$1 $2" in
 "simctl create") echo NEW-UDID; exit 0 ;;
 "simctl boot") printf '{"devices":{"` + Runtime + `":[{"udid":"%%s","name":"prodcaptain-shop","state":"Booted","isAvailable":true,"lastUsedAt":"` + BootedAt + `"}]}}' "$3" > "$stub/devices.json"; exit 0 ;;
 "simctl io") for a; do last=$a; done; echo png > "$last"; exit 0 ;;
+"simctl shutdown")
+  list=$(sed 's/"udid":"'"$3"'","name":"\([^"]*\)","state":"Booted"/"udid":"'"$3"'","name":"\1","state":"Shutdown"/' "$stub/devices.json") && printf '%%s\n' "$list" > "$stub/devices.json"
+  exit 0 ;;
 esac
 exit 0
 `

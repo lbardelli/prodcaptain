@@ -258,6 +258,9 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 			}
 			return finishErr
 		},
+		// The driver lets the run's lock go only once it has ended what the
+		// run started (below).
+		KeepLock: true,
 		CheckLocked: func() error {
 			if err := check(); err != nil {
 				return err
@@ -315,10 +318,21 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 		return summary, refuse(run, dir, seen, err, at)
 	}
 	// The engine holds the run lock now, and the groups an earlier driver
-	// left have ended.
+	// left have ended. The driver holds it until it has ended the check
+	// service and stopped what the run started in the project's VM and on
+	// its test devices, after the run's end is recorded: whoever takes the
+	// lock then, such as a milestone run cleaning up after its child
+	// (runs.Idle, #82), finds no driver still using them.
+	defer func() {
+		// It has: the run no longer records it as ending (finish).
+		if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Ending = nil }); err != nil {
+			fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
+		}
+		runlock.Delete(dir)
+	}()
 	self := identity(os.Getpid())
 	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
-		l.Status, l.StatusReason, l.Park, l.Driver, l.Groups = model.StatusRunning, "", nil, &self, nil
+		l.Status, l.StatusReason, l.Park, l.Driver, l.Ending, l.Groups = model.StatusRunning, "", nil, &self, nil, nil
 	}); err != nil {
 		fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
 	}
@@ -467,7 +481,9 @@ var writeClosedMarker = runlock.WriteClosedMarker
 
 // finish records how the run ended, and closes a completed run with the
 // closed marker. A run that failed on its account's usage limit is parked as
-// quota (quotaPark). The engine calls it while it still holds the run lock.
+// quota (quotaPark). The engine calls it while it still holds the run lock,
+// which the driver keeps until it has stopped what the run started: the run
+// records the driver as ending meanwhile, so Stop waits for it.
 func finish(dir, runID string, s runner.PostFinalizationSummary) error {
 	park := s.Park
 	if park == nil && s.Failure.Kind == model.FailureQuota {
@@ -480,7 +496,7 @@ func finish(dir, runID string, s runner.PostFinalizationSummary) error {
 		park = quotaPark(&s, runID, currentStep(&state))
 	}
 	err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
-		l.Driver, l.Park, l.StatusReason = nil, park, ""
+		l.Ending, l.Driver, l.Park, l.StatusReason = l.Driver, nil, park, ""
 		switch {
 		case park != nil:
 			l.Status = model.StatusParked

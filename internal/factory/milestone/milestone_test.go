@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/criteria"
@@ -232,6 +233,26 @@ func (c *fakeChildren) Status(dir string) (runs.Info, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.status[dir], nil
+}
+
+// Idle takes the child's run lock, as runs.Idle does, so a test that holds
+// it stands for the child's own driver; the status is the script's.
+func (c *fakeChildren) Idle(dir string, do func(runs.Info) error) (runs.Info, error) {
+	active, err := runlock.Acquire(dir)
+	if err != nil {
+		return runs.Info{}, err
+	}
+	if active > 0 {
+		info, _ := c.Status(dir)
+		info.Status = runs.Running
+		return info, nil
+	}
+	defer runlock.Delete(dir)
+	info, _ := c.Status(dir)
+	if info.Status == runs.Running {
+		return info, nil
+	}
+	return info, do(info)
 }
 
 func (c *fakeChildren) Abandon(dir string) error {

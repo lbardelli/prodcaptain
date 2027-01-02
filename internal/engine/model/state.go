@@ -195,6 +195,11 @@ type Lifecycle struct {
 	Park         *Park  `json:"park,omitempty"`
 	// Driver is the process that holds the run lock while the run is running.
 	Driver *ProcessIdentity `json:"driver,omitempty"`
+	// Ending is the driver that has recorded how the run ended and, holding
+	// the run lock still, ends the check service and stops what the run
+	// started in the project's VM and on its test devices. Stop waits for it
+	// rather than signal it.
+	Ending *ProcessIdentity `json:"ending,omitempty"`
 	// Groups are the step process groups the driver started and has not seen
 	// end. After a crash they are the orphans that stop and resume end, each
 	// only while its leader's start time still matches.

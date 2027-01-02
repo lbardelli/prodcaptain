@@ -47,6 +47,15 @@ var (
 // state is written.
 var stopWait = 30 * time.Second
 
+// teardownWait is how long stop waits, once a driver has recorded how the run
+// ended, for it to end the check service and stop what the run started in
+// the project's VM and on its test devices. It is longer than the limactl and
+// device tool calls of that cleanup, of 1 and 2 minutes each.
+var teardownWait = 5 * time.Minute
+
+// awaitingTeardown is called when stop starts that wait. A test sets it.
+var awaitingTeardown = func() {}
+
 // allow refuses action when the run's status doesn't list it, with the error
 // that says why.
 func allow(info Info, action string) error {
@@ -79,20 +88,35 @@ func allow(info Info, action string) error {
 // except that it ends the process groups the run still records and writes the
 // closed marker a completed run lacks. Stop reports success only once the run
 // records no process group.
+//
+// A driver that has recorded how the run ended holds the run still, while it
+// stops what the run started (#82). Stop doesn't signal it, or count that
+// wait against the driver's: it waits for the driver to let the run go, for
+// teardownWait, and then stops the run as one with no driver.
 func Stop(dir string) (Info, error) {
 	info, err := Status(dir)
 	if err != nil || info.Status != Running {
 		return stopIdle(dir, info, err)
 	}
-	pid, err := driverPID(dir)
+	pid, ending, err := driverPID(dir)
 	if err != nil {
 		return info, err
+	}
+	if ending {
+		info, err = awaitTeardown(dir, pid)
+		return stopIdle(dir, info, err)
 	}
 	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return info, fmt.Errorf("signal the run's driver (PID %d): %w", pid, err)
 	}
 	for deadline := time.Now().Add(stopWait); ; time.Sleep(20 * time.Millisecond) {
 		if info, err = Status(dir); err != nil || info.Status != Running {
+			break
+		}
+		if tearingDown(info) { // the stop is recorded
+			if info, err = awaitTeardown(dir, pid); err != nil {
+				return info, err
+			}
 			break
 		}
 		if time.Now().After(deadline) {
@@ -169,21 +193,52 @@ func leftGroupsError(id string, groups []model.ProcessGroup) error {
 
 // driverPID is the PID of the driver that holds the run, once it has recorded
 // itself, and only while its start time matches, so a reused PID is never
-// signaled.
-func driverPID(dir string) (int, error) {
+// signaled. ending says that the driver has recorded how the run ended, and
+// stops what the run started (tearingDown).
+func driverPID(dir string) (pid int, ending bool, err error) {
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		info, err := Status(dir)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if info.Status != Running {
-			return 0, fmt.Errorf("the run is %s now; stop it again if it needs stopping", info.Status)
+			return 0, false, fmt.Errorf("the run is %s now; stop it again if it needs stopping", info.Status)
 		}
 		if d := info.driver; d != nil && d.PID == info.PID && interactive.ProcessIdentityMatches(d.PID, d.StartTime) {
-			return d.PID, nil
+			return d.PID, false, nil
+		}
+		if tearingDown(info) {
+			return info.ending.PID, true, nil
 		}
 		if time.Now().After(deadline) {
-			return 0, fmt.Errorf("the process holding the run (PID %d) is not its recorded driver; retry", info.PID)
+			return 0, false, fmt.Errorf("the process holding the run (PID %d) is not its recorded driver; retry", info.PID)
+		}
+	}
+}
+
+// tearingDown says that the run's lock is held by the driver that recorded
+// how the run ended, while its start time matches: it is stopping what the
+// run started, and then lets the run go.
+func tearingDown(info Info) bool {
+	e := info.ending
+	return info.Status == Running && e != nil && interactive.ProcessIdentityMatches(e.PID, e.StartTime)
+}
+
+// awaitTeardown waits, for teardownWait, until the driver pid, which has
+// recorded how the run in dir ended, has stopped what the run started and let
+// the run go, and returns the run's status then.
+func awaitTeardown(dir string, pid int) (Info, error) {
+	awaitingTeardown()
+	for deadline := time.Now().Add(teardownWait); ; time.Sleep(20 * time.Millisecond) {
+		info, err := Status(dir)
+		if err != nil || info.Status != Running {
+			return info, err
+		}
+		if info.driver != nil { // a driver holds the run again
+			return info, fmt.Errorf("the run %s was resumed meanwhile; stop it again if it needs stopping", info.ID)
+		}
+		if time.Now().After(deadline) {
+			return info, fmt.Errorf("the run %s has ended, but its driver (PID %d) is still stopping what it started in the project's VM and on its test devices after %s; run prodcaptain stop %s again once it has", info.ID, pid, teardownWait, info.ID)
 		}
 	}
 }
@@ -997,6 +1052,34 @@ func Abandon(dir string) (AbandonResult, error) {
 	return result, errors.Join(err, releaseErr)
 }
 
+// Idle reads the status of the run in dir while it holds the run's lock, as
+// Status gives it when no driver runs the run, and then calls do with it
+// before it lets the lock go, so no driver starts the run meanwhile: a
+// milestone run cleans up after its child this way (#82). A run a driver
+// holds is Running, and do isn't called.
+func Idle(dir string, do func(Info) error) (Info, error) {
+	active, err := runlock.Acquire(dir)
+	if err != nil {
+		return Info{}, fmt.Errorf("lock the run: %w", err)
+	}
+	if active > 0 {
+		info, err := Status(dir)
+		info.Status = Running // its driver held the lock a moment ago
+		return info, err
+	}
+	defer runlock.Delete(dir)
+	run, err := ReadRun(dir)
+	if err != nil {
+		return Info{}, err
+	}
+	s, err := readSnapshot(dir)
+	if err != nil {
+		return Info{}, err
+	}
+	info := describe(run, dir, s)
+	return info, do(info)
+}
+
 // settle changes the status of a run no driver holds. It takes the run lock,
 // so no driver starts meanwhile, and checks under it that the run's status
 // still allows action, unless action is empty. It then ends the process
@@ -1039,7 +1122,7 @@ func settle(dir, action string, change func(*model.Lifecycle)) error {
 	}
 	return stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
 		change(l)
-		l.Groups, l.Driver = nil, nil
+		l.Groups, l.Driver, l.Ending = nil, nil, nil
 	})
 }
 
