@@ -493,12 +493,13 @@ describe('extension against a real prodcaptain', function () {
     delivered.length = 0;
     await p.handleMessage({ type: 'ready' });
     assert.deepEqual(
-      delivered.map((m) => [m.type, 'id' in m ? m.id : undefined]),
+      delivered.map((m) => [m.type, 'id' in m ? m.id : undefined, m.type === 'snapshot' ? m.pending : undefined]),
       [
-        ['snapshot', undefined],
-        ['result', 7],
+        ['snapshot', undefined, [7]],
+        ['result', 7, undefined],
+        ['snapshot', undefined, undefined],
       ],
-      'the snapshot, then the outcome it missed',
+      'the snapshot naming the action still to answer, the outcome it missed, then the read that follows an outcome (#81)',
     );
 
     // Not delivered at all: VS Code dropped it, and the next load gets it.
@@ -512,6 +513,45 @@ describe('extension against a real prodcaptain', function () {
     delivered.length = 0;
     await p.handleMessage({ type: 'ready' });
     assert.deepEqual(results(), [], 'each outcome once');
+    assert.deepEqual(delivered.map((m) => m.type), ['snapshot'], 'with nothing held, one read');
+  });
+
+  it('names in each snapshot the actions that will still answer, so a webview that loaded again waits for them (#81)', async () => {
+    let finish: (e: Envelope) => void = () => undefined;
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: () => Promise.resolve({ v: 1, result: {} }),
+      act: () => new Promise<Envelope>((resolve) => (finish = resolve)),
+      log: () => undefined,
+    });
+    const delivered: PanelMessage[] = [];
+    const fake = {
+      visible: true,
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'test',
+        asWebviewUri: (u: vscode.Uri) => u,
+        onDidReceiveMessage: () => ({ dispose: () => undefined }),
+        postMessage: (m: PanelMessage) => {
+          delivered.push(m);
+          return Promise.resolve(true);
+        },
+      },
+      onDidChangeViewState: () => ({ dispose: () => undefined }),
+      onDidDispose: () => ({ dispose: () => undefined }),
+      dispose: () => undefined,
+    };
+    const pending = () => delivered.filter((m) => m.type === 'snapshot').map((m) => (m.type === 'snapshot' ? m.pending : undefined));
+    await p.deserializeWebviewPanel(fake as unknown as vscode.WebviewPanel, { route: { screen: 'settings' } });
+    await p.handleMessage({ type: 'ready' });
+    const acting = p.handleMessage({ type: 'action', argv: ['ci', 'variable', 'local', '--profile=sample', '--confirm=o/sample'], id: 4 });
+    delivered.length = 0;
+    await p.handleMessage({ type: 'ready' });
+    assert.deepEqual(pending(), [[4]], 'a load while the action runs is told it will answer');
+    delivered.length = 0;
+    finish({ v: 1, result: {} });
+    await acting;
+    assert.deepEqual(pending(), [undefined], 'answered, it waits no more');
   });
 
   /**

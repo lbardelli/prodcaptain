@@ -63,6 +63,19 @@ export interface ViewState {
   starts?: Record<string, string>;
   /** The navigation whose form the panel last opened: a reload doesn't open it again (issue 198). */
   opened?: number;
+  /** Settings' CI actions and what they answered, so a reload keeps them (issue 81). */
+  ci?: SavedCI;
+}
+
+/** Settings' CI actions as a reload keeps them: the memo, and each action's outcome and, when it succeeded, its answer. */
+export interface SavedCI {
+  sent: number[];
+  choices: Record<string, number>;
+  read: string[];
+  last?: number;
+  waiting: boolean;
+  outcomes: Record<string, boolean>;
+  results: Record<string, unknown>;
 }
 
 /** What the shim posts to the sidebar: the latest Home, or why there is none. */

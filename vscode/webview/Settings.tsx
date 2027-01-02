@@ -128,7 +128,7 @@ function setupsOf(answer: unknown): CISetup[] {
  * outlasts Settings itself: a failed read, or another screen, unmounts it.
  */
 export interface CIMemo {
-  /** Every CI action sent: one still waiting for its answer never hides an earlier one's. */
+  /** Every CI action sent, in the order sent: one still waiting for its answer never hides an earlier one's. */
   sent: number[];
   /** The last choice of the mode sent from each scope, by its key. */
   choices: Record<string, number>;
@@ -184,8 +184,8 @@ function useCIAnswers(send: Send): CIAnswersValue {
   const answered = new Map<string, CISetup>();
   // The projects an answer put on GitHub-hosted CI with something to say: each keeps its card, with its newest answer, while that says hosted.
   const flagged = new Set<string>();
-  // The newest answer first.
-  for (const id of [...memo.sent].sort((a, b) => b - a)) {
+  // The newest answer first, in the order sent: an App loaded again numbers its actions afresh.
+  for (const id of [...memo.sent].reverse()) {
     for (const s of setupsOf(results.get(id))) {
       if (memo.read.has(`${id}:${s.project}`)) {
         continue;

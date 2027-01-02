@@ -12,7 +12,7 @@ import { JourneyBuilder, JourneyReview, JourneysScreen, Navigate } from './Journ
 import { ContractsReview, ContractsScreen } from './Contracts';
 import { Run } from './Run';
 import { StartRun } from './Start';
-import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, SetupView, StartRoute, ViewState, VsCodeApi } from './protocol';
+import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, SavedCI, SetupView, StartRoute, ViewState, VsCodeApi } from './protocol';
 import { ActionOutcomes, ActionResults, Drafts, FileResult, Files, PickerList, Pickers, Send } from './parts';
 import { useNarrow } from './narrow';
 
@@ -48,23 +48,24 @@ export function App({ api }: { api: VsCodeApi }) {
   const [snapshot, setSnapshot] = useState<Shown>();
   const [notice, setNotice] = useState('');
   // Each answered action's outcome, by the id the webview gave it.
-  const [outcomes, setOutcomes] = useState<ReadonlyMap<number, boolean>>(new Map());
+  // Start a run's values, by workflow, kept with the route so they outlast
+  // another screen and a reload of the hidden panel (issue 189).
+  const kept = useRef<ViewState | undefined>(api.getState());
+  // Settings' CI actions, and their outcomes and answers, as the last webview left them (issue 81).
+  const saved = kept.current?.ci;
+  const [outcomes, setOutcomes] = useState<ReadonlyMap<number, boolean>>(() => new Map(Object.entries(saved?.outcomes ?? {}).map(([id, ok]) => [Number(id), ok])));
   // What each action that succeeded answered, by its id, for a screen that shows it (issue 81).
-  const [results, setResults] = useState<ReadonlyMap<number, unknown>>(new Map());
+  const [results, setResults] = useState<ReadonlyMap<number, unknown>>(() => new Map(Object.entries(saved?.results ?? {}).map(([id, r]) => [Number(id), r])));
   // The same two maps as the message handler last left them, which it reads.
-  const outcomesNow = useRef<ReadonlyMap<number, boolean>>(new Map());
-  const resultsNow = useRef<ReadonlyMap<number, unknown>>(new Map());
-  // Settings' CI actions, kept here so they outlast Settings: a failed read or another screen unmounts it (issue 81).
-  const ciMemo = useRef<CIMemo>(emptyCIMemo());
+  const outcomesNow = useRef<ReadonlyMap<number, boolean>>(outcomes);
+  const resultsNow = useRef<ReadonlyMap<number, unknown>>(results);
+  // Settings' CI actions, kept here so they outlast Settings: a failed read, another screen or a reload unmounts it (issue 81).
+  const ciMemo = useRef<CIMemo>(saved ? { sent: saved.sent, choices: saved.choices, read: new Set(saved.read), last: saved.last, waiting: saved.waiting } : emptyCIMemo());
   const [, setCIVersion] = useState(0);
-  const ciChanged = () => setCIVersion((v) => v + 1);
   const [lists, setLists] = useState<ReadonlyMap<string, PickerList>>(new Map());
   const [start] = useState(firstId);
   const lastId = useRef(start);
   const narrow = useNarrow();
-  // Start a run's values, by workflow, kept with the route so they outlast
-  // another screen and a reload of the hidden panel (issue 189).
-  const kept = useRef<ViewState | undefined>(api.getState());
   const drafts = useRef<Record<string, Record<string, string>>>(kept.current?.drafts ?? {});
   // The hand-off each workflow's form last opened with, so it fills the form once.
   const handoffs = useRef<Record<string, string>>(kept.current?.handoffs ?? {});
@@ -85,9 +86,21 @@ export function App({ api }: { api: VsCodeApi }) {
         ...(Object.keys(handoffs.current).length > 0 ? { handoffs: handoffs.current } : {}),
         ...(starts.current.size > 0 ? { starts: Object.fromEntries(starts.current) } : {}),
         ...(opened.current !== undefined ? { opened: opened.current } : {}),
+        ...(ciMemo.current.sent.length > 0 ? { ci: savedCI() } : {}),
       };
       api.setState(kept.current);
     }
+  };
+
+  // What a reload keeps of Settings' CI actions.
+  const savedCI = (): SavedCI => {
+    const memo = ciMemo.current;
+    const of = <T,>(m: ReadonlyMap<number, T>) => Object.fromEntries(memo.sent.filter((id) => m.has(id)).map((id) => [String(id), m.get(id)!]));
+    return { sent: memo.sent, choices: memo.choices, read: [...memo.read], last: memo.last, waiting: memo.waiting, outcomes: of(outcomesNow.current), results: of(resultsNow.current) };
+  };
+  const ciChanged = () => {
+    setCIVersion((v) => v + 1);
+    keep();
   };
 
   useEffect(() => {
@@ -96,8 +109,14 @@ export function App({ api }: { api: VsCodeApi }) {
       switch (m.type) {
         case 'snapshot': {
           keep(m.route);
+          const memo = ciMemo.current;
+          // A CI action the panel no longer runs or holds will never answer, as after a reload of the window: it waits no more.
+          if (memo.waiting && memo.last !== undefined && !outcomesNow.current.has(memo.last) && !(m.pending ?? []).includes(memo.last)) {
+            memo.waiting = false;
+            ciChanged();
+          }
           if (m.route.screen === 'settings' && !m.envelope.error) {
-            readAgain(ciMemo.current, m.envelope.result as ConfigView, resultsNow.current, outcomesNow.current);
+            readAgain(memo, m.envelope.result as ConfigView, resultsNow.current, outcomesNow.current);
             ciChanged();
           }
           setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection, folders: m.folders, navigation: m.navigation });
@@ -129,6 +148,9 @@ export function App({ api }: { api: VsCodeApi }) {
             resultsNow.current = new Map(resultsNow.current).set(m.id, m.envelope.result);
             setResults(resultsNow.current);
           }
+          if (m.id !== undefined && ciMemo.current.sent.includes(m.id)) {
+            keep();
+          }
           if (m.id !== undefined && starts.current.has(m.id)) {
             const started = starts.current.get(m.id)!;
             starts.current.delete(m.id);
@@ -147,6 +169,9 @@ export function App({ api }: { api: VsCodeApi }) {
         case 'failed':
           setNotice(m.message);
           answered(m.id, false);
+          if (m.id !== undefined && ciMemo.current.sent.includes(m.id)) {
+            keep();
+          }
           // A start that was refused or failed keeps its values.
           if (m.id !== undefined && starts.current.delete(m.id)) {
             keep();

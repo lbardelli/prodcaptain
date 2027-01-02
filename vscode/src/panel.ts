@@ -53,7 +53,7 @@ export interface PanelHost {
 
 /** What the shim posts to the webview. */
 export type PanelMessage =
-  | { type: 'snapshot'; route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; navigation?: number }
+  | { type: 'snapshot'; route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; navigation?: number; pending?: number[] }
   /** The route's read failed, so there is no snapshot of it to draw. */
   | { type: 'snapshot-failed'; route: Route; message: string }
   /** A picker's list, or why it could not be read. */
@@ -145,6 +145,12 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
    * so a run start it sent still drops its values (issue 189).
    */
   private undelivered: PanelMessage[] = [];
+  /**
+   * The actions running now, by the id the webview gave them. A snapshot names
+   * them, with those whose outcome is held, so a webview that loaded again
+   * knows which of its actions will still answer.
+   */
+  private readonly acting = new Set<number>();
   /**
    * Whether the webview has said it is ready since it last loaded. It loads
    * again each time the panel is shown, as it keeps no context when hidden.
@@ -253,6 +259,10 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         for (const m of outcomes) {
           await this.post(m);
         }
+        // A read follows each outcome, as after an action: one held while the webview loaded gets it now.
+        if (outcomes.length > 0) {
+          await this.sendSnapshot();
+        }
         return;
       }
       case 'navigate':
@@ -317,6 +327,9 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
           }
           this.starting.add(start);
         }
+        if (msg.id !== undefined) {
+          this.acting.add(msg.id);
+        }
         try {
           const from = this.route;
           const envelope = await this.host.act(msg.request, msg.folder).finally(() => {
@@ -335,6 +348,8 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
           }
         } catch (e) {
           await this.post({ type: 'failed', message: (e as Error).message, ...withId(msg.id) });
+        } finally {
+          this.acting.delete(msg.id ?? NaN);
         }
         await this.sendSnapshot();
         return;
@@ -402,6 +417,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         ...(connection ? { connection } : {}),
         ...(folders && folders.length > 1 ? { folders } : {}),
         ...(route.form ? { navigation: this.navigations } : {}),
+        ...this.pendingIds(),
       };
     } catch (e) {
       m = { type: 'snapshot-failed', route, message: (e as Error).message };
@@ -430,6 +446,13 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     if (outcome && delivered === false) {
       this.hold(m);
     }
+  }
+
+  /** The actions that will still answer: running, or answered while the webview couldn't take it. */
+  private pendingIds(): { pending?: number[] } {
+    const held = this.undelivered.flatMap((m) => ('id' in m && typeof m.id === 'number' ? [m.id] : []));
+    const pending = [...this.acting, ...held];
+    return pending.length > 0 ? { pending } : {};
   }
 
   private hold(m: PanelMessage): void {

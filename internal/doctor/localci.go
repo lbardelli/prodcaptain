@@ -589,19 +589,28 @@ func pullRequestWorkflows(dir, base string) (map[string]string, []string, error)
 // one event, a list of them, or a map from each to its filters.
 func triggers(on *yaml.Node) []string {
 	var events []string
-	switch on.Kind {
+	switch on = resolved(on); on.Kind {
 	case yaml.ScalarNode:
 		events = append(events, on.Value)
 	case yaml.SequenceNode:
 		for _, n := range on.Content {
-			if n.Kind == yaml.ScalarNode {
+			if n = resolved(n); n.Kind == yaml.ScalarNode {
 				events = append(events, n.Value)
 			}
 		}
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(on.Content); i += 2 {
-			events = append(events, on.Content[i].Value)
+			events = append(events, resolved(on.Content[i]).Value)
 		}
 	}
 	return events
+}
+
+// resolved follows a YAML alias (on: *event) to the node it names, as GitHub
+// reads it. An alias with no node resolves to itself, which names no event.
+func resolved(n *yaml.Node) *yaml.Node {
+	for n.Kind == yaml.AliasNode && n.Alias != nil {
+		n = n.Alias
+	}
+	return n
 }

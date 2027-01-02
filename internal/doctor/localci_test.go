@@ -224,7 +224,7 @@ func TestSetupForNamesEachStep(t *testing.T) {
 	gh.On(t, "variable list --repo o/gone", ghtest.Reply{Stdout: `[]`})
 	gh.On(t, "api --include repos/o/ready/rules/branches/main", ghtest.Reply{Stdout: `[{"type": "required_status_checks"}]`})
 	gh.On(t, "api --include repos/o/nothing/rules/branches/main", ghtest.Reply{Stdout: `[]`})
-	for _, id := range []string{"novar", "nogate", "split", "forms", "spaced", "mixed"} {
+	for _, id := range []string{"novar", "nogate", "split", "forms", "alias", "aliaslist", "spaced", "mixed"} {
 		variables := `[{"name": "PRODCAPTAIN_CI", "value": "local"}]`
 		switch id {
 		case "novar":
@@ -318,6 +318,16 @@ func TestSetupForNamesEachStep(t *testing.T) {
 	if s := SetupFor(ctx, env, forms, profile.CILocal); !s.Ready || !strings.Contains(steps(s)[StepGate].Message, ".github/workflows/ci.yaml on origin/main runs on pull requests") {
 		t.Errorf("a workflow whose on: is a map naming pull_request, with the gate: %+v; want ready, naming the file", s)
 	}
+	// on: as a YAML alias, and an alias in a list of events, read as GitHub reads them (#81).
+	for name, on := range map[string]string{
+		"alias":     "name: &event pull_request\non: *event\n",
+		"aliaslist": "name: &event pull_request\non: [push, *event]\n",
+	} {
+		aliased := files(name, map[string]string{".github/workflows/ci.yml": on + "# reads " + profile.LocalCIContext + "\n"}, allowed)
+		if s := SetupFor(ctx, env, aliased, profile.CILocal); !s.Ready || !strings.Contains(steps(s)[StepGate].Message, ".github/workflows/ci.yml on origin/main runs on pull requests") {
+			t.Errorf("a gated workflow whose on: is %q: %+v; want ready, naming the file", on, s)
+		}
+	}
 
 	// origin/main not fetched: the steps that don't read the workflows are still read and named, each with its fix.
 	gh.On(t, "variable list --repo o/unfetched", ghtest.Reply{Stdout: `[]`})
@@ -369,6 +379,15 @@ func TestSetupForNamesEachStep(t *testing.T) {
 	}
 	if got := steps(target); got[StepVariable].Status != StepMissing || got[StepRequiredCheck].Status != StepNote || got[StepHostedCI].Status != StepWarning || len(got[StepGate].ID) != 0 {
 		t.Errorf("pull_request_target only, with the variable, the ruleset and hosted_ci missing: %+v; want each named with its fix, and no gate step beside the workflow step's", target)
+	}
+
+	// The same event through an alias: the same steps.
+	gh.On(t, "variable list --repo o/targetalias", ghtest.Reply{Stdout: `[]`})
+	gh.On(t, "api --include repos/o/targetalias/rules/branches/main", ghtest.Reply{Stdout: `[]`})
+	aliased := SetupFor(ctx, env, project("targetalias", "name: &event pull_request_target\non: *event\n", ""), profile.CILocal)
+	if got := steps(aliased); aliased.Ready || got[StepWorkflow].Status != StepMissing || strings.Contains(got[StepWorkflow].Message, "already uses only the checks") ||
+		got[StepWorkflow].Text != LocalCIGate || got[StepVariable].Status != StepMissing || got[StepRequiredCheck].Status != StepNote || got[StepHostedCI].Status != StepWarning {
+		t.Errorf("a repository whose only pull-request workflow is on pull_request_target, through an alias: %+v; want the same steps as the event named directly", aliased)
 	}
 
 	back := SetupFor(ctx, env, project("back", gated, ""), profile.CIHosted)

@@ -1473,7 +1473,8 @@ describe('webview', function () {
         click(m.container.querySelector('.dialog .confirm-ci-variable')!);
         const setting = lastActionId(m);
         failed();
-        settings(config);
+        // The panel still runs it, and says so.
+        deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: config, pending: [setting] });
         assert.equal((card()!.querySelector('[data-step="variable"] button') as HTMLButtonElement).disabled, true, 'the action still waits, drawn again');
         const done = structuredClone(sample);
         done.steps = [{ id: 'variable', status: 'done', message: 'the Actions variable PRODCAPTAIN_CI of o/sample is local' }];
@@ -1515,6 +1516,96 @@ describe('webview', function () {
           'Delete the variable',
           'the warning and its fix outlast the failed read',
         );
+      });
+
+      it('keeps the CI actions and what they answered through a reload of the hidden panel', () => {
+        const config = structuredClone(fixture('config'));
+        const view = config.result as ConfigView;
+        view.ci = { mode: 'local' };
+        const sample: CISetup = {
+          project: 'sample',
+          repo: 'o/sample',
+          mode: 'local',
+          ready: false,
+          steps: [
+            {
+              id: 'variable',
+              status: 'missing',
+              message: 'the Actions variable PRODCAPTAIN_CI of o/sample is not local',
+              fix: 'set it',
+              action: ['ci', 'variable', 'local', '--profile=sample', '--confirm=o/sample'],
+              label: 'Set the variable',
+              confirm: { title: 'Set it?', body: 'This changes o/sample on GitHub.', yes: 'Yes, set it' },
+            },
+          ],
+        };
+        view.local_ci = [sample];
+        const settings = (envelope: Envelope, pending?: number[]) => deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope, ...(pending ? { pending } : {}) });
+        const button = (m: Mounted, scope = 'project') => m.container.querySelector(`[data-scope="${scope}"] .ci-setup[data-project="sample"] [data-step="variable"] button`) as HTMLButtonElement | null;
+        // Set the variable, and the panel is hidden before it answers: VS Code drops the webview, which loads again when shown.
+        let m = mount();
+        settings(config);
+        click(button(m)!);
+        click(m.container.querySelector('.dialog .confirm-ci-variable')!);
+        const setting = lastActionId(m);
+        let kept = m.states.at(-1);
+        unmount(m);
+        m = mount('panel', kept);
+        settings(config, [setting]);
+        assert.equal(button(m)?.disabled, true, 'the action still waits after the reload');
+        const done = structuredClone(sample);
+        done.steps = [{ id: 'variable', status: 'done', message: 'the Actions variable PRODCAPTAIN_CI of o/sample is local' }];
+        deliver({ type: 'result', envelope: { v: 1, result: done }, id: setting });
+        assert.equal(
+          m.container.querySelector('[data-scope="project"] .ci-setup[data-project="sample"] [data-step="variable"] .ci-step-status')?.textContent,
+          'Done',
+          'its answer shows after the reload',
+        );
+        const reread = structuredClone(config);
+        (reread.result as ConfigView).local_ci = [done];
+        settings(reread);
+
+        // GitHub-hosted CI for all projects answers with the variable still local; the panel is hidden and shown again.
+        allProjects(m);
+        choose(m.container.querySelector('[data-scope="all"] [data-key="ci.mode"] select') as HTMLSelectElement, 'hosted');
+        const still: CISetup = {
+          project: 'sample',
+          repo: 'o/sample',
+          mode: 'hosted',
+          ready: false,
+          steps: [
+            {
+              id: 'variable',
+              status: 'warning',
+              message: 'the Actions variable PRODCAPTAIN_CI of o/sample is still local',
+              fix: 'delete it',
+              action: ['ci', 'variable', 'hosted', '--profile=sample', '--confirm=o/sample'],
+              label: 'Delete the variable',
+              confirm: { title: 'Delete PRODCAPTAIN_CI from o/sample?', body: 'This changes o/sample on GitHub.', yes: 'Yes, delete it from o/sample' },
+            },
+          ],
+        };
+        answerLast(m, { key: 'ci.mode', value: 'hosted', ci: { mode: 'hosted', projects: [still] } });
+        kept = m.states.at(-1);
+        unmount(m);
+        m = mount('panel', kept);
+        const hosted = structuredClone(config);
+        (hosted.result as ConfigView).ci = { mode: 'hosted' };
+        (hosted.result as ConfigView).local_ci = [];
+        settings(hosted);
+        allProjects(m);
+        assert.equal(button(m, 'all')?.textContent, 'Delete the variable', 'the warning and its fix outlast the reload');
+        assert.equal(button(m, 'all')?.disabled, false, 'answered and read again, nothing waits');
+
+        // An action whose answer the panel no longer runs or holds, as after a reload of the window, holds nothing back.
+        click(button(m, 'all')!);
+        click(m.container.querySelector('.dialog .confirm-ci-variable')!);
+        kept = m.states.at(-1);
+        unmount(m);
+        m = mount('panel', kept);
+        settings(hosted);
+        allProjects(m);
+        assert.equal(button(m, 'all')?.disabled, false, 'a lost answer leaves the controls free');
       });
 
       it('says under All projects which settings the project overrides, with its value, and goes to it', () => {
