@@ -68,6 +68,9 @@ func Set(home, key, value string) error {
 		if _, err := Resolve(Layer{}, Layer{}, l); err != nil {
 			return err
 		}
+		if err := checkProjects(home, key, l); err != nil {
+			return err
+		}
 		var layer map[string]json.RawMessage
 		if err := json.Unmarshal(data, &layer); err != nil {
 			return err
@@ -78,6 +81,36 @@ func Set(home, key, value string) error {
 		maps.Copy(doc, layer)
 		return nil
 	})
+}
+
+// checkProjects refuses settings that give a project's role, as the project's
+// next run merges it, a model of another provider than the one the role runs
+// (#93), when key is that role's CLI or model: the projects the change
+// affects. A profile that can't be read is the profiles check's to report.
+func checkProjects(home, key string, settings Layer) error {
+	parts := strings.Split(key, ".")
+	if len(parts) != 3 || parts[0] != "roles" || (parts[2] != "cli" && parts[2] != "model") {
+		return nil
+	}
+	entries, err := os.ReadDir(projectsDir(home))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, e := range entries {
+		id, isProfile := strings.CutSuffix(e.Name(), ".json")
+		if !isProfile || e.IsDir() {
+			continue
+		}
+		p, err := Load(home, id)
+		if err != nil {
+			continue
+		}
+		merged := merge(Layer{}, p.Layer, settings)
+		if err := CheckRole(merged.Models, parts[1], merged.Roles[parts[1]]); err != nil {
+			return fmt.Errorf("project %s: %w", p.ID, err)
+		}
+	}
+	return nil
 }
 
 // SetProject changes one role field, budget or the CI mode of the profile p,

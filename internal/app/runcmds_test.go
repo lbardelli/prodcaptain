@@ -581,3 +581,111 @@ func TestRunStartNewerRelease(t *testing.T) {
 	}
 	wantHome("couldn't check claude")
 }
+
+// #93: run and rerun check each role's model before the run is created. A
+// Codex role's model Codex doesn't offer, and a role given another
+// provider's model, refuse the start with the fix, and no run exists; a model
+// list that can't be read refuses nothing, and the run records that the
+// model wasn't checked. Following the fix, the run starts.
+func TestRunChecksRoleModels(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
+	out := filepath.Join(t.TempDir(), "out")
+	bin := t.TempDir()
+	// codex answers debug models with the list models, or fails with no list.
+	codex := func(models string, exit string) {
+		t.Helper()
+		writeFiles(t, bin, map[string]string{"codex": "#!/bin/sh\ncase \"$*\" in *\"debug models\"*) printf '%s\\n' '" + models + "'; exit " + exit + ";; esac\necho 'codex-cli " + doctor.PinnedCodexVersion + "'\n"})
+		if err := os.Chmod(filepath.Join(bin, "codex"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	codex(`{"models":[{"slug":"gpt-6.2-sol","visibility":"list"},{"slug":"gpt-6-luna","visibility":"list"}]}`, "0")
+	writeFiles(t, home, map[string]string{"earlier.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+		"context": {"docs": []}, "agent_runner_profile": "default",
+		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
+	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain"), "PATH": bin}
+	doctortest.CurrentReleases(t, vars["PRODCAPTAIN_HOME"])
+	content := fstest.MapFS{"workflows/flow-v1.0.yaml": &fstest.MapFile{Data: []byte("name: flow\nparams:\n  - name: out\nsteps:\n  - id: write\n    command: \"echo ran >> {{out}}\"\n")}}
+	call := func(dir string, args ...string) (int, string, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := run(args, &stdout, &stderr, env{
+			goos: "darwin", goarch: "arm64", getenv: func(k string) string { return vars[k] }, dir: dir, content: content,
+			sandboxSelfTest: func(context.Context) ([]sandbox.Boundary, error) {
+				return []sandbox.Boundary{{Name: "network", Held: true}}, nil
+			},
+		})
+		return code, stdout.String(), stderr.String()
+	}
+	runCount := func() int {
+		t.Helper()
+		_, stdout, _ := call(home, "runs", "--json")
+		var list struct{ Result []json.RawMessage }
+		if err := json.Unmarshal([]byte(stdout), &list); err != nil {
+			t.Fatalf("runs: %v: %s", err, stdout)
+		}
+		return len(list.Result)
+	}
+	if code, stdout, _ := call(home, "profile", "import", "earlier.json", "--json"); code != 0 {
+		t.Fatalf("profile import: %s", stdout)
+	}
+
+	// A model Codex doesn't offer: refused, with the models it offers and
+	// the command that changes it, and no run.
+	if code, stdout, _ := call(home, "config", "set", "roles.reviewer.model", "gpt-5.6-terra", "--json"); code != 0 {
+		t.Fatalf("config set: %s", stdout)
+	}
+	code, stdout, stderr := call(repo, "run", "flow", "out="+out, "--json")
+	d := decode(t, stdout)
+	if code != 1 || d.Error == nil || d.Error.Kind != KindSetupProblem || !strings.Contains(string(d.Error.Detail), "roles.reviewer.model gpt-5.6-terra, from your settings, is not a model Codex offers codex account 1; it offers gpt-6.2-sol, gpt-6-luna") ||
+		!strings.Contains(string(d.Error.Detail), "prodcaptain config set roles.reviewer.model \u003cmodel\u003e") || runCount() != 0 {
+		t.Fatalf("run with an unoffered reviewer model: exit %d, %s, %s, %d runs; want it refused with the offered models and the fix, and no run", code, stdout, stderr, runCount())
+	}
+
+	// The fix: an offered model. The run starts.
+	if code, stdout, _ := call(home, "config", "set", "roles.reviewer.model", "gpt-6.2-sol", "--json"); code != 0 {
+		t.Fatalf("config set: %s", stdout)
+	}
+	code, stdout, _ = call(repo, "run", "flow", "out="+out, "--foreground", "--json")
+	var started runDoc
+	if err := json.Unmarshal([]byte(stdout), &started); err != nil || code != 0 || started.Result.Status != "completed" {
+		t.Fatalf("run with an offered model: exit %d, %s; want it completed", code, stdout)
+	}
+
+	// A list that can't be read refuses nothing: the run says the model
+	// wasn't checked, and records it.
+	codex("", "1")
+	code, stdout, _ = call(repo, "run", "flow", "out="+out, "--foreground")
+	if code != 0 || !strings.Contains(stdout, "warning  models: ") || !strings.Contains(stdout, "roles.reviewer.model gpt-6.2-sol, from your settings, wasn't checked") {
+		t.Fatalf("run with no model list: exit %d, %s; want it started, with the warning", code, stdout)
+	}
+
+	// A Claude role given a GPT model from the settings, as a settings file
+	// written before config set refused it does: run and rerun refuse it,
+	// naming both layers and the fix, and create no run.
+	codex(`{"models":[{"slug":"gpt-6.2-sol","visibility":"list"}]}`, "0")
+	writeFiles(t, vars["PRODCAPTAIN_HOME"], map[string]string{"config.json": `{"roles": {"implementer": {"model": "gpt-6.2-sol"}, "reviewer": {"model": "gpt-6.2-sol"}}}`})
+	before := runCount()
+	for _, args := range [][]string{{"run", "flow", "out=" + out, "--json"}, {"rerun", started.RunID, "--json"}} {
+		code, stdout, _ = call(repo, args...)
+		d = decode(t, stdout)
+		if code != 1 || d.Error == nil || d.Error.Kind != KindInvalidInput || d.Error.Next != "prodcaptain config set roles.implementer.model <model>" ||
+			d.Error.Message != "project sample: no run was started: roles.implementer runs claude, as the default sets it, but its model gpt-6.2-sol, from your settings, is a codex model; give the role a claude model, or an empty value for claude's default" ||
+			runCount() != before {
+			t.Errorf("%s with a Claude implementer on gpt-6.2-sol: exit %d, %s; want it refused with the fix, and no new run", args[0], code, stdout)
+		}
+	}
+	// config set refuses that setting now.
+	if code, stdout, _ := call(home, "config", "set", "roles.implementer.model", "gpt-6-luna", "--json"); code == 0 || !strings.Contains(stdout, "roles.implementer.model: gpt-6-luna is a codex model, and the role runs claude") {
+		t.Errorf("config set of a GPT model for a Claude implementer: exit %d, %s; want it refused", code, stdout)
+	}
+	// The fix, as next says: the run starts.
+	if code, stdout, _ := call(home, "config", "set", "roles.implementer.model", "claude-opus-5-5", "--json"); code != 0 {
+		t.Fatalf("config set: %s", stdout)
+	}
+	if code, stdout, _ := call(repo, "run", "flow", "out="+out, "--foreground", "--json"); code != 0 || runCount() != before+1 {
+		t.Errorf("run once the implementer has a Claude model: exit %d, %s; want it started", code, stdout)
+	}
+}

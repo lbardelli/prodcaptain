@@ -20,11 +20,43 @@ const claudeQuotaStdout = `{"type":"rate_limit_event","rate_limit_info":{"status
 {"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"api_error","api_error_status":429,"api_error":"usage_limit_reached","result":"limit"}
 `
 
+// claudeModelRefusedStdout and claudeModelRefusedStderr are how the pinned
+// Claude Code ends a turn whose model it doesn't know (#93).
+const (
+	claudeModelRefusedStdout = `{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"There's an issue with the selected model (gpt-5.6-terra). It may not exist or you may not have access to it. Run --model to pick a different model."}
+`
+	claudeModelRefusedStderr = `[claude-code:unrecognized_model] {"model":"gpt-5.6-terra","query_source":"sdk"}
+`
+)
+
 // R1-1, ADR-008: a quota failure stops the run at its step whatever the
 // step's or its container's continue_on_failure or warn_on_failure says, at
 // the top level and inside a group, a loop and a sub-workflow. The step
-// stays incomplete: nothing after it runs, and resume runs it again.
+// stays incomplete: nothing after it runs, and resume runs it again. So does
+// a model the CLI refused (#93): the run fails with the resume that pins the
+// role to another model, and that resume runs the step on the new model.
 func TestQuotaFailureBlocksWhateverTolerance(t *testing.T) {
+	failures := []struct {
+		name           string
+		result         exec.ProcessResult
+		kind           model.FailureKind
+		pinned, resume string // the role's model as the run pins it, then as the resume does
+	}{
+		{"quota", exec.ProcessResult{Started: true, ExitCode: 1, Stdout: claudeQuotaStdout}, model.FailureQuota, "", ""},
+		{"model refused", exec.ProcessResult{Started: true, ExitCode: 1, Stdout: claudeModelRefusedStdout, Stderr: claudeModelRefusedStderr}, model.FailureModel, "gpt-5.6-terra", "claude-opus-5-5"},
+	}
+	for _, f := range failures {
+		t.Run(f.name, func(t *testing.T) { testStopFailureBlocks(t, f.result, f.kind, f.pinned, f.resume) })
+	}
+}
+
+// store is the profile store of a run whose test-agent role runs Claude on
+// the given model.
+func store(model string) *config.Config {
+	return &config.Config{ActiveAgents: map[string]*config.Agent{"test-agent": {CLI: "claude", Model: model}}}
+}
+
+func testStopFailureBlocks(t *testing.T, failed exec.ProcessResult, kind model.FailureKind, pinned, resume string) {
 	const act = `    agent: test-agent
     session: new
     mode: autonomous
@@ -72,38 +104,49 @@ func TestQuotaFailureBlocksWhateverTolerance(t *testing.T) {
 					t.Fatal(err)
 				}
 				runDir := t.TempDir()
-				limited := &mockRunner{results: []exec.ProcessResult{{Started: true, ExitCode: 1, Stdout: claudeQuotaStdout}}}
+				limited := &mockRunner{results: []exec.ProcessResult{failed}}
 				result, err := RunWorkflow(&w, map[string]string{}, &Options{
 					WorkflowFile: path, SessionDir: runDir, ProcessRunner: limited,
-					GlobExpander: &mockGlob{}, Log: &mockLog{}, ProfileStore: testAgentProfileStore(),
+					GlobExpander: &mockGlob{}, Log: &mockLog{}, ProfileStore: store(pinned),
 				})
 				if err != nil || result != ResultFailed {
 					t.Fatalf("run = %s, %v; want failed", result, err)
 				}
 				if len(limited.calls) != 1 {
-					t.Fatalf("the run went on past the quota: %v", limited.calls)
+					t.Fatalf("the run went on past the %s failure, or ran the step again: %v", kind, limited.calls)
 				}
 				state, err := stateio.ReadState(filepath.Join(runDir, "state.json"))
 				if err != nil {
 					t.Fatal(err)
 				}
-				if state.FailureKind != model.FailureQuota {
-					t.Fatalf("failure kind = %q, want quota", state.FailureKind)
+				if state.FailureKind != kind {
+					t.Fatalf("failure kind = %q, want %q", state.FailureKind, kind)
+				}
+				if kind == model.FailureModel {
+					wantReason := "the CLI refused " + pinned + ", the model of the role test-agent"
+					wantNext := "prodcaptain resume " + filepath.Base(runDir) + " --role test-agent --model <model>"
+					if !strings.Contains(state.FailureReason, "(model_refused): "+wantReason) || !strings.Contains(state.FailureReason, "issue with the selected model") || state.FailureNext != wantNext {
+						t.Fatalf("failure = %q, next %q; want a reason that says %q in the CLI's words, and next %q", state.FailureReason, state.FailureNext, wantReason, wantNext)
+					}
 				}
 				events, err := os.ReadFile(filepath.Join(runDir, "events.jsonl"))
 				if err != nil || strings.Contains(string(events), `"status":"warning"`) || state.WarningCount != 0 {
 					t.Fatalf("the quota failure was recorded as a warning (%d, %v):\n%s", state.WarningCount, err, events)
 				}
 
+				// The resume pins the role as the failure's next action says.
 				resumed := &mockRunner{}
 				result, err = ResumeWorkflow(filepath.Join(runDir, "state.json"), &Options{
-					ProcessRunner: resumed, GlobExpander: &mockGlob{}, Log: &mockLog{}, ProfileStore: testAgentProfileStore(),
+					ProcessRunner: resumed, GlobExpander: &mockGlob{}, Log: &mockLog{}, ProfileStore: store(resume),
 				})
 				if err != nil || result != ResultSuccess {
 					t.Fatalf("resume = %s, %v; want success", result, err)
 				}
 				if len(resumed.calls) == 0 || argIndex(resumed.calls[0], "work") < 0 {
 					t.Fatalf("resume ran %v; want the agent step again first", resumed.calls)
+				}
+				if i := argIndex(resumed.calls[0], "--model"); resume != "" && (i < 0 || i+1 >= len(resumed.calls[0]) || resumed.calls[0][i+1] != resume) {
+					t.Fatalf("resume ran %v; want the agent step on --model %s", resumed.calls[0], resume)
 				}
 			})
 		}

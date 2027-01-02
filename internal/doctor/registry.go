@@ -339,6 +339,7 @@ func newDefault() *Registry {
 	r.Add(Check{ID: NewerReleaseCheck, UsesHome: true, NotRun: newerReleaseNotRun, Run: checkNewerRelease})
 	r.Add(Check{ID: AccountsCheck, UsesHome: true, Run: checkAccounts})
 	r.Add(Check{ID: SignInCheck, UsesHome: true, Run: checkSignIns})
+	r.Add(Check{ID: ModelsCheck, UsesHome: true, Run: checkModels})
 	r.Add(Check{ID: NewProjectCheck, UsesHome: true, PrerequisiteOnly: true, Run: checkNewProject})
 	r.Add(Check{ID: "worktree.clean", RunOnly: true, Run: checkCleanWorktree})
 	r.Add(Check{ID: RequiredChecksCheck, RunOnly: true, Run: checkRequiredChecks})

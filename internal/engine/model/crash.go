@@ -14,6 +14,12 @@ const (
 	// ran with tools able to (P7). No continue_on_failure, warn_on_failure or
 	// warn_on_quota tolerates it: the run never goes on past the write.
 	FailurePermission FailureKind = "permission_violation"
+	// FailureModel is an agent whose CLI refused the model its role is pinned
+	// to (#93). Like an infrastructure failure, its crash record is the
+	// origin. No flow control tolerates it, and no loop, replay or repair
+	// runs the step again on that model: the run fails, with the resume that
+	// pins the role to another model (J5.3).
+	FailureModel FailureKind = "model_refused"
 )
 
 type StepFailure struct {
@@ -22,10 +28,14 @@ type StepFailure struct {
 }
 
 // CrashFailure is the failure an agent crash leaves: quota when its adapter
-// classified it as quota, otherwise infrastructure.
+// classified it as quota, a refused model when it classified it so,
+// otherwise infrastructure.
 func CrashFailure(origin *CrashRecord) StepFailure {
-	if origin != nil && origin.Quota != nil {
+	switch {
+	case origin != nil && origin.Quota != nil:
 		return StepFailure{Kind: FailureQuota, Origin: origin}
+	case origin != nil && origin.ModelRefused != nil:
+		return StepFailure{Kind: FailureModel, Origin: origin}
 	}
 	return StepFailure{Kind: FailureInfrastructure, Origin: origin}
 }
@@ -33,7 +43,16 @@ func CrashFailure(origin *CrashRecord) StepFailure {
 // FromCrash reports whether the failure came from an agent crash, so its
 // origin is a crash record.
 func (k FailureKind) FromCrash() bool {
-	return k == FailureInfrastructure || k == FailureQuota
+	return k == FailureInfrastructure || k == FailureQuota || k == FailureModel
+}
+
+// ModelRefusal is what an adapter found in a failed agent turn whose CLI
+// refused the model it was given (#93): the role the step ran as, the model
+// and the CLI's own words.
+type ModelRefusal struct {
+	Role     string `json:"role,omitempty"`
+	Model    string `json:"model"`
+	Evidence string `json:"evidence,omitempty"`
 }
 
 // Quota is what an adapter's quota classifier found in a failed agent turn
@@ -69,6 +88,9 @@ type CrashRecord struct {
 	AgentSessionID     string `json:"agentSessionId,omitempty"`
 	// Quota is set when the adapter classified the failure as quota.
 	Quota *Quota `json:"quota,omitempty"`
+	// ModelRefused is set when the adapter classified the failure as the
+	// CLI refusing the step's model.
+	ModelRefused *ModelRefusal `json:"modelRefused,omitempty"`
 }
 
 type CrashLedger struct {

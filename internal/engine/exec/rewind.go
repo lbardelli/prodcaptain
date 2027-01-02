@@ -438,7 +438,7 @@ func isBlockingOutcome(ctx *model.ExecutionContext, step *model.Step, outcome St
 	if outcome == OutcomeAborted {
 		return true
 	}
-	if quotaFailure(ctx, step, outcome) {
+	if quotaFailure(ctx, step, outcome) || modelRefusal(ctx, outcome) {
 		return true
 	}
 	// A read-only step that wrote always stops the scope (P7).
@@ -454,6 +454,14 @@ func isBlockingOutcome(ctx *model.ExecutionContext, step *model.Step, outcome St
 // repair replay goes on past it (P7).
 func permissionFailure(ctx *model.ExecutionContext, outcome StepOutcome) bool {
 	return outcome == OutcomeFailed && ctx.StepFailure.Kind == model.FailurePermission
+}
+
+// modelRefusal reports whether a failed outcome is one ctx's step failure
+// names as the CLI refusing the step's model (#93): no flow control tolerates
+// it, warn_on_quota included, and no loop, replay or repair runs the role
+// again on that model.
+func modelRefusal(ctx *model.ExecutionContext, outcome StepOutcome) bool {
+	return outcome == OutcomeFailed && ctx.StepFailure.Kind == model.FailureModel
 }
 
 // quotaFailure reports whether a failed outcome of step is one ctx's step
@@ -598,7 +606,7 @@ func AfterStepDispatch(ctx *model.ExecutionContext, steps []model.Step, i int, b
 
 	// A quota failure ends the cycle even on a step whose continue_on_failure
 	// or warn_on_failure would let the replay go on (ADR-008).
-	quota := quotaFailure(ctx, &steps[i], outcome)
+	quota := quotaFailure(ctx, &steps[i], outcome) || modelRefusal(ctx, outcome)
 	if replaying && isBlockingOutcome(ctx, &steps[i], outcome) {
 		absorbed = true
 		if stop := AbsorbReplayFailure(ctx, checkStep, steps[i].ID, outcome); stop {
@@ -665,7 +673,7 @@ func AbsorbReplayFailure(ctx *model.ExecutionContext, checkStep *model.Step, fai
 	// read-only step's write ends it too, with its kind kept: no replay runs
 	// again past the write (P7).
 	violated := ctx.StepFailure.Kind == model.FailurePermission
-	if frame.Attempts >= frame.Budget || ctx.StepFailure.Kind == model.FailureQuota || violated {
+	if frame.Attempts >= frame.Budget || ctx.StepFailure.Kind == model.FailureQuota || ctx.StepFailure.Kind == model.FailureModel || violated {
 		if violated {
 			// Kept: the run fails on the write, never on the budget.
 		} else if frame.LastAttemptCrashed && frame.LastCrashPrefix != "" {

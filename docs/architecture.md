@@ -161,7 +161,7 @@ See [ADR-001](adr/ADR-001-absorbed-engine.md).
   - repairs;
   - writes state durably (atomic and fsynced, through `stateio`);
   - emits events.
-- **Outcomes and failure kinds.** A step ends as success, failed, aborted, exhausted or skipped. A failure is `step`, `infrastructure` or `quota`.
+- **Outcomes and failure kinds.** A step ends as success, failed, aborted, exhausted or skipped. A failure is `step`, `infrastructure`, `quota` or `model_refused`: an agent whose CLI refused the role's model, which an optional adapter interface, `ModelRefusalClassifier(exit, stdout, stderr)`, finds in a failed turn that isn't quota. No `continue_on_failure`, `warn_on_failure` or `warn_on_quota` tolerates it, and no loop, replay or repair runs the step again on that model; the run fails with `prodcaptain resume <run> --role <role> --model <model>` as its next action (#93, P9).
 - **Recovery.** `ResolveResumeStep` either re-runs the incomplete step or moves past it.
 - **Independent of the interfaces** ([ADR-031](adr/ADR-031-linux-platform-support.md)). No package under `internal/engine` imports `internal/app` or anything in `vscode/`; outside itself, it imports only `internal/agentcli`, `internal/steps` and `internal/schema`. A test in `internal/content` reads the engine's import graph for the darwin and linux targets, so a later desktop interface can reuse the engine.
 
@@ -767,6 +767,7 @@ The webview:
 - **Codex's own sandbox on Linux** (`tool.codex.sandbox`, Linux only): `codex sandbox -- /bin/true` with the pinned copy; a failure is a problem with the same sysctl fix.
 - **Project runtimes and test devices** (#258, #259). On Linux, a profile that configures them gets a problem, "not available on Linux in this release", with its reason ([Project runtime and test devices](#project-runtime-and-test-devices)). For each profile with a runtime: `limactl` at or above the minimum version in `pins.go`, and the runtime probe. For each profile with a mobile check: `xcrun simctl`, `xcodebuild` and `idb` for iOS; the Android `emulator`, `adb` and the profile's AVD for Android. A profile with neither is not checked for them. A missing tool is a problem with its fix, and refuses no run: the check that needs it can't run (#332).
 - **Newer releases** of the pinned CLIs (`cli.newer_release`, SEC-2), a warning only.
+- **Roles' models** (`models`, #93). For each project's next run, as its profile and the settings merge its roles: a role whose model belongs to another provider, as the model lists or its family say, is a problem; so is a Codex role's model that `codex debug models`, run as a launch is on the run's first Codex account, doesn't list, with the models it lists. Each fix sets the model in the layer it comes from. A list that can't be read is a warning that the model wasn't checked. Every run start runs it too, as it runs `cli.newer_release`, so a problem refuses the run before it has a folder.
 
 - **Setup** (#332). `doctor` checks the Mac, the tools and the accounts. Whether a project's own checks can run is `prodcaptain setup`'s diagnosis, which uses the diagnosis and repair of the develop-issue pipeline, and it points to `doctor`'s fix for a tool or an account.
 

@@ -57,9 +57,10 @@ func emitStepEnd(ctx *model.ExecutionContext, prefix string, startTime time.Time
 	addStepFailureAuditData(ctx, step, outcome, data)
 	// A quota failure is never a warning: it stops the run (ADR-008), unless
 	// the step has warn_on_quota (ADR-021). A read-only step's permission
-	// violation never is (P7).
+	// violation never is (P7), nor a model the CLI refused (#93).
 	if step != nil && step.WarnOnFailure && (outcome == string(OutcomeFailed) || outcome == string(OutcomeExhausted)) &&
-		(ctx.StepFailure.Kind != model.FailureQuota || step.WarnOnQuota) && ctx.StepFailure.Kind != model.FailurePermission {
+		(ctx.StepFailure.Kind != model.FailureQuota || step.WarnOnQuota) && ctx.StepFailure.Kind != model.FailurePermission &&
+		ctx.StepFailure.Kind != model.FailureModel {
 		data["status"] = "warning"
 		ctx.WarningOrigins.Add(prefix)
 	}

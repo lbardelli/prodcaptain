@@ -470,7 +470,7 @@ func (a *app) specFor(home, id, worktree string, layer profile.Layer, doc []byte
 	}
 	resolved, err := profile.Resolve(profile.Layer{}, layer, settings)
 	if err != nil {
-		return runs.Spec{}, profileError(err)
+		return runs.Spec{}, modelRefusal(err, id, layer, settings)
 	}
 	pins := profile.NewPins(resolved, doc)
 	pins.CLIs = a.resolveCLIs()
@@ -482,6 +482,28 @@ func (a *app) specFor(home, id, worktree string, layer profile.Layer, doc []byte
 		Pins: pins, Version: binaryVersion(), Commit: binaryCommit(),
 		Prerequisites: a.prerequisites(home),
 	}, nil
+}
+
+// modelRefusal is the refusal of a run that Resolve refused: for a role whose
+// model belongs to another provider (#93), it names where the role's CLI and
+// model come from and the command that changes the model, in the layer it
+// comes from. No run is created. ProdCaptain never changes either by itself
+// (P9).
+func modelRefusal(err error, id string, layer, settings profile.Layer) error {
+	var me *profile.ModelError
+	if !errors.As(err, &me) {
+		return profileError(err)
+	}
+	_, sources, _ := profile.Explain(layer, settings)
+	key := "roles." + me.Role + ".model"
+	next := "prodcaptain config set " + key + " <model>"
+	if sources[key] == profile.FromProject {
+		next = "prodcaptain profile set --profile " + id + " " + key + " <model>"
+	}
+	return &Error{Kind: KindInvalidInput,
+		Message: fmt.Sprintf("project %s: no run was started: roles.%s runs %s, as %s sets it, but its model %s, from %s, is a %s model; give the role a %s model, or an empty value for %s's default",
+			id, me.Role, me.Runs, sourceWords[sources["roles."+me.Role+".cli"]], me.Model, sourceWords[sources[key]], me.Of, me.Runs, me.Runs),
+		Next: next}
 }
 
 // accountPins are the accounts a run may use, by provider, in the
@@ -521,15 +543,18 @@ func (a *app) resolveCLIs() map[string]profile.CLIPin {
 }
 
 // prerequisites runs a workflow's prerequisites when a run of the project in
-// worktree starts, from the registry doctor runs, and the newer-release check
-// every run start runs (SEC-2). Each warning and problem is shown with its
-// fix. A problem refuses the start, with the findings as the error's detail; a
-// warning refuses nothing, and the run records the newer-release check's in
-// its events.jsonl.
+// worktree starts, from the registry doctor runs, and the checks every run
+// start runs: the newer-release check (SEC-2) and the roles' models (#93).
+// Each warning and problem is shown with its fix. A problem refuses the
+// start, with the findings as the error's detail, and no run is created; a
+// warning refuses nothing, and the run records those two checks' in its
+// events.jsonl, such as a model that wasn't checked.
 func (a *app) prerequisites(home string) func(string, string, []string) ([]runs.Warning, error) {
 	return func(workflow, worktree string, ids []string) ([]runs.Warning, error) {
-		if !slices.Contains(ids, doctor.NewerReleaseCheck) {
-			ids = append(slices.Clone(ids), doctor.NewerReleaseCheck)
+		for _, id := range []string{doctor.NewerReleaseCheck, doctor.ModelsCheck} {
+			if !slices.Contains(ids, id) {
+				ids = append(slices.Clone(ids), id)
+			}
 		}
 		rep, err := doctor.Default.Prerequisites(context.Background(), a.doctorEnv(home, worktree), ids)
 		if err != nil {
@@ -543,7 +568,7 @@ func (a *app) prerequisites(home string) func(string, string, []string) ([]runs.
 			if c.Status == doctor.StatusWarning {
 				a.warnings = append(a.warnings, c)
 			}
-			if c.Status == doctor.StatusWarning && c.ID == doctor.NewerReleaseCheck {
+			if c.Status == doctor.StatusWarning && (c.ID == doctor.NewerReleaseCheck || c.ID == doctor.ModelsCheck) {
 				for _, p := range c.Problems {
 					recorded = append(recorded, runs.Warning{Check: c.ID, Message: p.Message, Fix: p.Fix})
 				}

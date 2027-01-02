@@ -179,7 +179,7 @@ func newViewWorld(t *testing.T) *viewWorld {
 		"git":    "#!/bin/sh\necho 'git version 2.50.1'\n",
 		"gh":     "#!/bin/sh\nif [ \"$1\" = auth ]; then echo \"  - Token scopes: 'project', 'repo'\"; else echo 'gh version 2.107.0'; fi\n",
 		"claude": "#!/bin/sh\ncase \"$*\" in *\"auth status\"*) echo '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'; exit 0;; esac\necho '2.1.332 (Claude Code)'\n",
-		"codex":  "#!/bin/sh\ncase \"$*\" in *\"login status\"*) echo 'Logged in using ChatGPT'; exit 0;; esac\necho 'codex-cli 0.177.4'\n",
+		"codex":  "#!/bin/sh\ncase \"$*\" in *\"login status\"*) echo 'Logged in using ChatGPT'; exit 0;; *\"debug models\"*) echo '{\"models\":[{\"slug\":\"gpt-6.2-sol\",\"visibility\":\"list\"}]}'; exit 0;; esac\necho 'codex-cli 0.177.4'\n",
 	}
 	writeFiles(t, bin, tools)
 	for name := range tools {

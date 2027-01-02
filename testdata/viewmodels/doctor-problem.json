@@ -214,6 +214,12 @@
               "status": "ok"
             }
           ]
+        },
+        {
+          "id": "models",
+          "status": "ok",
+          "summary": "each role's model is one its provider offers",
+          "problems": []
         }
       ],
       "problems": 1,

@@ -50,6 +50,11 @@ func recordAgentCrash(ctx *model.ExecutionContext, step *model.Step, prefix stri
 	}
 	if invocation != nil {
 		record.Quota = invocation.Quota
+		if r := invocation.ModelRefused; r != nil {
+			refused := *r
+			refused.Role = stepProfileName(step, ctx)
+			record.ModelRefused = &refused
+		}
 	}
 	if runErr != nil {
 		record.Error = runErr.Error()
@@ -71,6 +76,9 @@ func ClassifyCrash(record *model.CrashRecord, repairAttempts int) string {
 	if message == "" && record.Quota != nil {
 		message = record.Quota.Evidence
 	}
+	if r := record.ModelRefused; r != nil && record.Error == "" {
+		message = ModelRefusalMessage(r)
+	}
 	if message == "" {
 		message = firstCrashLine(record.Stderr)
 	}
@@ -83,10 +91,7 @@ func ClassifyCrash(record *model.CrashRecord, repairAttempts int) string {
 	if runes := []rune(message); len(runes) > maxCrashReasonRunes {
 		message = string(runes[:maxCrashReasonRunes-1]) + "…"
 	}
-	kind := model.FailureInfrastructure
-	if record.Quota != nil {
-		kind = model.FailureQuota
-	}
+	kind := model.CrashFailure(record).Kind
 	reason := name + " failed (" + string(kind) + "): " + message
 	if repairAttempts > 0 {
 		reason += fmt.Sprintf(" after %d repair attempts", repairAttempts)
@@ -101,4 +106,34 @@ func firstCrashLine(value string) string {
 		}
 	}
 	return ""
+}
+
+// ModelRefusalMessage says that the CLI refused the role's model, in its own
+// words (#93).
+func ModelRefusalMessage(r *model.ModelRefusal) string {
+	role := r.Role
+	if role == "" {
+		role = "the step's role"
+	} else {
+		role = "the role " + role
+	}
+	model := r.Model
+	if model == "" {
+		model = "its default model"
+	}
+	message := "the CLI refused " + model + ", the model of " + role
+	if r.Evidence != "" {
+		message += " (" + r.Evidence + ")"
+	}
+	return message
+}
+
+// ModelRefusalNext is the resume that runs the run called run again with
+// role on another model (J5.3, #93): ProdCaptain never chooses one (P9), so
+// <model> is the operator's to fill in. It is "" when the role isn't known.
+func ModelRefusalNext(run string, r *model.ModelRefusal) string {
+	if r == nil || r.Role == "" {
+		return ""
+	}
+	return "prodcaptain resume " + run + " --role " + r.Role + " --model <model>"
 }
