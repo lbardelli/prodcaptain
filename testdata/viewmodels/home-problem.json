@@ -217,6 +217,12 @@
             "status": "ok",
             "summary": "1 valid, each worktree present",
             "problems": []
+          },
+          {
+            "id": "models",
+            "status": "skipped",
+            "summary": "no role sets a model: each CLI's default applies",
+            "problems": []
           }
         ],
         "ready": false,
@@ -251,6 +257,12 @@
             "id": "profiles",
             "label": "Project profiles are valid",
             "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "skipped",
             "problems": []
           }
         ],
@@ -310,6 +322,12 @@
             "status": "ok",
             "summary": "1 valid, each worktree present",
             "problems": []
+          },
+          {
+            "id": "models",
+            "status": "skipped",
+            "summary": "no role sets a model: each CLI's default applies",
+            "problems": []
           }
         ],
         "ready": false,
@@ -350,6 +368,12 @@
             "id": "profiles",
             "label": "Project profiles are valid",
             "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "skipped",
             "problems": []
           }
         ],
@@ -404,6 +428,12 @@
             "status": "ok",
             "summary": "1 valid, each worktree present",
             "problems": []
+          },
+          {
+            "id": "models",
+            "status": "skipped",
+            "summary": "no role sets a model: each CLI's default applies",
+            "problems": []
           }
         ],
         "ready": false,
@@ -445,6 +475,12 @@
             "label": "Project profiles are valid",
             "status": "ok",
             "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "skipped",
+            "problems": []
           }
         ],
         "start": "Install gh first",
@@ -483,6 +519,12 @@
             "status": "ok",
             "summary": "1 valid, each worktree present",
             "problems": []
+          },
+          {
+            "id": "models",
+            "status": "skipped",
+            "summary": "no role sets a model: each CLI's default applies",
+            "problems": []
           }
         ],
         "ready": false,
@@ -517,6 +559,12 @@
             "id": "profiles",
             "label": "Project profiles are valid",
             "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "skipped",
             "problems": []
           }
         ],
@@ -582,6 +630,12 @@
             "status": "ok",
             "summary": "1 valid, each worktree present",
             "problems": []
+          },
+          {
+            "id": "models",
+            "status": "skipped",
+            "summary": "no role sets a model: each CLI's default applies",
+            "problems": []
           }
         ],
         "ready": false,
@@ -622,6 +676,12 @@
             "id": "profiles",
             "label": "Project profiles are valid",
             "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "skipped",
             "problems": []
           }
         ],
@@ -669,6 +729,12 @@
             "id": "profiles",
             "status": "ok",
             "summary": "1 valid, each worktree present",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "status": "skipped",
+            "summary": "no role sets a model: each CLI's default applies",
             "problems": []
           }
         ],
@@ -719,6 +785,12 @@
             "label": "Project profiles are valid",
             "status": "ok",
             "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "skipped",
+            "problems": []
           }
         ],
         "start": "Start"
@@ -765,6 +837,12 @@
                 "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
               }
             ]
+          },
+          {
+            "id": "models",
+            "status": "skipped",
+            "summary": "no role sets a model: each CLI's default applies",
+            "problems": []
           }
         ],
         "ready": false,
@@ -794,6 +872,12 @@
                 "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
               }
             ]
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "skipped",
+            "problems": []
           }
         ],
         "start": "Install gh first",
@@ -844,6 +928,12 @@
             "status": "ok",
             "summary": "1 valid, each worktree present",
             "problems": []
+          },
+          {
+            "id": "models",
+            "status": "skipped",
+            "summary": "no role sets a model: each CLI's default applies",
+            "problems": []
           }
         ],
         "ready": false,
@@ -878,6 +968,12 @@
             "id": "profiles",
             "label": "Project profiles are valid",
             "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "skipped",
             "problems": []
           }
         ],
@@ -932,6 +1028,12 @@
             "status": "ok",
             "summary": "1 valid, each worktree present",
             "problems": []
+          },
+          {
+            "id": "models",
+            "status": "skipped",
+            "summary": "no role sets a model: each CLI's default applies",
+            "problems": []
           }
         ],
         "ready": false,
@@ -972,6 +1074,12 @@
             "id": "profiles",
             "label": "Project profiles are valid",
             "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "skipped",
             "problems": []
           }
         ],
@@ -1036,6 +1144,12 @@
             "id": "profiles",
             "status": "ok",
             "summary": "1 valid, each worktree present",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "status": "skipped",
+            "summary": "no role sets a model: each CLI's default applies",
             "problems": []
           }
         ],
@@ -1108,6 +1222,12 @@
             "id": "profiles",
             "label": "Project profiles are valid",
             "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "skipped",
             "problems": []
           }
         ],

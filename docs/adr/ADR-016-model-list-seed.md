@@ -17,6 +17,8 @@ supersedes: null
 
 **Proposed** on 2026-12-20, from the feature brief `model-list-seed`. The operator chose the source of the seed and settled its four design questions on 2026-12-20. As an ADR, it is accepted when the operator approves the PR that adds it.
 
+**Superseded in part** by #93: the pinned list still drives the settings, the efforts and the families, but the `models` check of doctor and every run start asks Codex, with `codex debug models`, which models it offers the account a run uses, and refuses a run whose Codex role's model isn't one of them. A list that check can't read refuses nothing. "ProdCaptain never asks a CLI for its models" below no longer holds for that check.
+
 ## Context
 
 - **The lists start empty.** Issue #40 (PR #135) adds one model list per provider to the user settings: each model's ID, label, supported efforts and model family. Its scope leaves the lists empty, so the operator has to know every model ID before choosing one. The project overview (§6.3) wants them seeded with the models the installed CLIs offer.

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -45,7 +46,7 @@ func parseSettings(path string, data []byte) (Layer, error) {
 // file's other keys, such as the accounts, stay as they are.
 func Set(home, key, value string) error {
 	return UpdateSettings(home, func(doc map[string]json.RawMessage) error {
-		var l Layer
+		var l, old Layer
 		// The file's keys that hold its Layer.
 		fields := map[string]any{"roles": &l.Roles, "budgets": &l.Budgets, "models": &l.Models, "ci": &l.CI}
 		for k, into := range fields {
@@ -54,6 +55,11 @@ func Set(home, key, value string) error {
 					return err
 				}
 			}
+		}
+		if data, err := json.Marshal(l); err != nil {
+			return err
+		} else if err := json.Unmarshal(data, &old); err != nil {
+			return err
 		}
 		if err := l.set(key, value); err != nil {
 			return err
@@ -65,10 +71,10 @@ func Set(home, key, value string) error {
 		if err := schema.Validate(nil, "settings", data); err != nil {
 			return err
 		}
-		if _, err := Resolve(Layer{}, Layer{}, l); err != nil {
+		if err := checkWrite(merge(Layer{}, Layer{}, old), merge(Layer{}, Layer{}, l)); err != nil {
 			return err
 		}
-		if err := checkProjects(home, key, l); err != nil {
+		if err := checkProjects(home, key, old, l); err != nil {
 			return err
 		}
 		var layer map[string]json.RawMessage
@@ -83,13 +89,41 @@ func Set(home, key, value string) error {
 	})
 }
 
-// checkProjects refuses settings that give a project's role, as the project's
-// next run merges it, a model of another provider than the one the role runs
-// (#93), when key is that role's CLI or model: the projects the change
-// affects. A profile that can't be read is the profiles check's to report.
-func checkProjects(home, key string, settings Layer) error {
+// checkWrite checks the roles a write leaves, after, as Resolve does, with
+// before the roles as they were: a role whose model belongs to another
+// provider (#93) refuses the write only when the write made it so, so the
+// fix of one such role is taken while another is still to fix, and run and
+// doctor report that one. Any other error refuses the write.
+func checkWrite(before, after Layer) error {
+	for _, name := range slices.Sorted(maps.Keys(after.Roles)) {
+		if err := newRoleError(before, after, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// newRoleError is the error CheckRole gives role name in after, unless it
+// is the same model mismatch (#93) the role had in before.
+func newRoleError(before, after Layer, name string) error {
+	err := CheckRole(after.Models, name, after.Roles[name])
+	var now, was *ModelError
+	if errors.As(err, &now) && errors.As(CheckRole(before.Models, name, before.Roles[name]), &was) && *now == *was {
+		return nil
+	}
+	return err
+}
+
+// checkProjects refuses settings, from old, that give a project's role, as
+// the project's next run merges it, a model of another provider than the one
+// the role runs (#93), when key is a role's CLI or model or a model list's:
+// the projects the change affects. A role the settings already gave such a
+// model is left to run and doctor to report. A profile that can't be read is
+// the profiles check's to report.
+func checkProjects(home, key string, old, settings Layer) error {
 	parts := strings.Split(key, ".")
-	if len(parts) != 3 || parts[0] != "roles" || (parts[2] != "cli" && parts[2] != "model") {
+	roleKey := len(parts) == 3 && parts[0] == "roles" && (parts[2] == "cli" || parts[2] == "model")
+	if !roleKey && parts[0] != "models" {
 		return nil
 	}
 	entries, err := os.ReadDir(projectsDir(home))
@@ -105,9 +139,12 @@ func checkProjects(home, key string, settings Layer) error {
 		if err != nil {
 			continue
 		}
-		merged := merge(Layer{}, p.Layer, settings)
-		if err := CheckRole(merged.Models, parts[1], merged.Roles[parts[1]]); err != nil {
-			return fmt.Errorf("project %s: %w", p.ID, err)
+		before, after := merge(Layer{}, p.Layer, old), merge(Layer{}, p.Layer, settings)
+		for _, name := range slices.Sorted(maps.Keys(after.Roles)) {
+			var me *ModelError
+			if err := newRoleError(before, after, name); errors.As(err, &me) {
+				return fmt.Errorf("project %s: %w", p.ID, err)
+			}
 		}
 	}
 	return nil
@@ -151,7 +188,8 @@ func SetProject(home string, p *Profile, key, value string) error {
 		if old == nil {
 			return nil, fmt.Errorf("profile %s: %w", p.Path, fs.ErrNotExist)
 		}
-		if err := decode("profile-1", old, &Profile{}); err != nil {
+		prev := &Profile{}
+		if err := decode("profile-1", old, prev); err != nil {
 			return nil, fmt.Errorf("profile %s: %w", p.Path, err)
 		}
 		dec := json.NewDecoder(bytes.NewReader(old))
@@ -205,7 +243,7 @@ func SetProject(home string, p *Profile, key, value string) error {
 		if err := decode("profile-1", out, next); err != nil {
 			return nil, fmt.Errorf("profile %s: %w", p.Path, err)
 		}
-		if _, err := Resolve(Layer{}, next.Layer, settings); err != nil {
+		if err := checkWrite(merge(Layer{}, prev.Layer, settings), merge(Layer{}, next.Layer, settings)); err != nil {
 			return nil, err
 		}
 		if bytes.Equal(out, before) {

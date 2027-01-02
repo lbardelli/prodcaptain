@@ -25,6 +25,7 @@ import (
 	"prodcaptain/internal/factory/criteria"
 	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -428,7 +429,7 @@ func (a *app) runSpec(home, id string) (runs.Spec, error) {
 	if err != nil {
 		return runs.Spec{}, profileError(err)
 	}
-	return a.specFor(home, p.ID, p.Worktree, p.Layer, p.Doc)
+	return a.specFor(home, p.ID, p.Worktree, p)
 }
 
 // setupSpec is what a setup run starts from in a checkout no profile names
@@ -458,12 +459,23 @@ func (a *app) setupSpec(home, worktree, id string) (runs.Spec, error) {
 	case !errors.Is(err, fs.ErrNotExist):
 		return runs.Spec{}, errf(KindInvalidInput, "the project id %q has a profile that can't be read (%v): give this project another with id=<project id>", id, err)
 	}
-	return a.specFor(home, id, worktree, profile.Layer{}, nil)
+	return a.specFor(home, id, worktree, nil)
 }
 
-// specFor is a new run's spec for the project id in worktree, its profile's
-// layer and document merged with the settings into the run's pins.
-func (a *app) specFor(home, id, worktree string, layer profile.Layer, doc []byte) (runs.Spec, error) {
+// specFor is a new run's spec for the project id in worktree, its profile p's
+// layer and document merged with the settings into the run's pins; p is nil
+// for a project with no profile yet. The models check the start runs reads
+// those same roles, and the Codex account the pins name first (#93).
+func (a *app) specFor(home, id, worktree string, p *profile.Profile) (runs.Spec, error) {
+	var layer profile.Layer
+	var doc []byte
+	if p != nil {
+		layer, doc = p.Layer, p.Doc
+	}
+	allow, err := selection.AllowsAPIBilling(p)
+	if err != nil {
+		return runs.Spec{}, profileError(err)
+	}
 	settings, err := profile.LoadSettings(home)
 	if err != nil {
 		return runs.Spec{}, profileError(err)
@@ -477,10 +489,18 @@ func (a *app) specFor(home, id, worktree string, layer profile.Layer, doc []byte
 	if pins.Accounts, err = a.accountPins(home, pins.CLIs); err != nil {
 		return runs.Spec{}, profileError(err)
 	}
+	codex := accounts.Default(accounts.Codex)
+	if first := pins.Accounts[accounts.Codex]; len(first) > 0 {
+		codex = accounts.Account{Provider: accounts.Codex, N: first[0].N, Billing: first[0].Billing}
+		if codex.N > 1 {
+			codex.Dir = accounts.Folder(home, accounts.Codex, codex.N)
+		}
+	}
+	roles := &doctor.RunRoles{Project: id, Layer: layer, Settings: settings, Codex: codex, AllowAPIBilling: allow}
 	return runs.Spec{
 		Home: home, Content: a.env.content, Project: id, Worktree: worktree,
 		Pins: pins, Version: binaryVersion(), Commit: binaryCommit(),
-		Prerequisites: a.prerequisites(home),
+		Prerequisites: a.prerequisites(home, roles),
 	}, nil
 }
 
@@ -548,15 +568,18 @@ func (a *app) resolveCLIs() map[string]profile.CLIPin {
 // Each warning and problem is shown with its fix. A problem refuses the
 // start, with the findings as the error's detail, and no run is created; a
 // warning refuses nothing, and the run records those two checks' in its
-// events.jsonl, such as a model that wasn't checked.
-func (a *app) prerequisites(home string) func(string, string, []string) ([]runs.Warning, error) {
+// events.jsonl, such as a model that wasn't checked. The models check reads
+// roles, the roles the run pins, never the profile and settings again.
+func (a *app) prerequisites(home string, roles *doctor.RunRoles) func(string, string, []string) ([]runs.Warning, error) {
 	return func(workflow, worktree string, ids []string) ([]runs.Warning, error) {
 		for _, id := range []string{doctor.NewerReleaseCheck, doctor.ModelsCheck} {
 			if !slices.Contains(ids, id) {
 				ids = append(slices.Clone(ids), id)
 			}
 		}
-		rep, err := doctor.Default.Prerequisites(context.Background(), a.doctorEnv(home, worktree), ids)
+		env := a.doctorEnv(home, worktree)
+		env.Roles = roles
+		rep, err := doctor.Default.Prerequisites(context.Background(), env, ids)
 		if err != nil {
 			return nil, errf(KindInvalidInput, "workflow %s: %v", workflow, err)
 		}

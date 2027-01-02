@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"prodcaptain"
+	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/doctor/doctortest"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/ghx/ghtest"
@@ -258,8 +259,8 @@ func TestHomeDesignBacklog(t *testing.T) {
 	if i < 0 {
 		t.Fatalf("workflows = %+v; want a feature-intake card", v.Workflows)
 	}
-	if fi := v.Workflows[i]; fi.File != "workflows/feature-intake-v1.0.yaml" || len(fi.Checks) != len(fi.Prerequisites) {
-		t.Errorf("feature-intake card = %+v; want the shipped workflow, with its prerequisites checked", fi)
+	if fi := v.Workflows[i]; fi.File != "workflows/feature-intake-v1.0.yaml" || len(fi.Checks) != len(fi.Prerequisites)+1 || fi.Checks[len(fi.Checks)-1].ID != doctor.ModelsCheck {
+		t.Errorf("feature-intake card = %+v; want the shipped workflow, with its prerequisites checked, and the roles' models (#93)", fi)
 	}
 }
 

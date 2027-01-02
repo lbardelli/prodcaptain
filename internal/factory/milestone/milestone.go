@@ -421,6 +421,9 @@ type Children interface {
 	Idle(dir string, do func(runs.Info) error) (runs.Info, error)
 	// Abandon abandons the child run in dir, which the run set aside.
 	Abandon(dir string) error
+	// Repin pins the child run in dir, which failed on a model its CLI
+	// refused, as the milestone run in runDir pins that role (Runs.Repin).
+	Repin(runDir, dir string) error
 }
 
 func (r Runner) builtins() map[string]steps.Func {

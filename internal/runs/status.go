@@ -64,6 +64,9 @@ type Info struct {
 	// PID is the driver's, while the run is running.
 	PID     int      `json:"pid,omitempty"`
 	Actions []string `json:"actions"`
+	// ModelRefused is the role and the model a failed run's CLI refused
+	// (#93): its failure's next action changes that role's model.
+	ModelRefused *model.ModelRefusal `json:"-"`
 
 	driver *model.ProcessIdentity
 	// ending is the driver that holds the run's lock after it recorded how
@@ -211,6 +214,11 @@ func describe(run Run, dir string, s observation) Info {
 		// failure with its own next action.
 		if l.StatusReason == "" {
 			info.Next = s.state.FailureNext
+		}
+		if s.state.FailureKind == model.FailureModel {
+			for i := len(s.state.Crashes) - 1; i >= 0 && info.ModelRefused == nil; i-- {
+				info.ModelRefused = s.state.Crashes[i].ModelRefused
+			}
 		}
 	default: // running, or no status: the driver died
 		info.Status = Interrupted

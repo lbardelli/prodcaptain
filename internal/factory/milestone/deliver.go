@@ -102,6 +102,11 @@ func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	// A child its CLI refused a model goes on pinned as the milestone run is
+	// now, as the operator's resume of the milestone run set it (#93).
+	if err := m.children.Repin(m.in.RunDir, dir); err != nil {
+		return steps.Result{}, err
+	}
 	resumed := true // by the operator: the first drive continues the child as it is
 	var driveErr error
 	for {
@@ -360,6 +365,12 @@ func (m *milestoneRun) childStopped(ctx context.Context, it *Item, dir string, i
 	if err != nil {
 		return steps.Result{}, err
 	}
+	if r := info.ModelRefused; cause != "" && r != nil {
+		// The milestone run's pin reaches this child on the resume, and
+		// every later child is pinned as the milestone run is (Repin).
+		return steps.Result{Outcome: steps.Failed(stopped+"; "+cause,
+			fmt.Sprintf("`%s --role %s --model <model>`, with a model you choose: it goes on with #%d's run, and every later issue's, on that model", m.resume(), r.Role, it.Issue)), Output: it}, nil
+	}
 	if cause != "" {
 		fix := "see what it needs with `prodcaptain status " + it.Child + "`"
 		if next != "" {
@@ -384,8 +395,12 @@ func (m *milestoneRun) childStopped(ctx context.Context, it *Item, dir string, i
 // issue, or "" when it isn't one (ADR-021): GitHub out of reach or its
 // sign-in lost, which a read of GitHub finds; a problem the child's
 // preflight found other than an issue's contracts, such as a lost provider
-// sign-in, refused billing or no required check; or CLIs off their pins.
+// sign-in, refused billing or no required check; CLIs off their pins; or a
+// role's model its CLI refused, which every child is pinned to (#93).
 func (m *milestoneRun) everyIssue(ctx context.Context, info runs.Info) (string, error) {
+	if r := info.ModelRefused; r != nil {
+		return fmt.Sprintf("its CLI refused %s, the model of the role %s, which every issue's run is pinned to, so it affects every issue", r.Model, r.Role), nil
+	}
 	// A refused permission, a rate limit or GitHub out of reach fails the
 	// step (step), with gh's own next action.
 	if _, err := m.gh.Read(ctx, "api", "rate_limit"); err != nil {
@@ -615,6 +630,42 @@ func (Runs) Start(runDir string, issue int) (string, error) {
 		Target: &runs.Target{Branch: led.RC.Branch, By: parent.ID},
 	})
 	return dir, err
+}
+
+// Repin pins the role whose model the CLI refused to the child run in dir,
+// when it failed so (#93), as the milestone run in runDir pins that role now:
+// the operator's `prodcaptain resume <milestone run> --role <role> --model
+// <model>` reaches the child the run goes on with, as it reaches the
+// children started later. It changes nothing when the two pin the role
+// alike, and never picks a model itself (P9).
+func (Runs) Repin(runDir, dir string) error {
+	info, err := runs.Status(dir)
+	if err != nil || info.ModelRefused == nil {
+		return err
+	}
+	role := info.ModelRefused.Role
+	parent, err := profile.ReadPins(runDir)
+	if err != nil {
+		return fmt.Errorf("read the run's pins: %w", err)
+	}
+	child, err := profile.ReadPins(dir)
+	if err != nil {
+		return fmt.Errorf("read the pins of %s: %w", info.ID, err)
+	}
+	want, have := parent.Effective().Roles[role], child.Effective().Roles[role]
+	reason := "the milestone run " + filepath.Base(runDir) + " pins it"
+	var changes []profile.PinChange
+	for _, f := range []struct{ field, want, have string }{
+		{"provider", want.Provider, have.Provider}, {"model", want.Model, have.Model}, {"effort", want.Effort, have.Effort},
+	} {
+		if f.want != f.have {
+			changes = append(changes, profile.PinChange{Key: "roles." + role + "." + f.field, To: f.want, Reason: reason})
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	return profile.AppendPinChanges(dir, changes)
 }
 
 // Drive drives the child run in dir in this process (runs.DriveHere).

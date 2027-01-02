@@ -514,7 +514,12 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 				Line: strings.TrimSpace(sentence(info.Reason) + fmt.Sprintf(" Its work is kept in pull request #%d. End this run, then review the pull request again: only its checks and review run again.", f.reviewPR)),
 				Tone: toneProblem, Main: main(runs.ActionAbandon, "End this run", "End run")}
 		}
-		return nextStep{Headline: "This run failed at " + f.step(), Line: orText(sentence(info.Reason), "Re-run it, or resume it once the cause is fixed."),
+		line := orText(sentence(info.Reason), "Re-run it, or resume it once the cause is fixed.")
+		if info.ModelRefused != nil && info.Next != "" {
+			// #93: the step runs again only on a model the operator chooses.
+			line += " To go on with another model of your choice: `" + info.Next + "`."
+		}
+		return nextStep{Headline: "This run failed at " + f.step(), Line: line,
 			Tone: toneProblem, Main: main(runs.ActionRerun, "Re-run", "Re-run")}
 	case runs.Completed:
 		todo := 0

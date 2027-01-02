@@ -643,6 +643,26 @@ func TestRunChecksRoleModels(t *testing.T) {
 		!strings.Contains(string(d.Error.Detail), "prodcaptain config set roles.reviewer.model \u003cmodel\u003e") || runCount() != 0 {
 		t.Fatalf("run with an unoffered reviewer model: exit %d, %s, %s, %d runs; want it refused with the offered models and the fix, and no run", code, stdout, stderr, runCount())
 	}
+	// R1-8: Start a run shows flow not ready, with the same problem and fix.
+	flow := func() homeWorkflow {
+		t.Helper()
+		code, stdout, _ := call(repo, "home", "--json")
+		var v homeView
+		if err := json.Unmarshal(decode(t, stdout).Result, &v); code != 0 || err != nil {
+			t.Fatalf("home --json: exit %d, %s (%v)", code, stdout, err)
+		}
+		i := slices.IndexFunc(v.Workflows, func(w homeWorkflow) bool { return w.Name == "flow" })
+		if i < 0 {
+			t.Fatalf("Home's workflows = %+v; want flow", v.Workflows)
+		}
+		return v.Workflows[i]
+	}
+	if w := flow(); w.Ready || !slices.ContainsFunc(w.Checks, func(r doctor.Result) bool {
+		return r.ID == doctor.ModelsCheck && r.Status == doctor.StatusProblem && len(r.Problems) == 1 &&
+			strings.Contains(r.Problems[0].Message, "gpt-5.6-terra") && strings.HasPrefix(r.Problems[0].Fix, "prodcaptain config set roles.reviewer.model <model>")
+	}) {
+		t.Errorf("Start a run's flow = %+v; want it not ready, with the models problem and its fix", w)
+	}
 
 	// The fix: an offered model. The run starts.
 	if code, stdout, _ := call(home, "config", "set", "roles.reviewer.model", "gpt-6.2-sol", "--json"); code != 0 {
@@ -653,6 +673,9 @@ func TestRunChecksRoleModels(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &started); err != nil || code != 0 || started.Result.Status != "completed" {
 		t.Fatalf("run with an offered model: exit %d, %s; want it completed", code, stdout)
 	}
+	if w := flow(); !w.Ready {
+		t.Errorf("Start a run's flow once the model is offered = %+v; want it ready", w)
+	}
 
 	// A list that can't be read refuses nothing: the run says the model
 	// wasn't checked, and records it.
@@ -660,6 +683,34 @@ func TestRunChecksRoleModels(t *testing.T) {
 	code, stdout, _ = call(repo, "run", "flow", "out="+out, "--foreground")
 	if code != 0 || !strings.Contains(stdout, "warning  models: ") || !strings.Contains(stdout, "roles.reviewer.model gpt-6.2-sol, from your settings, wasn't checked") {
 		t.Fatalf("run with no model list: exit %d, %s; want it started, with the warning", code, stdout)
+	}
+	// R1-10: the run records that warning in its events.jsonl.
+	code, stdout, _ = call(repo, "run", "flow", "out="+out, "--foreground", "--json")
+	var unchecked struct {
+		Result struct {
+			Dir    string `json:"dir"`
+			Status string `json:"status"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &unchecked); err != nil || code != 0 || unchecked.Result.Status != "completed" {
+		t.Fatalf("run with no model list: exit %d, %s (%v); want it completed", code, stdout, err)
+	}
+	data, err := os.ReadFile(filepath.Join(unchecked.Result.Dir, audit.EventsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded []map[string]any
+	for line := range strings.Lines(string(data)) {
+		record, err := audit.ParseRecord([]byte(line))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.Type == audit.EventWarning && record.Data["check"] == doctor.ModelsCheck {
+			recorded = append(recorded, record.Data)
+		}
+	}
+	if len(recorded) != 1 || !strings.Contains(recorded[0]["message"].(string), "roles.reviewer.model gpt-6.2-sol, from your settings, wasn't checked") {
+		t.Errorf("the run's models warnings = %v; want the one that says the reviewer's model wasn't checked", recorded)
 	}
 
 	// A Claude role given a GPT model from the settings, as a settings file

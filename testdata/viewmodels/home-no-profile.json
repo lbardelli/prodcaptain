@@ -91,6 +91,12 @@
             "status": "ok",
             "summary": "/fixture/new is a git checkout with a commit, which no profile names",
             "problems": []
+          },
+          {
+            "id": "models",
+            "status": "skipped",
+            "summary": "no role sets a model: each CLI's default applies",
+            "problems": []
           }
         ],
         "ready": true,
@@ -142,6 +148,12 @@
             "label": "This checkout is a new project",
             "status": "ok",
             "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "skipped",
+            "problems": []
           }
         ],
         "start": "Start",
@@ -188,6 +200,12 @@
               "path": "/fixture/bin/gh",
               "version": "gh version 2.107.0"
             }
+          },
+          {
+            "id": "models",
+            "status": "skipped",
+            "summary": "no role sets a model: each CLI's default applies",
+            "problems": []
           }
         ],
         "ready": true,
@@ -225,6 +243,12 @@
             "id": "tool.gh",
             "label": "gh is installed",
             "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "skipped",
             "problems": []
           }
         ],

@@ -1380,13 +1380,13 @@ func TestHomeWithoutProfile(t *testing.T) {
 		case w.Name == "project-inception":
 			// New project ships: it waits only for its prerequisites, this
 			// checkout's being a new project with a commit among them (J8.1).
-			if !slices.Equal(items, []string{"platform", "tool.git", "tool.gh", doctor.NewProjectCheck}) || w.Start == "Not in this build" {
+			if !slices.Equal(items, []string{"platform", "tool.git", "tool.gh", doctor.NewProjectCheck, doctor.ModelsCheck}) || w.Start == "Not in this build" {
 				t.Errorf("New project = %+v; want it shipped, waiting for its prerequisites", w)
 			}
 		case w.Name == "onboard-project":
 			// Onboard existing project ships (J1b.1): it waits only for its
 			// prerequisites.
-			if !slices.Equal(items, []string{"platform", "tool.git", "tool.gh"}) || w.Start == "Not in this build" {
+			if !slices.Equal(items, []string{"platform", "tool.git", "tool.gh", doctor.ModelsCheck}) || w.Start == "Not in this build" {
 				t.Errorf("Onboard existing project = %+v; want it shipped, waiting for its prerequisites", w)
 			}
 		default:

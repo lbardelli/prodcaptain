@@ -43,45 +43,82 @@ type codexOffer struct {
 	err    error
 }
 
-// checkModels: under a run start, the roles of the run's next pins, as the
-// checkout's profile and the settings merge them, or the settings alone for a
-// checkout no profile names yet; under doctor, those of every project's next
-// run, or of the settings alone when there is no project.
+// RunRoles are the roles a run start pins, for the models check (#93): the
+// run's project, the profile layer and the settings its pins were resolved
+// from, the Codex account it uses first and whether its project allows API
+// billing. The check then reads no profile and no settings of its own, so it
+// checks the roles the new run runs, and Codex as that run launches it.
+type RunRoles struct {
+	Project         string
+	Layer, Settings profile.Layer
+	Codex           accounts.Account
+	AllowAPIBilling bool
+}
+
+// modelsTarget is a project whose next run's roles the models check reads,
+// or the settings alone when id is "".
+type modelsTarget struct {
+	id    string
+	layer profile.Layer
+	// codex is the account a Codex role's model is checked for, and allow
+	// whether the launch keeps the API-billing variables.
+	codex accounts.Account
+	allow bool
+	// codexErr is why codex couldn't be found.
+	codexErr error
+}
+
+// checkModels: under a run start, the roles the run pins (e.Roles); under
+// doctor, those of every project's next run, or of the settings alone when
+// there is no project.
 func checkModels(ctx context.Context, e Env) Result {
-	settings, err := profile.LoadSettings(e.Home)
-	if err != nil {
-		return problem(StatusProblem, err.Error(), "correct the settings file the error names")
-	}
-	type target struct {
-		id    string // "" for the settings alone
-		layer profile.Layer
-	}
-	var targets []target
-	if e.Worktree != "" {
-		p, err := profile.ForWorktree(e.Home, e.Worktree)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			targets = append(targets, target{})
-		case err != nil:
-			return Result{Status: StatusSkipped, Summary: "not run, as this checkout's profile can't be read: the profiles check reports it"}
-		default:
-			targets = append(targets, target{id: p.ID, layer: p.Layer})
-		}
+	var settings profile.Layer
+	var targets []modelsTarget
+	if e.Roles != nil {
+		settings = e.Roles.Settings
+		targets = append(targets, modelsTarget{id: e.Roles.Project, layer: e.Roles.Layer, codex: e.Roles.Codex, allow: e.Roles.AllowAPIBilling})
 	} else {
-		list, stop := projectProfiles(e)
-		if stop != nil {
-			return *stop
+		var err error
+		if settings, err = profile.LoadSettings(e.Home); err != nil {
+			return problem(StatusProblem, err.Error(), "correct the settings file the error names")
+		}
+		codex, codexErr := firstCodexAccount(e.Home)
+		var list []*profile.Profile
+		if e.Worktree != "" {
+			// The checkout's profile, or the settings alone for one no
+			// profile names yet.
+			p, err := profile.ForWorktree(e.Home, e.Worktree)
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+			case err != nil:
+				return Result{Status: StatusSkipped, Summary: "not run, as this checkout's profile can't be read: the profiles check reports it"}
+			default:
+				list = append(list, p)
+			}
+		} else {
+			var stop *Result
+			if list, stop = projectProfiles(e); stop != nil {
+				return *stop
+			}
 		}
 		for _, p := range list {
-			targets = append(targets, target{id: p.ID, layer: p.Layer})
+			// A profile whose billing can't be read is the profiles check's
+			// to report; its models are checked without API billing.
+			allow, _ := selection.AllowsAPIBilling(p)
+			targets = append(targets, modelsTarget{id: p.ID, layer: p.Layer, codex: codex, codexErr: codexErr, allow: allow})
 		}
 		if len(targets) == 0 {
-			targets = append(targets, target{})
+			targets = append(targets, modelsTarget{codex: codex, codexErr: codexErr})
 		}
 	}
 
 	var problems, warnings []Problem
-	var offer *codexOffer
+	// Each account and billing reads its own offer, once.
+	type offerKey struct {
+		n     int
+		allow bool
+	}
+	offers := map[offerKey]codexOffer{}
 	checked := 0
 	for _, t := range targets {
 		merged, sources, _ := profile.Explain(t.layer, settings)
@@ -113,9 +150,16 @@ func checkModels(ctx context.Context, e Env) Result {
 			if r.CLI != accounts.Codex {
 				continue
 			}
-			if offer == nil {
-				o := readCodexOffer(ctx, e)
-				offer = &o
+			k := offerKey{t.codex.N, t.allow}
+			offer, ok := offers[k]
+			switch {
+			case ok:
+			case t.codexErr != nil:
+				offer = codexOffer{account: t.codex, err: t.codexErr}
+				offers[k] = offer
+			default:
+				offer = readCodexOffer(ctx, e, t.codex, t.allow)
+				offers[k] = offer
 			}
 			account := fmt.Sprintf("codex account %d", offer.account.N)
 			switch {
@@ -163,28 +207,31 @@ func modelFix(source, project, role string) string {
 	return "prodcaptain config set roles." + role + ".model <model>"
 }
 
-// readCodexOffer reads the models Codex offers the account a run uses first:
-// the first Codex account in the registry's order, as the run's pins list
-// them. The CLI runs as a run launches it, on that account's sign-in.
-func readCodexOffer(ctx context.Context, e Env) codexOffer {
-	o := codexOffer{account: accounts.Default(accounts.Codex)}
-	all, err := accounts.Load(e.Home)
+// firstCodexAccount is the Codex account a project's next run uses first:
+// the first in the registry's order.
+func firstCodexAccount(home string) (accounts.Account, error) {
+	all, err := accounts.Load(home)
 	if err != nil {
-		o.err = fmt.Errorf("the account registry can't be read: %w", err)
-		return o
+		return accounts.Default(accounts.Codex), fmt.Errorf("the account registry can't be read: %w", err)
 	}
 	if mine := accounts.Of(all, accounts.Codex); len(mine) > 0 {
-		o.account = mine[0]
+		return mine[0], nil
 	}
+	return accounts.Default(accounts.Codex), nil
+}
+
+// readCodexOffer reads the models Codex offers account, with the environment
+// a run's launch gives Codex: the account's sign-in, and the API-billing
+// variables only when the project allows API billing (allow), as the launch
+// keeps them (P6).
+func readCodexOffer(ctx context.Context, e Env, account accounts.Account, allow bool) codexOffer {
+	o := codexOffer{account: account}
 	resolved, err := agentcli.Resolve(ctx, accounts.Codex, e.Getenv)
 	if err != nil {
 		o.err = err
 		return o
 	}
-	env := environ(e)
-	if o.account.Billing != accounts.BillingAPI {
-		env = selection.CleanEnv(env, false)
-	}
+	env := selection.CleanEnv(environ(e), allow)
 	env = append(env, "PATH="+e.Getenv("PATH"), "HOME="+e.Getenv("HOME"))
 	env = append(env, o.account.Env()...)
 	status := selection.RunStatusWith(map[string]string{accounts.Codex: resolved.Path})

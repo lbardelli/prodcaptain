@@ -268,6 +268,23 @@ func TestNextStepNeedsTheAction(t *testing.T) {
 	}
 }
 
+// #93: a run that failed because its CLI refused a role's model shows its
+// recorded resume on another model; any other failure doesn't.
+func TestNextStepShowsTheModelResume(t *testing.T) {
+	t.Parallel()
+	resume := "prodcaptain resume r1 --role reviewer --model <model>"
+	refused := runs.Info{Run: runs.Run{ID: "r1"}, Status: runs.Failed, Reason: "the CLI refused gpt-5.6-terra, the model of the role reviewer",
+		Next: resume, ModelRefused: &model.ModelRefusal{Role: "reviewer", Model: "gpt-5.6-terra"}, Actions: []string{runs.ActionResume, runs.ActionRerun}}
+	if n := nextStepOf(refused, runFacts{}); !strings.HasSuffix(n.Line, " To go on with another model of your choice: `"+resume+"`.") {
+		t.Errorf("a refused model: line %q; want it to end with %q", n.Line, resume)
+	}
+	other := refused
+	other.ModelRefused, other.Next = nil, "fix the checks"
+	if n := nextStepOf(other, runFacts{}); strings.Contains(n.Line, "another model") {
+		t.Errorf("another failure: line %q; want no model resume", n.Line)
+	}
+}
+
 // A run its worktree blocks has Recover the worktree as its main action, its
 // argv `recover <run>`; a stale registration on its branch, removing it, with
 // --remove-stale; a milestone run that failed because its worktree can't be

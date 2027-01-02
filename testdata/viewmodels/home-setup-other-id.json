@@ -219,6 +219,12 @@
             "status": "ok",
             "summary": "1 valid, each worktree present",
             "problems": []
+          },
+          {
+            "id": "models",
+            "status": "ok",
+            "summary": "each role's model is one its provider offers",
+            "problems": []
           }
         ],
         "ready": true,
@@ -266,6 +272,12 @@
           {
             "id": "profiles",
             "label": "Project profiles are valid",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
             "status": "ok",
             "problems": []
           }
@@ -323,6 +335,12 @@
             "id": "profiles",
             "status": "ok",
             "summary": "1 valid, each worktree present",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "status": "ok",
+            "summary": "each role's model is one its provider offers",
             "problems": []
           }
         ],
@@ -386,6 +404,12 @@
             "label": "Project profiles are valid",
             "status": "ok",
             "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "ok",
+            "problems": []
           }
         ],
         "start": "Start"
@@ -436,6 +460,12 @@
             "id": "profiles",
             "status": "ok",
             "summary": "1 valid, each worktree present",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "status": "ok",
+            "summary": "each role's model is one its provider offers",
             "problems": []
           }
         ],
@@ -490,6 +520,12 @@
             "label": "Project profiles are valid",
             "status": "ok",
             "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "ok",
+            "problems": []
           }
         ],
         "start": "Start"
@@ -525,6 +561,12 @@
             "id": "profiles",
             "status": "ok",
             "summary": "1 valid, each worktree present",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "status": "ok",
+            "summary": "each role's model is one its provider offers",
             "problems": []
           }
         ],
@@ -562,6 +604,12 @@
           {
             "id": "profiles",
             "label": "Project profiles are valid",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
             "status": "ok",
             "problems": []
           }
@@ -625,6 +673,12 @@
             "id": "profiles",
             "status": "ok",
             "summary": "1 valid, each worktree present",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "status": "ok",
+            "summary": "each role's model is one its provider offers",
             "problems": []
           }
         ],
@@ -698,6 +752,12 @@
             "label": "Project profiles are valid",
             "status": "ok",
             "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "ok",
+            "problems": []
           }
         ],
         "start": "Start"
@@ -743,6 +803,12 @@
             "id": "profiles",
             "status": "ok",
             "summary": "1 valid, each worktree present",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "status": "ok",
+            "summary": "each role's model is one its provider offers",
             "problems": []
           }
         ],
@@ -793,6 +859,12 @@
             "label": "Project profiles are valid",
             "status": "ok",
             "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "ok",
+            "problems": []
           }
         ],
         "start": "Start"
@@ -838,6 +910,12 @@
               "path": "/fixture/bin/gh",
               "version": "gh version 2.107.0"
             }
+          },
+          {
+            "id": "models",
+            "status": "ok",
+            "summary": "each role's model is one its provider offers",
+            "problems": []
           }
         ],
         "ready": true,
@@ -874,6 +952,12 @@
           {
             "id": "tool.gh",
             "label": "gh is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
             "status": "ok",
             "problems": []
           }
@@ -923,6 +1007,12 @@
             "id": "profiles",
             "status": "ok",
             "summary": "1 valid, each worktree present",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "status": "ok",
+            "summary": "each role's model is one its provider offers",
             "problems": []
           }
         ],
@@ -976,6 +1066,12 @@
             "label": "Project profiles are valid",
             "status": "ok",
             "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
+            "status": "ok",
+            "problems": []
           }
         ],
         "start": "Start"
@@ -1026,6 +1122,12 @@
             "id": "profiles",
             "status": "ok",
             "summary": "1 valid, each worktree present",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "status": "ok",
+            "summary": "each role's model is one its provider offers",
             "problems": []
           }
         ],
@@ -1078,6 +1180,12 @@
           {
             "id": "profiles",
             "label": "Project profiles are valid",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
             "status": "ok",
             "problems": []
           }
@@ -1142,6 +1250,12 @@
             "id": "profiles",
             "status": "ok",
             "summary": "1 valid, each worktree present",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "status": "ok",
+            "summary": "each role's model is one its provider offers",
             "problems": []
           }
         ],
@@ -1236,6 +1350,12 @@
           {
             "id": "profiles",
             "label": "Project profiles are valid",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "models",
+            "label": "Each role's model is one its provider offers",
             "status": "ok",
             "problems": []
           }
