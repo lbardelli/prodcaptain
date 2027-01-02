@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"prodcaptain/internal/devices"
 	"prodcaptain/internal/devices/devicestest"
@@ -26,44 +27,56 @@ import (
 // open one: the probe's port is a stand-in.
 func init() { lima.UseProbeListener(limatest.NoPort) }
 
-// TestChildrenUseTheVMAndDevicesTheRoundStarted (#82): the round's checks
-// start the project's VM, boot its simulator and start an emulator for the
-// milestone run; each child it then delivers starts and uses them as its
-// own, the second as the first, as the milestone run stops what it started
-// before it drives a child. A VM the milestone run didn't start is still
-// refused to a child, and left running.
-func TestChildrenUseTheVMAndDevicesTheRoundStarted(t *testing.T) {
+// runtimeWorld is a milestone run of the project demo whose limactl and
+// device tools are the recording stubs, and whose children's drives are
+// f.children.drive.
+type runtimeWorld struct {
+	f       *fixture
+	vmStub  *limatest.Stub
+	devStub *devicestest.Stub
+	// limactl is the limactl the runs use: the stub, behind a wrapper
+	// whose list hangs while a file slow is beside it, as a slow limactl
+	// does.
+	limactl string
+	use     func(dir string) error
+}
+
+func newRuntimeWorld(t *testing.T) *runtimeWorld {
+	t.Helper()
 	f := newFixture(t, "", nil)
 	gittest.Git(t, f.worktree, "push", "-q", "origin", "main:refs/heads/"+rcStage6)
 	f.gh.On(t, "api --include repos/o/r/issues/", ok(`{"state": "open"}`))
-	ctx := context.Background()
-
-	vmStub := limatest.New(t, lima.InstanceName("demo"))
-	vars := map[string]string{lima.EnvLimactl: vmStub.Path, "PATH": os.Getenv("PATH"), "HOME": f.home}
+	w := &runtimeWorld{f: f, vmStub: limatest.New(t, lima.InstanceName("demo")), devStub: devicestest.New(t)}
+	dir := t.TempDir()
+	w.limactl = filepath.Join(dir, "limactl")
+	write(t, w.limactl, "#!/bin/sh\nif [ \"$1\" = list ] && [ -e '"+dir+"/slow' ]; then : > '"+dir+"/listing'; exec sleep 30; fi\nexec '"+w.vmStub.Path+"' \"$@\"\n")
+	if err := os.Chmod(w.limactl, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	vars := map[string]string{lima.EnvLimactl: w.limactl, "PATH": os.Getenv("PATH"), "HOME": f.home}
 	vm, err := lima.New(f.home, "demo", func(k string) string { return vars[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
 	rt := profile.Runtime{Kind: profile.RuntimeLima}
-	devStub := devicestest.New(t)
-	tools := devices.Find(func(k string) string { return devStub.Env()[k] })
+	tools := devices.Find(func(k string) string { return w.devStub.Env()[k] })
 	cfg := profile.Devices{IOS: &profile.IOSDevice{DeviceType: "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation", Runtime: devicestest.Runtime}}
 	// use is what a check of the run in dir does: it starts the VM and
 	// boots the simulator, or uses them as the run's own.
-	use := func(dir string) error {
-		if err := lima.Open(dir, f.worktree, f.home, vm, rt).Ensure(ctx, io.Discard); err != nil {
+	w.use = func(dir string) error {
+		if err := lima.Open(dir, f.worktree, f.home, vm, rt).Ensure(context.Background(), io.Discard); err != nil {
 			return err
 		}
-		_, err := devices.Open(dir, f.worktree, "shop", cfg, tools).Ensure(ctx, profile.PlatformIOS, io.Discard)
+		_, err := devices.Open(dir, f.worktree, "shop", cfg, tools).Ensure(context.Background(), profile.PlatformIOS, io.Discard)
 		return err
 	}
 
 	// The round's checks, in the milestone run: the VM and the simulator,
 	// and an emulator that runs for it.
-	if err := use(f.dir); err != nil {
+	if err := w.use(f.dir); err != nil {
 		t.Fatalf("the round's checks: %v", err)
 	}
-	pid := devStub.StartEmulator(t, 5554)
+	pid := w.devStub.StartEmulator(t, 5554)
 	identity, err := interactive.ReadProcessIdentity(pid)
 	if err != nil {
 		t.Fatal(err)
@@ -75,48 +88,90 @@ func TestChildrenUseTheVMAndDevicesTheRoundStarted(t *testing.T) {
 	rec.Android = &devices.AndroidRecord{Emulator: tools.Emulator, ADB: tools.ADB, AVD: "Pixel_8_API_35", Serial: "emulator-5554", Port: 5554, PID: pid, Identity: identity}
 	data, _ := json.Marshal(rec)
 	write(t, filepath.Join(f.dir, devices.RecordFile), string(data))
+	return w
+}
 
-	// Each child's checks use the VM and the simulator; its driver stops
-	// them when it exits.
-	var used []string
-	f.children.drive = func(_ context.Context, dir string, _ int) runs.Info {
-		if _, err := os.Stat(filepath.Join(devStub.Dir, "running")); err == nil {
+// breakLimactl makes limactl fail to start, as a broken install does, or,
+// at false, work again.
+func (w *runtimeWorld) breakLimactl(t *testing.T, broken bool) {
+	t.Helper()
+	mode := os.FileMode(0o700)
+	if broken {
+		mode = 0o600
+	}
+	if err := os.Chmod(w.limactl, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// call runs milestone.deliver for issue, which the ledger holds, and
+// returns its result and the issue's item.
+func (w *runtimeWorld) call(t *testing.T, ctx context.Context, issue int) (steps.Result, Item, error) {
+	t.Helper()
+	res, err := w.f.call(t, ctx, DeliverName, map[string]string{"issue": fmt.Sprint(issue)})
+	for _, it := range w.f.ledger(t).Items {
+		if it.Issue == issue {
+			return res, it, err
+		}
+	}
+	t.Fatalf("the ledger has no #%d", issue)
+	return res, Item{}, err
+}
+
+// deliver adds issue to the ledger, picked, and runs milestone.deliver for
+// it.
+func (w *runtimeWorld) deliver(t *testing.T, issue int) (steps.Result, Item) {
+	t.Helper()
+	led := w.f.ledger(t)
+	led.Repo, led.Milestone = "o/r", Milestone{Number: 6}
+	led.Items = append(led.Items, Item{Issue: issue, Title: fmt.Sprintf("Issue %d", issue), State: StateDelivering})
+	w.f.setLedger(t, led)
+	res, it, err := w.call(t, context.Background(), issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res, it
+}
+
+// useAndExit is a child's drive: its checks use the VM and the simulator,
+// and its driver stops them when it exits, as runs.Drive does, reporting
+// only a warning when that fails. exitFails breaks limactl just before.
+func (w *runtimeWorld) useAndExit(t *testing.T, used *[]string, exitFails func(dir string) bool) func(context.Context, string, int) runs.Info {
+	return func(_ context.Context, dir string, _ int) runs.Info {
+		if _, err := os.Stat(filepath.Join(w.devStub.Dir, "running")); err == nil {
 			t.Errorf("the milestone run's emulator still runs as %s starts", filepath.Base(dir))
 		}
-		err := use(dir)
-		err = errors.Join(err, lima.Cleanup(ctx, dir, io.Discard), devices.Cleanup(ctx, dir, io.Discard))
-		if err != nil {
+		if err := w.use(dir); err != nil {
 			return runs.Info{Status: runs.Failed, Reason: err.Error()}
 		}
-		used = append(used, filepath.Base(dir))
+		*used = append(*used, filepath.Base(dir))
+		if exitFails != nil && exitFails(dir) {
+			w.breakLimactl(t, true)
+		}
+		_ = lima.Cleanup(context.Background(), dir, io.Discard)
+		_ = devices.Cleanup(context.Background(), dir, io.Discard)
 		return runs.Info{Status: runs.Completed}
 	}
-	call := func(issue int) (steps.Result, Item) {
-		t.Helper()
-		res, err := f.call(t, ctx, DeliverName, map[string]string{"issue": fmt.Sprint(issue)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		led := f.ledger(t)
-		return res, led.Items[len(led.Items)-1]
-	}
-	deliverIssue := func(issue int) (steps.Result, Item) {
-		t.Helper()
-		led := f.ledger(t)
-		led.Repo, led.Milestone = "o/r", Milestone{Number: 6}
-		led.Items = append(led.Items, Item{Issue: issue, Title: fmt.Sprintf("Issue %d", issue), State: StateDelivering})
-		f.setLedger(t, led)
-		return call(issue)
-	}
+}
+
+// TestChildrenUseTheVMAndDevicesTheRoundStarted (#82): the round's checks
+// start the project's VM, boot its simulator and start an emulator for the
+// milestone run; each child it then delivers starts and uses them as its
+// own, the second as the first, as the milestone run stops what it started
+// before it drives a child. A VM the milestone run didn't start is still
+// refused to a child, and left running.
+func TestChildrenUseTheVMAndDevicesTheRoundStarted(t *testing.T) {
+	w := newRuntimeWorld(t)
+	f := w.f
+	var used []string
+	f.children.drive = w.useAndExit(t, &used, nil)
 
 	// A VM that can't be stopped fails the step before the child runs, with
 	// the record kept; once limactl works, the resume it names stops it and
 	// goes on with the child.
-	if err := os.Chmod(vmStub.Path, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	res, _ := deliverIssue(1)
-	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "could not be stopped before the run child-1, which delivers #1") ||
+	w.breakLimactl(t, true)
+	res, _ := w.deliver(t, 1)
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "could not be stopped") ||
 		!strings.Contains(res.Outcome.Next, "`prodcaptain resume m-1`") {
 		t.Fatalf("#1 with a VM that can't be stopped = %+v; want failed, naming the resume", res.Outcome)
 	}
@@ -126,21 +181,19 @@ func TestChildrenUseTheVMAndDevicesTheRoundStarted(t *testing.T) {
 	if _, found, err := lima.ReadRecord(f.dir); !found || err != nil {
 		t.Errorf("the milestone run's runtime.json: %t, %v; want it kept, so the resume stops the VM", found, err)
 	}
-	if err := os.Chmod(vmStub.Path, 0o700); err != nil {
-		t.Fatal(err)
+	w.breakLimactl(t, false)
+	if res, it, err := w.call(t, context.Background(), 1); err != nil || res.Outcome.Status != steps.StatusOK || it.State != StateReady {
+		t.Fatalf("#1 resumed = %+v, %s (%s), %v; want ok and ready", res.Outcome, it.State, it.Reason, err)
 	}
-	if res, it := call(1); res.Outcome.Status != steps.StatusOK || it.State != StateReady {
-		t.Fatalf("#1 resumed = %+v, %s (%s); want ok and ready", res.Outcome, it.State, it.Reason)
-	}
-	if res, it := deliverIssue(2); res.Outcome.Status != steps.StatusOK || it.State != StateReady {
+	if res, it := w.deliver(t, 2); res.Outcome.Status != steps.StatusOK || it.State != StateReady {
 		t.Fatalf("#2 = %+v, %s (%s); want ok and ready", res.Outcome, it.State, it.Reason)
 	}
 	if want := "child-1 child-2"; strings.Join(used, " ") != want {
 		t.Errorf("the children that used the VM and the simulator = %q, want %q", used, want)
 	}
 	for _, c := range []string{"adb -s emulator-5554 emu kill", "xcrun simctl shutdown NEW-UDID"} {
-		if !devStub.Called(t, c) {
-			t.Errorf("no call %q; calls:\n%s", c, strings.Join(devStub.Calls(t), "\n"))
+		if !w.devStub.Called(t, c) {
+			t.Errorf("no call %q; calls:\n%s", c, strings.Join(w.devStub.Calls(t), "\n"))
 		}
 	}
 	for _, name := range []string{lima.RecordFile, devices.RecordFile} {
@@ -148,18 +201,123 @@ func TestChildrenUseTheVMAndDevicesTheRoundStarted(t *testing.T) {
 			t.Errorf("the milestone run's %s: %v; want it gone, with what it recorded stopped", name, err)
 		}
 	}
-	if got := vmStub.State(t); got != lima.StatusStopped {
+	if got := w.vmStub.State(t); got != lima.StatusStopped {
 		t.Errorf("the VM is %q after the children; want it stopped", got)
 	}
 
 	// The operator starts the VM: the milestone run didn't, so the next
 	// child is refused it, and it keeps running.
-	vmStub.SetState(t, lima.StatusRunning)
-	res, it := deliverIssue(3)
+	w.vmStub.SetState(t, lima.StatusRunning)
+	res, it := w.deliver(t, 3)
 	if res.Outcome.Status != steps.StatusOK || it.State != StateSetAside || !strings.Contains(it.Reason, "this run didn't start it") {
 		t.Errorf("#3 with the operator's VM = %+v, %s (%s); want it set aside, refused the VM", res.Outcome, it.State, it.Reason)
 	}
-	if got := vmStub.State(t); got != lima.StatusRunning {
+	if got := w.vmStub.State(t); got != lima.StatusRunning {
 		t.Errorf("the operator's VM is %q; want it left running", got)
+	}
+}
+
+// TestChildCleanupFailureIsRetried (R1-2): a child whose driver couldn't
+// stop its VM at exit keeps its records. The milestone run retries that
+// cleanup before it records the child's outcome: while it fails, the step
+// fails, the issue stays in delivery and no next child runs; once limactl
+// works, the resume stops the VM, records the child's pull request, and the
+// next child gets the VM.
+func TestChildCleanupFailureIsRetried(t *testing.T) {
+	w := newRuntimeWorld(t)
+	f := w.f
+	var used []string
+	f.children.drive = w.useAndExit(t, &used, func(dir string) bool { return filepath.Base(dir) == "child-1" })
+
+	res, it := w.deliver(t, 1)
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "its run child-1, which delivers #1, started could not be stopped") ||
+		!strings.Contains(res.Outcome.Next, "`prodcaptain resume m-1`") {
+		t.Fatalf("#1 whose run left the VM running = %+v; want failed, naming the resume", res.Outcome)
+	}
+	if it.State != StateDelivering || it.PR != nil {
+		t.Errorf("#1 = %s, pull request %v; want it still in delivery, its outcome not recorded yet", it.State, it.PR)
+	}
+	child := filepath.Join(runs.RunsDir(f.home), "demo", "child-1")
+	if _, found, err := lima.ReadRecord(child); !found || err != nil {
+		t.Errorf("child-1's runtime.json: %t, %v; want it kept, so the resume stops the VM", found, err)
+	}
+	if got := w.vmStub.State(t); got != lima.StatusRunning {
+		t.Errorf("the VM is %q; want child-1's still running, as its cleanup failed", got)
+	}
+
+	w.breakLimactl(t, false)
+	res, it, err := w.call(t, context.Background(), 1)
+	if err != nil || res.Outcome.Status != steps.StatusOK || it.State != StateReady || it.PR == nil {
+		t.Fatalf("#1 resumed = %+v, %s (%s), %v; want ok and ready with its pull request", res.Outcome, it.State, it.Reason, err)
+	}
+	if _, found, _ := lima.ReadRecord(child); found {
+		t.Error("child-1's runtime.json is still there after the resume")
+	}
+	if got := w.vmStub.State(t); got != lima.StatusStopped {
+		t.Errorf("the VM is %q after the resume; want it stopped", got)
+	}
+	if res, it := w.deliver(t, 2); res.Outcome.Status != steps.StatusOK || it.State != StateReady {
+		t.Fatalf("#2 = %+v, %s (%s); want ok and ready: its run got the VM", res.Outcome, it.State, it.Reason)
+	}
+	if want := "child-1 child-2"; strings.Join(used, " ") != want {
+		t.Errorf("the children that used the VM = %q, want %q", used, want)
+	}
+}
+
+// TestStopDuringTheHandoff (R1-3): a Stop while the milestone run stops its
+// VM before a child ends the step at once with the cancellation, whatever
+// limactl still does, drives no child, and keeps the record, so the
+// driver's exit cleanup stops the VM.
+func TestStopDuringTheHandoff(t *testing.T) {
+	w := newRuntimeWorld(t)
+	f := w.f
+	var used []string
+	f.children.drive = w.useAndExit(t, &used, nil)
+	slow := filepath.Join(filepath.Dir(w.limactl), "slow")
+	write(t, slow, "")
+
+	led := f.ledger(t)
+	led.Repo, led.Milestone = "o/r", Milestone{Number: 6}
+	led.Items = append(led.Items, Item{Issue: 1, Title: "Issue 1", State: StateDelivering})
+	f.setLedger(t, led)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		// Stop, once the handoff's limactl list hangs.
+		listing := filepath.Join(filepath.Dir(w.limactl), "listing")
+		for ctx.Err() == nil {
+			if _, err := os.Stat(listing); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	start := time.Now()
+	_, it, err := w.call(t, ctx, 1)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("deliver stopped in the handoff = %v; want the cancellation, so the run is stopped, not failed", err)
+	}
+	if took := time.Since(start); took > 15*time.Second {
+		t.Errorf("deliver took %s after the Stop; want it to end within Stop's wait", took)
+	}
+	if n := f.children.count(); n != 0 || len(used) != 0 {
+		t.Errorf("the child was driven %d times; want none after the Stop", n)
+	}
+	if it.State != StateDelivering {
+		t.Errorf("#1 = %s; want it still in delivery", it.State)
+	}
+	if _, found, err := lima.ReadRecord(f.dir); !found || err != nil {
+		t.Fatalf("the milestone run's runtime.json: %t, %v; want it kept for the exit cleanup", found, err)
+	}
+	// The driver's exit cleanup stops what the interrupted one left.
+	if err := os.Remove(slow); err != nil {
+		t.Fatal(err)
+	}
+	if err := lima.Cleanup(context.Background(), f.dir, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.vmStub.State(t); got != lima.StatusStopped {
+		t.Errorf("the VM is %q after the exit cleanup; want it stopped", got)
 	}
 }
