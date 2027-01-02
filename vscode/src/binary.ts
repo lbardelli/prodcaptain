@@ -107,6 +107,16 @@ export function homeLacksFields(result: unknown): boolean {
   );
 }
 
+/**
+ * Whether a successful Settings read lacks a field Settings reads: a
+ * prodcaptain from before #81 answers `config get` with no Local CI notice,
+ * so Settings would turn Local CI on without it.
+ */
+export function configLacksFields(result: unknown): boolean {
+  const notice = ((result ?? {}) as { local_ci_notice?: unknown }).local_ci_notice;
+  return typeof notice !== 'string' || notice.length === 0;
+}
+
 function isObject(v: unknown): boolean {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }

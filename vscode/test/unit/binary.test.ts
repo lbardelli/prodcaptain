@@ -4,7 +4,7 @@
 import * as assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { find, homeLacksFields, locate } from '../../src/binary';
+import { configLacksFields, find, homeLacksFields, locate } from '../../src/binary';
 import { argvEcho, homeShape, onlyVersion, SPAWNING_MS, tempDir } from './support';
 
 describe('binary lookup', () => {
@@ -103,5 +103,12 @@ describe('binary lookup', () => {
     }
     assert.equal(homeLacksFields(home({ id: 'J1', title: 't', steps: [step], cited_by: [], graph })), false, 'current');
     assert.equal(homeLacksFields(home({ id: 'J1', title: 't', steps: [], cited_by: [], graph })), false, 'a journey with no steps');
+  });
+
+  it('tells a Settings read without the Local CI notice, from a prodcaptain before #81', () => {
+    assert.equal(configLacksFields({ ci: { mode: 'hosted' } }), true, 'no notice');
+    assert.equal(configLacksFields({ local_ci_notice: '' }), true, 'an empty notice');
+    assert.equal(configLacksFields(undefined), true, 'no result');
+    assert.equal(configLacksFields({ local_ci_notice: 'Local CI runs the checks on this Mac.' }), false, 'current');
   });
 });

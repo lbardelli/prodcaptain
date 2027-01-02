@@ -156,6 +156,13 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
    * again each time the panel is shown, as it keeps no context when hidden.
    */
   private ready = false;
+  /**
+   * Counts the webview's loads: each attach and each hide starts one. A ready
+   * counts only for the load it came from, so a ready whose snapshot was still
+   * being read when the panel was hidden never lets an outcome through to the
+   * next load, which has no listener yet (#81).
+   */
+  private loads = 0;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -252,7 +259,12 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     }
     switch (msg.type) {
       case 'ready': {
+        const load = this.loads;
         await this.sendSnapshot();
+        if (load !== this.loads) {
+          // Hidden while it read: the outcomes stay held for the next load's ready.
+          return;
+        }
         this.ready = true;
         const outcomes = this.undelivered;
         this.undelivered = [];
@@ -368,9 +380,11 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   private attach(panel: vscode.WebviewPanel): void {
     this.panel = panel;
     this.ready = false;
+    this.loads++;
     panel.onDidChangeViewState((e) => {
       if (!e.webviewPanel.visible) {
         this.ready = false;
+        this.loads++;
       }
     });
     panel.webview.html = pageHtml(panel.webview, this.extensionUri, 'panel');

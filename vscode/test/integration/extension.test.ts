@@ -516,6 +516,53 @@ describe('extension against a real prodcaptain', function () {
     assert.deepEqual(delivered.map((m) => m.type), ['snapshot'], 'with nothing held, one read');
   });
 
+  it('holds an outcome for the next load when the panel is hidden while a ready reads its snapshot (#81)', async () => {
+    let answer: (e: Envelope) => void = () => undefined;
+    let reads = 0;
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      // The second read, the ready's, waits until the test lets it finish.
+      read: () => (++reads === 2 ? new Promise<Envelope>((resolve) => (answer = resolve)) : Promise.resolve({ v: 1, result: {} })),
+      act: () => Promise.resolve({ v: 1, run_id: 'r5', result: { workflow: 'feature-intake' } }),
+      log: () => undefined,
+    });
+    let hidden: ((e: { webviewPanel: { visible: boolean } }) => void) | undefined;
+    const delivered: PanelMessage[] = [];
+    const fake = {
+      visible: true,
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'test',
+        asWebviewUri: (u: vscode.Uri) => u,
+        onDidReceiveMessage: () => ({ dispose: () => undefined }),
+        postMessage: (m: PanelMessage) => {
+          delivered.push(m);
+          return Promise.resolve(true);
+        },
+      },
+      onDidChangeViewState: (f: (e: { webviewPanel: { visible: boolean } }) => void) => {
+        hidden = f;
+        return { dispose: () => undefined };
+      },
+      onDidDispose: () => ({ dispose: () => undefined }),
+      dispose: () => undefined,
+    };
+    const results = () => delivered.filter((m) => m.type === 'result').map((m) => (m.type === 'result' ? m.id : undefined));
+    await p.deserializeWebviewPanel(fake as unknown as vscode.WebviewPanel, { route: { screen: 'start', workflow: 'feature-intake' } });
+    await p.handleMessage({ type: 'ready' });
+    // Hidden, then shown: that load says ready, and the panel is hidden again while it reads.
+    hidden?.({ webviewPanel: { visible: false } });
+    const stale = p.handleMessage({ type: 'ready' });
+    hidden?.({ webviewPanel: { visible: false } });
+    answer({ v: 1, result: {} });
+    await stale;
+    // The next load has no listener yet: an outcome now is held, not posted.
+    await p.handleMessage({ type: 'action', argv: ['run', 'feature-intake'], params: { goal: 'A goal' }, id: 5 });
+    assert.deepEqual(results(), [], 'nothing goes to a load that has not said ready');
+    await p.handleMessage({ type: 'ready' });
+    assert.deepEqual(results(), [5], 'the load that said ready gets it');
+  });
+
   it('names in each snapshot the actions that will still answer, so a webview that loaded again waits for them (#81)', async () => {
     let finish: (e: Envelope) => void = () => undefined;
     const p = new PanelManager(vscode.Uri.file(process.cwd()), {
@@ -1202,6 +1249,45 @@ describe('extension against a real prodcaptain', function () {
       assert.ok((drawn.type === 'snapshot' ? (drawn.envelope.result as { design_backlog?: unknown }) : {}).design_backlog);
       await until(() => a.sidebar.latest);
     }
+  });
+
+  it('refuses Settings from a prodcaptain whose config get has no Local CI notice, and offers the fix (#81)', async () => {
+    const a = await api();
+    await a.ready();
+    await idle(a);
+    const real = a.runner!;
+    const last = () => [...a.panel.posted].reverse().find((m) => (m.type === 'snapshot' || m.type === 'snapshot-failed') && m.route.screen === 'settings');
+    // A prodcaptain from before #81: its Home has every field, its Settings no notice.
+    const old = {
+      binary,
+      run: async (r: Parameters<typeof real.run>[0]) => {
+        const env = await real.run(r);
+        if (r.spec.id !== 'config-get' || env.error) {
+          return env;
+        }
+        const result = { ...(env.result as Record<string, unknown>) };
+        delete result.local_ci_notice;
+        return { ...env, result };
+      },
+    };
+    (a as unknown as { runner: unknown }).runner = old;
+    try {
+      a.panel.show({ screen: 'settings' });
+      const m = await until(() => {
+        const l = last();
+        return l?.type === 'snapshot-failed' && l.message.includes('older than this extension') ? l : undefined;
+      }, 30000, 'Settings to be refused');
+      assert.match(m.type === 'snapshot-failed' ? m.message : '', /Rebuild or update prodcaptain, then choose Find Again/);
+    } finally {
+      (a as unknown as { runner: unknown }).runner = real;
+    }
+    a.panel.show({ screen: 'home' });
+    a.panel.show({ screen: 'settings' });
+    const drawn = await until(() => {
+      const l = last();
+      return l?.type === 'snapshot' && l.envelope.error === undefined ? l : undefined;
+    }, 30000, 'Settings to be drawn from the current prodcaptain');
+    assert.equal(typeof (drawn.type === 'snapshot' ? (drawn.envelope.result as { local_ci_notice?: unknown }).local_ci_notice : undefined), 'string');
   });
 
   it('drops a Home read that a failed lookup of prodcaptain overtook', async () => {
