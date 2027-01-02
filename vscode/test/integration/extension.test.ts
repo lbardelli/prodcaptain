@@ -377,6 +377,54 @@ describe('extension against a real prodcaptain', function () {
     assert.deepEqual(posted.map((m) => m.type === 'snapshot' && m.route.screen), ['settings']);
   });
 
+  it("never posts, after an action's outcome, a read that started before the action finished", async () => {
+    const reads: ((e: Envelope) => void)[] = [];
+    let finish: (e: Envelope) => void = () => undefined;
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: () => new Promise<Envelope>((resolve) => reads.push(resolve)),
+      act: () => new Promise<Envelope>((resolve) => (finish = resolve)),
+      log: () => undefined,
+    });
+    // A webview takes its time to take a message: the action's outcome is still being posted when the earlier read ends.
+    const delivered: string[] = [];
+    let taken: () => void = () => undefined;
+    const fake = {
+      visible: true,
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'test',
+        asWebviewUri: (u: vscode.Uri) => u,
+        onDidReceiveMessage: () => ({ dispose: () => undefined }),
+        postMessage: (m: PanelMessage) => {
+          delivered.push(m.type === 'snapshot' ? `snapshot ${(m.envelope.result as { read?: string }).read}` : m.type);
+          return m.type === 'result' ? new Promise<boolean>((resolve) => (taken = () => resolve(true))) : Promise.resolve(true);
+        },
+      },
+      onDidChangeViewState: () => ({ dispose: () => undefined }),
+      onDidDispose: () => ({ dispose: () => undefined }),
+      dispose: () => undefined,
+    };
+    await p.deserializeWebviewPanel(fake as unknown as vscode.WebviewPanel, { route: { screen: 'settings' } });
+    const ready = p.handleMessage({ type: 'ready' });
+    await until(() => reads.length === 1);
+    reads[0]({ v: 1, result: { read: 'first' } });
+    await ready;
+    // A read of Settings is under way when the action starts, and ends while its outcome is being posted.
+    const before = p.handleMessage({ type: 'navigate', route: { screen: 'settings' } });
+    await until(() => reads.length === 2);
+    const action = p.handleMessage({ type: 'action', argv: ['stop', 'r1'], id: 1 });
+    finish({ v: 1, result: { id: 'r1' } });
+    await until(() => delivered.includes('result'));
+    reads[1]({ v: 1, result: { read: 'before' } });
+    await before;
+    taken();
+    await until(() => reads.length === 3);
+    reads[2]({ v: 1, result: { read: 'after' } });
+    await action;
+    assert.deepEqual(delivered, ['snapshot first', 'result', 'snapshot after']);
+  });
+
   it("answers each action with the id it carried: its result, its failure, or the router's refusal", async () => {
     const p = new PanelManager(vscode.Uri.file(process.cwd()), {
       read: () => Promise.resolve({ v: 1, result: {} }),

@@ -1260,10 +1260,12 @@ describe('webview', function () {
           ],
         };
         deliver({ type: 'result', envelope: { v: 1, result: { key: 'ci.mode', value: 'hosted', ci: report } }, id: sent.id });
-        const shown = m.container.querySelector('[data-scope="all"] .ci-report')!;
-        assert.equal(shown.querySelector('p')?.textContent, 'GitHub-hosted CI now applies to sample, other: each project that sets no mode of its own.');
-        assert.equal(shown.querySelector('.ci-setup[data-project="sample"]') === null, true, 'a project with nothing to do is only named');
-        const other = shown.querySelector('.ci-setup[data-project="other"]')!;
+        assert.equal(
+          m.container.querySelector('[data-scope="all"] .ci-report p')?.textContent,
+          'GitHub-hosted CI now applies to sample, other: each project that sets no mode of its own.',
+        );
+        assert.equal(m.container.querySelector('[data-scope="all"] .ci-report .ci-setup[data-project="sample"]') === null, true, 'a project with nothing to do is only named');
+        const other = m.container.querySelector('[data-scope="all"] .ci-report .ci-setup[data-project="other"]')!;
         assert.equal(other.querySelector('h3')?.textContent, 'other: GitHub-hosted CI, and the repository is still set up for Local CI');
         assert.equal(other.querySelector('.ci-step-fix')?.textContent, ' Fix: delete it');
         click(other.querySelector('[data-step="variable"] button')!);
@@ -1288,7 +1290,7 @@ describe('webview', function () {
         assert.equal(card()?.querySelector('.ci-step') === null, true, 'no warning and no button once the variable is deleted');
       });
 
-      it("keeps a card's Use GitHub-hosted CI answer in sight after choosing Local CI for all projects", () => {
+      it("offers a card's Use GitHub-hosted CI only on This project, and keeps its answer in sight after choosing Local CI for all projects", () => {
         const config = structuredClone(fixture('config'));
         const view = config.result as ConfigView;
         view.ci = { mode: 'hosted' };
@@ -1309,7 +1311,7 @@ describe('webview', function () {
               id: 'workflow',
               status: 'missing',
               message: 'no workflow on origin/main runs on pull requests',
-              fix: 'choose GitHub-hosted CI',
+              fix: 'choose GitHub-hosted CI with prodcaptain profile set ci.mode hosted --profile=sample',
               action: ['profile', 'set', 'ci.mode', '--profile=sample', '--', 'hosted'],
               label: 'Use GitHub-hosted CI',
             },
@@ -1320,7 +1322,12 @@ describe('webview', function () {
         (onLocal.result as ConfigView).ci = { mode: 'local' };
         (onLocal.result as ConfigView).local_ci = [local];
         deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: onLocal });
-        click(m.container.querySelector('[data-scope="all"] .ci-setup[data-project="sample"] [data-step="workflow"] button')!);
+        // profile set is offered only on This project: All projects' card names the command, with no button.
+        const workflow = (scope: string) => m.container.querySelector(`[data-scope="${scope}"] .ci-setup[data-project="sample"] [data-step="workflow"]`);
+        assert.equal(workflow('all')?.querySelector('.ci-step-fix')?.textContent, ' Fix: choose GitHub-hosted CI with prodcaptain profile set ci.mode hosted --profile=sample');
+        assert.equal(workflow('all')?.querySelector('button') === null, true, 'no Use GitHub-hosted CI under All projects');
+        click(m.container.querySelector('#scope-tab-project')!);
+        click(workflow('project')!.querySelector('button')!);
         const still: CISetup = {
           project: 'sample',
           repo: 'o/sample',
@@ -1343,9 +1350,60 @@ describe('webview', function () {
         const after = structuredClone(onLocal);
         (after.result as ConfigView).local_ci = [];
         deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: after });
+        allProjects(m);
         const cards = m.container.querySelectorAll('[data-scope="all"] .ci-setup[data-project="sample"]');
         assert.equal(cards.length, 1, 'one card for the project');
         assert.equal(cards[0].querySelector('[data-step="variable"] button')?.textContent, 'Delete the variable');
+      });
+
+      it('keeps what a change of the mode answered once the operator switches scope, and shows the newest answer of each project', () => {
+        const config = structuredClone(fixture('config'));
+        const view = config.result as ConfigView;
+        view.ci = { mode: 'local' };
+        const sample: CISetup = { project: 'sample', repo: 'o/sample', mode: 'local', ready: false, steps: [] };
+        sample.steps = [{ id: 'variable', status: 'missing', message: 'the Actions variable PRODCAPTAIN_CI of o/sample is not local', fix: 'set it', action: ['ci', 'variable', 'local', '--profile=sample', '--confirm=o/sample'], label: 'Set the variable', confirm: { title: 'Set it?', body: 'This changes o/sample on GitHub.', yes: 'Yes, set it' } }];
+        view.local_ci = [sample];
+        const m = mount();
+        deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: config });
+        const last = () => (m.posted.filter((p) => p.type === 'action').pop() as Extract<WebviewMessage, { type: 'action' }>).id;
+        // A card's answer first: the variable is set, and the card says so.
+        click(m.container.querySelector('[data-scope="project"] .ci-setup[data-project="sample"] [data-step="variable"] button')!);
+        click(m.container.querySelector('.dialog .confirm-ci-variable')!);
+        const set = structuredClone(sample);
+        set.steps = [{ id: 'variable', status: 'done', message: 'the Actions variable PRODCAPTAIN_CI of o/sample is local' }];
+        deliver({ type: 'result', envelope: { v: 1, result: set }, id: last() });
+        // Then GitHub-hosted CI for all projects, and This project shown before it answers.
+        allProjects(m);
+        choose(m.container.querySelector('[data-scope="all"] [data-key="ci.mode"] select') as HTMLSelectElement, 'hosted');
+        const choosing = last();
+        click(m.container.querySelector('#scope-tab-project')!);
+        const still: CISetup = {
+          project: 'sample',
+          repo: 'o/sample',
+          mode: 'hosted',
+          ready: false,
+          steps: [
+            {
+              id: 'variable',
+              status: 'warning',
+              message: 'the Actions variable PRODCAPTAIN_CI of o/sample is still local',
+              fix: 'delete it',
+              action: ['ci', 'variable', 'hosted', '--profile=sample', '--confirm=o/sample'],
+              label: 'Delete the variable',
+              confirm: { title: 'Delete PRODCAPTAIN_CI from o/sample?', body: 'This changes o/sample on GitHub.', yes: 'Yes, delete it from o/sample' },
+            },
+          ],
+        };
+        deliver({ type: 'result', envelope: { v: 1, result: { key: 'ci.mode', value: 'hosted', ci: { mode: 'hosted', projects: [still] } } }, id: choosing });
+        const after = structuredClone(config);
+        (after.result as ConfigView).ci = { mode: 'hosted' };
+        (after.result as ConfigView).local_ci = [];
+        deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: after });
+        const button = (scope: string) => m.container.querySelector(`[data-scope="${scope}"] .ci-setup[data-project="sample"] [data-step="variable"] button`)?.textContent;
+        assert.equal(button('project'), 'Delete the variable', "This project shows the newer report, not the card's earlier answer");
+        allProjects(m);
+        assert.equal(m.container.querySelector('[data-scope="all"] .ci-report p')?.textContent, 'GitHub-hosted CI now applies to sample: each project that sets no mode of its own.');
+        assert.equal(button('all'), 'Delete the variable', 'All projects still shows the warning it answered while This project showed');
       });
 
       it('says under All projects which settings the project overrides, with its value, and goes to it', () => {

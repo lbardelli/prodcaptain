@@ -122,6 +122,12 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   private navigations = Date.now();
   /** The number of the snapshot request whose answer was posted last. */
   private postedRequest = 0;
+  /**
+   * The last snapshot request started before an action finished: its answer,
+   * and that of any earlier one, may predate the action, so it is never posted
+   * after the action's outcome.
+   */
+  private beforeAction = 0;
   /** How many snapshot requests have had their answer, posted or not. */
   private answered = 0;
   /**
@@ -313,7 +319,10 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         }
         try {
           const from = this.route;
-          const envelope = await this.host.act(msg.request, msg.folder).finally(() => this.starting.delete(start ?? ''));
+          const envelope = await this.host.act(msg.request, msg.folder).finally(() => {
+            this.starting.delete(start ?? '');
+            this.beforeAction = this.snapshots;
+          });
           await this.post({ type: 'result', envelope, ...withId(msg.id) });
           // A deleted run has no screen left: a screen on it goes back to Home.
           if (msg.request.spec.id === 'delete' && !envelope.error) {
@@ -365,7 +374,9 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   /**
    * Reads the current route and posts it. Reads can overlap (navigation,
    * actions, watch), and finish in any order: an answer is posted only when
-   * no later request has started, so an older read never replaces a newer one.
+   * no later request has started, so an older read never replaces a newer one,
+   * and only when it started after the last action finished, so a read from
+   * before an action never replaces what the action answered.
    */
   private async sendSnapshot(): Promise<void> {
     const n = ++this.snapshots;
@@ -396,7 +407,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
       m = { type: 'snapshot-failed', route, message: (e as Error).message };
     }
     this.answered++;
-    if (n === this.snapshots) {
+    if (n === this.snapshots && n > this.beforeAction) {
       this.postedRequest = n;
       this.host.routed?.(route);
       await this.post(m);

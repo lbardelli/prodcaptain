@@ -260,7 +260,9 @@ func TestSetupForNamesEachStep(t *testing.T) {
 		t.Errorf("a repository with nothing set up: %+v; want not ready", nothing)
 	}
 	variable := got[StepVariable]
+	// A step ProdCaptain can do names its command in the fix the operator reads.
 	if variable.Status != StepMissing || !slices.Equal(variable.Action, []string{"ci", "variable", "local", "--profile=nothing", "--confirm=o/nothing"}) ||
+		!strings.Contains(variable.Fix, "prodcaptain ci variable local --profile=nothing --confirm=o/nothing") ||
 		variable.Confirm == nil || !strings.Contains(variable.Confirm.Title, "o/nothing") ||
 		!strings.Contains(variable.Confirm.Body, "This changes o/nothing on GitHub: its Actions variable PRODCAPTAIN_CI becomes local") {
 		t.Errorf("the variable missing: %+v; want it missing, with the command that sets it and a confirmation naming the repository and the change", variable)
