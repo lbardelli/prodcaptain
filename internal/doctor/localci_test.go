@@ -223,10 +223,14 @@ func TestSetupForNamesEachStep(t *testing.T) {
 	gh.On(t, "variable list --repo o/gone", ghtest.Reply{Stdout: `[]`})
 	gh.On(t, "api --include repos/o/ready/rules/branches/main", ghtest.Reply{Stdout: `[{"type": "required_status_checks"}]`})
 	gh.On(t, "api --include repos/o/nothing/rules/branches/main", ghtest.Reply{Stdout: `[]`})
-	for _, id := range []string{"novar", "nogate", "split", "forms"} {
+	for _, id := range []string{"novar", "nogate", "split", "forms", "spaced", "mixed"} {
 		variables := `[{"name": "PRODCAPTAIN_CI", "value": "local"}]`
-		if id == "novar" {
+		switch id {
+		case "novar":
 			variables = `[]`
+		case "mixed":
+			// GitHub's == ignores case: LOCAL meets vars.PRODCAPTAIN_CI == 'local'.
+			variables = `[{"name": "prodcaptain_ci", "value": "LOCAL"}]`
 		}
 		gh.On(t, "variable list --repo o/"+id, ghtest.Reply{Stdout: variables})
 		gh.On(t, "api --include repos/o/"+id+"/rules/branches/main", ghtest.Reply{Stdout: `[{"type": "required_status_checks"}]`})
@@ -310,6 +314,19 @@ func TestSetupForNamesEachStep(t *testing.T) {
 	}, allowed)
 	if s := SetupFor(ctx, env, forms, profile.CILocal); !s.Ready || !strings.Contains(steps(s)[StepGate].Message, ".github/workflows/ci.yaml on origin/main runs on pull requests") {
 		t.Errorf("a workflow whose on: is a map naming pull_request, with the gate: %+v; want ready, naming the file", s)
+	}
+
+	// A workflow's name can hold a space; it is read by its exact path.
+	spaced := files("spaced", map[string]string{".github/workflows/PR checks.yml": gated}, allowed)
+	if s := SetupFor(ctx, env, spaced, profile.CILocal); !s.Ready || !strings.Contains(steps(s)[StepGate].Message, ".github/workflows/PR checks.yml on origin/main") {
+		t.Errorf("a gated workflow named PR checks.yml: %+v; want ready, naming the file", s)
+	}
+	if s := SetupFor(ctx, env, project("mixed", gated, allowed), profile.CILocal); !s.Ready || steps(s)[StepVariable].Status != StepDone {
+		t.Errorf("the variable set to LOCAL, which the workflow reads as local: %+v; want ready, the variable done", s)
+	}
+	gh.On(t, "variable list --repo o/mixedback", ghtest.Reply{Stdout: `[{"name": "PRODCAPTAIN_CI", "value": "Local"}]`})
+	if s := SetupFor(ctx, env, project("mixedback", gated, ""), profile.CIHosted); s.Ready || len(s.Steps) != 1 || s.Steps[0].Status != StepWarning {
+		t.Errorf("back on GitHub-hosted CI with the variable Local, which the workflow reads as local: %+v; want the warning", s)
 	}
 
 	// pull_request named only in a comment or an expression doesn't run the workflow on pull requests.

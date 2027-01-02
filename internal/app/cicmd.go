@@ -59,6 +59,12 @@ func (a *app) ciCommand(args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Every local read the answer needs comes before the write, so a local failure leaves the repository as it was.
+	settings, err := profile.LoadSettings(home)
+	if err != nil {
+		return nil, profileError(err)
+	}
+	merged, _, _ := profile.Explain(p.Layer, settings)
 	ctx, stop := engexec.ShutdownSignalContext()
 	defer stop()
 	if variable {
@@ -66,11 +72,6 @@ func (a *app) ciCommand(args []string) (any, error) {
 			return nil, err
 		}
 	}
-	settings, err := profile.LoadSettings(home)
-	if err != nil {
-		return nil, profileError(err)
-	}
-	merged, _, _ := profile.Explain(p.Layer, settings)
 	setup := doctor.SetupFor(ctx, a.doctorEnv(home, p.Worktree), p, ciMode(merged))
 	a.setupText(setup)
 	return setup, nil

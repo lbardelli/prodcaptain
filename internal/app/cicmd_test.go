@@ -251,4 +251,14 @@ func TestChoosingCIModeReadsEachProjectsSetup(t *testing.T) {
 	if _, text, _ = invoke(t, "darwin", "arm64", vars, home, "profile", "set", "ci.mode", "--profile=gamma", "--", "hosted"); strings.Contains(text, notice) {
 		t.Errorf("profile set ci.mode hosted printed %q; want no Local CI notice", text)
 	}
+
+	// Settings that can't be read refuse ci variable before it writes: the repository stays as it was.
+	before := len(writes())
+	writeFiles(t, home, map[string]string{"config.json": "{"})
+	if d, _ = cli(home, "ci", "variable", "hosted", "--profile=alpha", "--confirm=o/alpha"); d.Error == nil {
+		t.Errorf("ci variable hosted with unreadable settings: no error; want it refused")
+	}
+	if w := writes(); len(w) != before {
+		t.Errorf("ci variable hosted with unreadable settings wrote %q; want no write to GitHub", w[before:])
+	}
 }

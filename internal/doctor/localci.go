@@ -504,12 +504,14 @@ type variable struct {
 	Value string `json:"value"`
 }
 
-// hasVariable reports whether vars hold name, whose case GitHub ignores, with
-// the value value.
+// hasVariable reports whether vars has name set to value, comparing both
+// without regard to case, as GitHub does: a variable's name is case-blind,
+// and a workflow's == compares strings without regard to case, so
+// PRODCAPTAIN_CI=LOCAL meets vars.PRODCAPTAIN_CI == 'local'.
 func hasVariable(vars []variable, name, value string) bool {
 	for _, v := range vars {
 		if strings.EqualFold(v.Name, name) {
-			return v.Value == value
+			return strings.EqualFold(v.Value, value)
 		}
 	}
 	return false
@@ -537,13 +539,14 @@ func hasRule(rules []branchRule, kind string) bool {
 // .github/workflows, and one that isn't valid YAML runs on nothing.
 func pullRequestWorkflows(dir, base string) (map[string]string, []string, error) {
 	ref := "refs/remotes/origin/" + base
-	files, err := gitOutput(dir, "", "ls-tree", "--name-only", ref, "--", ".github/workflows/")
+	// -z: each path as it is, whatever characters its name holds.
+	files, err := gitOutput(dir, "", "ls-tree", "-z", "--name-only", ref, "--", ".github/workflows/")
 	if err != nil {
 		return nil, nil, err
 	}
 	found := map[string]string{}
 	var others []string
-	for _, file := range strings.Fields(files) {
+	for _, file := range strings.Split(files, "\x00") {
 		if ext := path.Ext(file); ext != ".yml" && ext != ".yaml" {
 			continue
 		}

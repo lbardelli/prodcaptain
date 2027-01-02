@@ -1135,15 +1135,19 @@ describe('webview', function () {
         assert.equal(actions(m).length, 0);
         click(card('project', 'sample')!.querySelector('[data-step="variable"] button')!);
         click(m.container.querySelector('.dialog .confirm-ci-variable')!);
+        // Confirmed a second time before the first answers.
+        click(card('project', 'sample')!.querySelector('[data-step="variable"] button')!);
+        click(m.container.querySelector('.dialog .confirm-ci-variable')!);
         // Allowing hosted_ci changes nothing on GitHub: no question.
         click(card('project', 'sample')!.querySelector('[data-step="hosted_ci"] button')!);
         assert.equal(m.container.querySelector('.dialog') === null, true);
         assert.deepEqual(actions(m).map(spawned), [
           ['ci', 'variable', 'local', '--profile=sample', '--confirm=o/sample', '--json'],
+          ['ci', 'variable', 'local', '--profile=sample', '--confirm=o/sample', '--json'],
           ['setup', '--allow=hosted_ci', '--profile=sample', '--json'],
         ]);
-        // The variable's answer shows on the card though hosted_ci was sent after it, and stays once hosted_ci answers.
-        const [setting, allowing] = m.posted.filter((p) => p.type === 'action').map((p) => (p as Extract<WebviewMessage, { type: 'action' }>).id);
+        // The first variable action's answer shows on the card though the second hasn't answered and hosted_ci was sent after it, and stays once hosted_ci answers.
+        const [setting, , allowing] = m.posted.filter((p) => p.type === 'action').map((p) => (p as Extract<WebviewMessage, { type: 'action' }>).id);
         const answer = structuredClone(view.local_ci[0]);
         answer.steps[0] = { id: 'variable', status: 'done', message: 'the Actions variable PRODCAPTAIN_CI of o/sample is local' };
         deliver({ type: 'result', envelope: { v: 1, result: answer }, id: setting });
@@ -1282,6 +1286,66 @@ describe('webview', function () {
         deliver({ type: 'result', envelope: { v: 1, result: { project: 'other', repo: 'o/other', mode: 'hosted', ready: true, steps: [] } }, id: deleted });
         assert.equal(card()?.querySelector('h3')?.textContent, 'other: GitHub-hosted CI');
         assert.equal(card()?.querySelector('.ci-step') === null, true, 'no warning and no button once the variable is deleted');
+      });
+
+      it("keeps a card's Use GitHub-hosted CI answer in sight after choosing Local CI for all projects", () => {
+        const config = structuredClone(fixture('config'));
+        const view = config.result as ConfigView;
+        view.ci = { mode: 'hosted' };
+        view.local_ci = [];
+        const m = mount();
+        deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: config });
+        allProjects(m);
+        choose(m.container.querySelector('[data-scope="all"] [data-key="ci.mode"] select') as HTMLSelectElement, 'local');
+        click(m.container.querySelector('.dialog .confirm-ci-local')!);
+        const last = () => (m.posted.filter((p) => p.type === 'action').pop() as Extract<WebviewMessage, { type: 'action' }>).id;
+        const local: CISetup = {
+          project: 'sample',
+          repo: 'o/sample',
+          mode: 'local',
+          ready: false,
+          steps: [
+            {
+              id: 'workflow',
+              status: 'missing',
+              message: 'no workflow on origin/main runs on pull requests',
+              fix: 'choose GitHub-hosted CI',
+              action: ['profile', 'set', 'ci.mode', '--profile=sample', '--', 'hosted'],
+              label: 'Use GitHub-hosted CI',
+            },
+          ],
+        };
+        deliver({ type: 'result', envelope: { v: 1, result: { key: 'ci.mode', value: 'local', ci: { mode: 'local', projects: [local] } } }, id: last() });
+        const onLocal = structuredClone(config);
+        (onLocal.result as ConfigView).ci = { mode: 'local' };
+        (onLocal.result as ConfigView).local_ci = [local];
+        deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: onLocal });
+        click(m.container.querySelector('[data-scope="all"] .ci-setup[data-project="sample"] [data-step="workflow"] button')!);
+        const still: CISetup = {
+          project: 'sample',
+          repo: 'o/sample',
+          mode: 'hosted',
+          ready: false,
+          steps: [
+            {
+              id: 'variable',
+              status: 'warning',
+              message: 'the Actions variable PRODCAPTAIN_CI of o/sample is still local',
+              fix: 'delete it',
+              action: ['ci', 'variable', 'hosted', '--profile=sample', '--confirm=o/sample'],
+              label: 'Delete the variable',
+              confirm: { title: 'Delete PRODCAPTAIN_CI from o/sample?', body: 'This changes o/sample on GitHub.', yes: 'Yes, delete it from o/sample' },
+            },
+          ],
+        };
+        deliver({ type: 'result', envelope: { v: 1, result: { key: 'ci.mode', value: 'hosted', ci: { mode: 'hosted', projects: [still] } } }, id: last() });
+        // Settings reads again: sample sets GitHub-hosted CI of its own, so local_ci no longer lists it.
+        const after = structuredClone(onLocal);
+        (after.result as ConfigView).local_ci = [];
+        deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: after });
+        const cards = m.container.querySelectorAll('[data-scope="all"] .ci-setup[data-project="sample"]');
+        assert.equal(cards.length, 1, 'one card for the project');
+        assert.equal(cards[0].querySelector('[data-step="variable"] button')?.textContent, 'Delete the variable');
       });
 
       it('says under All projects which settings the project overrides, with its value, and goes to it', () => {

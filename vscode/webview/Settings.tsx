@@ -95,7 +95,7 @@ export function Settings({ view, send, host, connection }: { view: ConfigView; s
 
 /** What the setup cards' actions answered, kept above both scopes so that each card of a project shows it. */
 interface CIAnswersValue {
-  act: (project: string, step: string, argv: string[]) => void;
+  act: (project: string, argv: string[]) => void;
   /** The project's setup as its newest answer gives it, else as read. */
   setupOf: (read: CISetup) => CISetup;
   /** Each project a card's change of the mode put on GitHub-hosted CI with something to say, such as a variable still set to local. */
@@ -113,18 +113,19 @@ const CIAnswers = createContext<CIAnswersValue>({ act: () => undefined, setupOf:
  */
 function useCIAnswers(view: ConfigView, send: Send): CIAnswersValue {
   const results = useContext(ActionResults);
-  // The last action sent for each project's step.
-  const [sent, setSent] = useState<Record<string, { project: string; id: number }>>({});
-  // The snapshot each answer was last checked against: a new one drops the answers it reads again.
+  // Every action the cards sent, by project: one still waiting for its answer never hides an earlier one's.
+  const [sent, setSent] = useState<{ project: string; id: number }[]>([]);
+  // The snapshot the answers were last checked against: a new one drops the answers it reads again.
   const [seen, setSeen] = useState(view);
   if (seen !== view) {
     const read = new Set((view.local_ci ?? []).map((s) => s.project));
     setSeen(view);
-    setSent((s) => Object.fromEntries(Object.entries(s).filter(([, a]) => !(results.has(a.id) && read.has(a.project)))));
+    setSent((s) => s.filter((a) => !(results.has(a.id) && read.has(a.project))));
   }
   const answered = new Map<string, CISetup>();
   const hosted = new Set<string>();
-  for (const { project, id } of Object.values(sent).sort((a, b) => b.id - a.id)) {
+  // The newest successful answer first.
+  for (const { project, id } of [...sent].sort((a, b) => b.id - a.id)) {
     const r = results.get(id);
     const report = (r as { ci?: CIReport } | undefined)?.ci;
     const setups = isSetupOf(r, project) ? [r] : (report?.projects ?? []);
@@ -138,9 +139,9 @@ function useCIAnswers(view: ConfigView, send: Send): CIAnswersValue {
     }
   }
   return {
-    act: (project, step, argv) => {
+    act: (project, argv) => {
       const id = send(argv);
-      setSent((s) => ({ ...s, [`${project}:${step}`]: { project, id } }));
+      setSent((s) => [...s, { project, id }]);
     },
     setupOf: (read) => answered.get(read.project) ?? read,
     hosted: [...hosted].map((p) => answered.get(p)!),
@@ -474,7 +475,10 @@ function ChangeReport({ report, send, all }: { report?: CIReport; send: Send; al
 /** Each project a card's change of the mode put on GitHub-hosted CI with something to say, that the choice's own report doesn't show. */
 function AnsweredHosted({ only, report, send }: { only?: string; report?: CIReport; send: Send }) {
   const { hosted } = useContext(CIAnswers);
-  const shown = hosted.filter((s) => (only === undefined || s.project === only) && !report?.projects.some((p) => p.project === s.project && p.steps.length > 0));
+  // ChangeReport renders the choice's hosted projects with steps, each with its newest answer: leave only those out.
+  const shown = hosted.filter(
+    (s) => (only === undefined || s.project === only) && !report?.projects.some((p) => p.project === s.project && p.mode === 'hosted' && p.steps.length > 0),
+  );
   if (shown.length === 0) {
     return null;
   }
@@ -516,7 +520,7 @@ function CISetupCard({ setup: read, send }: { setup: CISetup; send?: Send }) {
   const answers = useContext(CIAnswers);
   const [asking, setAsking] = useState<CIStep>();
   const setup = answers.setupOf(read);
-  const act = (step: string, argv: string[]) => answers.act(read.project, step, argv);
+  const act = (argv: string[]) => answers.act(read.project, argv);
   const title =
     setup.mode === 'local'
       ? `${setup.project}: Local CI is ${setup.ready ? 'ready' : 'not ready'}`
@@ -544,7 +548,7 @@ function CISetupCard({ setup: read, send }: { setup: CISetup; send?: Send }) {
               </>
             ) : null}
             {st.status !== 'done' && st.action && st.action.length > 0 && send ? (
-              <button className="ci-step-action" data-action={st.id} onClick={() => (st.confirm ? setAsking(st) : act(st.id, st.action!))}>
+              <button className="ci-step-action" data-action={st.id} onClick={() => (st.confirm ? setAsking(st) : act(st.action!))}>
                 {st.label ?? 'Do it'}
               </button>
             ) : null}
@@ -557,7 +561,7 @@ function CISetupCard({ setup: read, send }: { setup: CISetup; send?: Send }) {
           action={`ci-${asking.id}`}
           onYes={() => {
             setAsking(undefined);
-            act(asking.id, asking.action!);
+            act(asking.action!);
           }}
           onKeep={() => setAsking(undefined)}
         />
