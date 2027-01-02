@@ -480,10 +480,13 @@ describe('extension against a real prodcaptain', function () {
     };
     const results = () => delivered.filter((m) => m.type === 'result').map((m) => (m.type === 'result' ? m.id : undefined));
     const start = (id: number) => p.handleMessage({ type: 'action', argv: ['run', 'feature-intake'], params: { goal: 'A goal' }, id });
+    // A listening webview says it received each outcome it had (#81).
+    const receive = (id: number) => p.handleMessage({ type: 'received', id });
     await p.deserializeWebviewPanel(fake as unknown as vscode.WebviewPanel, { route: { screen: 'start', workflow: 'feature-intake' } });
     await p.handleMessage({ type: 'ready' });
     await start(6);
     assert.deepEqual(results(), [6], 'a ready webview gets the outcome at once');
+    await receive(6);
 
     // Shown again, the webview is live but still loading: postMessage says
     // true, yet no listener has it. The outcome waits for its ready.
@@ -497,10 +500,11 @@ describe('extension against a real prodcaptain', function () {
       [
         ['snapshot', undefined, [7]],
         ['result', 7, undefined],
-        ['snapshot', undefined, undefined],
+        ['snapshot', undefined, [7]],
       ],
-      'the snapshot naming the action still to answer, the outcome it missed, then the read that follows an outcome (#81)',
+      'the snapshot naming the action still to answer, the outcome it missed, then the read that follows an outcome, still naming it until the webview says it received it (#81)',
     );
+    await receive(7);
 
     // Not delivered at all: VS Code dropped it, and the next load gets it.
     live = false;
@@ -509,11 +513,30 @@ describe('extension against a real prodcaptain', function () {
     delivered.length = 0;
     await p.handleMessage({ type: 'ready' });
     assert.deepEqual(results(), [8], 'an outcome VS Code dropped');
-    // Posted once: the next load does not get it again.
+    await receive(8);
+    // Once received, the next load does not get it again.
     delivered.length = 0;
     await p.handleMessage({ type: 'ready' });
     assert.deepEqual(results(), [], 'each outcome once');
     assert.deepEqual(delivered.map((m) => m.type), ['snapshot'], 'with nothing held, one read');
+
+    // VS Code reloads a visible webview without hiding it (Developer: Reload
+    // Webviews): postMessage says true, yet the new load has no listener. The
+    // outcome it never said it received goes to that load's ready (#81).
+    await start(9);
+    assert.deepEqual(results(), [9], 'posted to the load VS Code is replacing');
+    delivered.length = 0;
+    await p.handleMessage({ type: 'ready' });
+    assert.deepEqual(results(), [9], 'posted again to the load that said ready');
+    assert.deepEqual(
+      delivered.filter((m) => m.type === 'snapshot').map((m) => (m.type === 'snapshot' ? m.pending : undefined)),
+      [[9], [9]],
+      'named as pending until received: the read after the replay, before the webview says so, still names it',
+    );
+    await receive(9);
+    delivered.length = 0;
+    await p.handleMessage({ type: 'ready' });
+    assert.deepEqual(results(), [], 'received, it is not posted again');
   });
 
   it('holds an outcome for the next load when the panel is hidden while a ready reads its snapshot (#81)', async () => {
@@ -561,6 +584,7 @@ describe('extension against a real prodcaptain', function () {
     assert.deepEqual(results(), [], 'nothing goes to a load that has not said ready');
     await p.handleMessage({ type: 'ready' });
     assert.deepEqual(results(), [5], 'the load that said ready gets it');
+    await p.handleMessage({ type: 'received', id: 5 });
   });
 
   it('names in each snapshot the actions that will still answer, so a webview that loaded again waits for them (#81)', async () => {
@@ -598,7 +622,11 @@ describe('extension against a real prodcaptain', function () {
     delivered.length = 0;
     finish({ v: 1, result: {} });
     await acting;
-    assert.deepEqual(pending(), [undefined], 'answered, it waits no more');
+    assert.deepEqual(pending(), [[4]], 'answered, it is still named until the webview says it received it');
+    await p.handleMessage({ type: 'received', id: 4 });
+    delivered.length = 0;
+    await p.handleMessage({ type: 'navigate', route: { screen: 'settings' } });
+    assert.deepEqual(pending(), [undefined], 'received, it waits no more');
   });
 
   /**

@@ -266,10 +266,14 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
           return;
         }
         this.ready = true;
-        const outcomes = this.undelivered;
-        this.undelivered = [];
+        // Every outcome this load has not said it received, in order: it may
+        // have gone to an earlier load that was not listening yet.
+        const outcomes = [...this.undelivered];
         for (const m of outcomes) {
-          await this.post(m);
+          if (load !== this.loads || !this.undelivered.includes(m)) {
+            continue;
+          }
+          await this.panel?.webview.postMessage(m);
         }
         // A read follows each outcome, as after an action: one held while the webview loaded gets it now.
         if (outcomes.length > 0) {
@@ -277,6 +281,9 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         }
         return;
       }
+      case 'received':
+        this.undelivered = this.undelivered.filter((m) => !('id' in m) || m.id !== msg.id);
+        return;
       case 'navigate':
         this.route = msg.route;
         this.navigations++;
@@ -452,14 +459,15 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     // An action's outcome counts as received only by a webview that said it
     // is ready: VS Code's true means only that the webview was live.
     const outcome = (m.type === 'result' || m.type === 'refused' || m.type === 'failed') && m.id !== undefined;
-    if (outcome && this.panel && !this.ready) {
+    if (outcome && this.panel) {
+      // Held until the webview says it received it: postMessage's true says
+      // only that it was posted, not that a listener had it (#81).
       this.hold(m);
-      return;
+      if (!this.ready) {
+        return;
+      }
     }
-    const delivered = await this.panel?.webview.postMessage(m);
-    if (outcome && delivered === false) {
-      this.hold(m);
-    }
+    await this.panel?.webview.postMessage(m);
   }
 
   /** The actions that will still answer: running, or answered while the webview couldn't take it. */

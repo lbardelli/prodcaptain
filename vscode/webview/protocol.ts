@@ -13,6 +13,8 @@ export type { BulkAction, Connection, Envelope, HostCommand, PanelMessage, Route
 /** What the webview posts to the shim, which checks it against its router. */
 export type WebviewMessage =
   | { type: 'ready' }
+  /** Says an action's outcome arrived and what it needs of it is kept: the panel posts it again to a later load until then (#81). */
+  | { type: 'received'; id: number }
   | { type: 'navigate'; route: Route }
   /** Asks for the list of the picker a view model's parameter names. */
   | { type: 'pick'; kind: string }

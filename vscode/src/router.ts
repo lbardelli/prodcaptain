@@ -68,6 +68,11 @@ export const BULK_MAX = 200;
 export type WebviewMessage =
   /** The webview loaded, or became visible again, and wants a fresh snapshot. */
   | { type: 'ready' }
+  /**
+   * The webview has an action's outcome, and has kept what it needs of it:
+   * until then the panel holds it, to post again to the next load (#81).
+   */
+  | { type: 'received'; id: number }
   | { type: 'navigate'; route: Route }
   /** The launch form wants a picker's list, by the kind the view model names. */
   | { type: 'pick'; kind: string; request: Request }
@@ -232,6 +237,13 @@ export function parseMessage(raw: unknown): WebviewMessage {
   switch (raw.type) {
     case 'ready':
       return { type: 'ready' };
+    case 'received': {
+      const id = messageId(raw);
+      if (id === undefined) {
+        throw new Refusal('a received message names its outcome by a whole number from 0');
+      }
+      return { type: 'received', id };
+    }
     case 'navigate':
       return { type: 'navigate', route: parseRoute(raw.route) };
     case 'pick': {

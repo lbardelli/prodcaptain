@@ -143,10 +143,17 @@ export interface CIMemo {
    * the settings it left.
    */
   waiting: boolean;
+  /**
+   * Whether the wait was restored from an earlier load: only such a wait ends
+   * when a snapshot doesn't name its action as pending, for its answer may be
+   * gone with a window that reloaded. One this load sent ends only with its
+   * answer and the read after it, whatever an older snapshot says.
+   */
+  restored: boolean;
 }
 
 export function emptyCIMemo(): CIMemo {
-  return { sent: [], choices: {}, read: new Set(), waiting: false };
+  return { sent: [], choices: {}, read: new Set(), waiting: false, restored: false };
 }
 
 /** The memo App keeps, and how to say it changed. */
@@ -206,6 +213,7 @@ function useCIAnswers(send: Send): CIAnswersValue {
     memo.sent.push(id);
     memo.last = id;
     memo.waiting = true;
+    memo.restored = false;
     changed();
     return id;
   };

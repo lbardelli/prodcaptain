@@ -60,7 +60,7 @@ export function App({ api }: { api: VsCodeApi }) {
   const outcomesNow = useRef<ReadonlyMap<number, boolean>>(outcomes);
   const resultsNow = useRef<ReadonlyMap<number, unknown>>(results);
   // Settings' CI actions, kept here so they outlast Settings: a failed read, another screen or a reload unmounts it (issue 81).
-  const ciMemo = useRef<CIMemo>(saved ? { sent: saved.sent, choices: saved.choices, read: new Set(saved.read), last: saved.last, waiting: saved.waiting } : emptyCIMemo());
+  const ciMemo = useRef<CIMemo>(saved ? { sent: saved.sent, choices: saved.choices, read: new Set(saved.read), last: saved.last, waiting: saved.waiting, restored: saved.waiting } : emptyCIMemo());
   const [, setCIVersion] = useState(0);
   const [lists, setLists] = useState<ReadonlyMap<string, PickerList>>(new Map());
   const [start] = useState(firstId);
@@ -110,8 +110,8 @@ export function App({ api }: { api: VsCodeApi }) {
         case 'snapshot': {
           keep(m.route);
           const memo = ciMemo.current;
-          // A CI action the panel no longer runs or holds will never answer, as after a reload of the window: it waits no more.
-          if (memo.waiting && memo.last !== undefined && !outcomesNow.current.has(memo.last) && !(m.pending ?? []).includes(memo.last)) {
+          // A CI action restored from an earlier load that the panel no longer runs or holds will never answer, as after a reload of the window: it waits no more.
+          if (memo.restored && memo.waiting && memo.last !== undefined && !outcomesNow.current.has(memo.last) && !(m.pending ?? []).includes(memo.last)) {
             memo.waiting = false;
             ciChanged();
           }
@@ -177,6 +177,10 @@ export function App({ api }: { api: VsCodeApi }) {
             keep();
           }
           break;
+      }
+      // What the outcome needs is kept: the panel holds it no longer.
+      if ((m.type === 'result' || m.type === 'refused' || m.type === 'failed') && m.id !== undefined) {
+        api.postMessage({ type: 'received', id: m.id });
       }
     };
     // An outcome without an id answers no action the webview can tell.

@@ -1606,6 +1606,20 @@ describe('webview', function () {
         settings(hosted);
         allProjects(m);
         assert.equal(button(m, 'all')?.disabled, false, 'a lost answer leaves the controls free');
+
+        // A read posted before a click, arriving after it, doesn't name the new action: it still waits (#81).
+        click(button(m, 'all')!);
+        click(m.container.querySelector('.dialog .confirm-ci-variable')!);
+        const deleting = lastActionId(m);
+        settings(hosted);
+        allProjects(m);
+        assert.equal(button(m, 'all')?.disabled, true, 'an older read frees no action this load sent');
+        deliver({ type: 'result', envelope: { v: 1, result: { ...still, mode: 'hosted', ready: true, steps: [] } }, id: deleting });
+        assert.equal(
+          m.posted.some((p) => p.type === 'received' && p.id === deleting),
+          true,
+          'the webview says it received the outcome, once kept',
+        );
       });
 
       it('says under All projects which settings the project overrides, with its value, and goes to it', () => {
