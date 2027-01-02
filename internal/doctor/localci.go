@@ -330,7 +330,8 @@ func RepositorySteps(ctx context.Context, e Env, p *profile.Profile) []CIStep {
 		// Another pull-request event runs its jobs whatever the mode: Local CI skips none of them.
 		hosted.Message = fmt.Sprintf("no workflow on origin/%s runs on pull_request, the event whose jobs Local CI replaces in %s; "+
 			"%s run on pull requests on another event, whatever the mode", base, repo, strings.Join(others, ", "))
-		hosted.Fix = fmt.Sprintf("run the pull requests' checks in a workflow on pull_request, with the Local CI gate as %s shows; or %s", guide, hosted.Fix)
+		hosted.Fix = fmt.Sprintf("run the pull requests' checks in a workflow on pull_request, with the Local CI gate as %s shows, in a pull request into %s; or %s", guide, base, hosted.Fix)
+		hosted.PullRequest, hosted.Text = true, LocalCIGate
 		return []CIStep{hosted}
 	case len(workflows) == 0:
 		hosted.Message = fmt.Sprintf("no workflow on origin/%s runs on pull requests, so Local CI has no hosted job to replace in %s: "+

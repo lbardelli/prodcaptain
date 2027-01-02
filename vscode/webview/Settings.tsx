@@ -24,7 +24,7 @@
 //
 // This project's Review setup opens the project's setup view, inside
 // Settings (J1.7, issue 350): Setup.tsx.
-import { useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Host } from './App';
 import type { CIReport, CISetup, CIStep, Connection, ConfigProject, ConfigView, ValueSource } from './protocol';
@@ -38,56 +38,113 @@ export function Settings({ view, send, host, connection }: { view: ConfigView; s
   // The project value All projects' Go to it leads to, which takes the focus.
   const [focus, setFocus] = useState<string>();
   const shown: Scope = project ? scope : 'all';
+  const answers = useCIAnswers(view, send);
   return (
-    <div className="settings">
-      <header className="page-header">
-        <div>
-          <h1>Settings</h1>
-          <p className="subtitle">Accounts, where CI runs, the models each role uses, and budgets, for this project or for all projects. Each change is saved as you make it.</p>
-        </div>
-      </header>
-      <div className="page">
-        <ConnectionPart connection={connection} host={host} />
-        {project ? (
-          <ScopeTabs
-            project={project}
-            shown={shown}
-            pick={(s) => {
-              setFocus(undefined);
-              setScope(s);
-            }}
-          />
-        ) : (
-          <section className="section no-project" aria-labelledby="scope-all-title">
-            <h2 id="scope-all-title">All projects</h2>
-            <p className="quiet" role="status">
-              {view.no_project}
-            </p>
-          </section>
-        )}
-        <div
-          className={`scope scope-${shown}`}
-          role={project ? 'tabpanel' : 'region'}
-          id={`scope-panel-${shown}`}
-          aria-labelledby={project ? `scope-tab-${shown}` : 'scope-all-title'}
-          data-scope={shown}
-        >
-          {shown === 'project' && project ? (
-            <ProjectScope view={view} project={project} send={send} focus={focus} navigate={host.navigate} />
-          ) : (
-            <AllProjects
-              view={view}
-              send={send}
-              goTo={(key) => {
-                setFocus(key);
-                setScope('project');
+    <CIAnswers.Provider value={answers}>
+      <div className="settings">
+        <header className="page-header">
+          <div>
+            <h1>Settings</h1>
+            <p className="subtitle">Accounts, where CI runs, the models each role uses, and budgets, for this project or for all projects. Each change is saved as you make it.</p>
+          </div>
+        </header>
+        <div className="page">
+          <ConnectionPart connection={connection} host={host} />
+          {project ? (
+            <ScopeTabs
+              project={project}
+              shown={shown}
+              pick={(s) => {
+                setFocus(undefined);
+                setScope(s);
               }}
             />
+          ) : (
+            <section className="section no-project" aria-labelledby="scope-all-title">
+              <h2 id="scope-all-title">All projects</h2>
+              <p className="quiet" role="status">
+                {view.no_project}
+              </p>
+            </section>
           )}
+          <div
+            className={`scope scope-${shown}`}
+            role={project ? 'tabpanel' : 'region'}
+            id={`scope-panel-${shown}`}
+            aria-labelledby={project ? `scope-tab-${shown}` : 'scope-all-title'}
+            data-scope={shown}
+          >
+            {shown === 'project' && project ? (
+              <ProjectScope view={view} project={project} send={send} focus={focus} navigate={host.navigate} />
+            ) : (
+              <AllProjects
+                view={view}
+                send={send}
+                goTo={(key) => {
+                  setFocus(key);
+                  setScope('project');
+                }}
+              />
+            )}
+          </div>
         </div>
       </div>
-    </div>
+    </CIAnswers.Provider>
   );
+}
+
+/** What the setup cards' actions answered, kept above both scopes so that each card of a project shows it. */
+interface CIAnswersValue {
+  act: (project: string, step: string, argv: string[]) => void;
+  /** The project's setup as its newest answer gives it, else as read. */
+  setupOf: (read: CISetup) => CISetup;
+  /** Each project a card's change of the mode put on GitHub-hosted CI with something to say, such as a variable still set to local. */
+  hosted: CISetup[];
+}
+
+const CIAnswers = createContext<CIAnswersValue>({ act: () => undefined, setupOf: (read) => read, hosted: [] });
+
+/**
+ * The answers of the setup cards' actions: a step's setup, as ci variable
+ * gives it, or a change of the mode's report, as profile set gives it. An
+ * answer holds until a later read of its project's setup, a snapshot's
+ * local_ci that lists the project, comes in after it; a project the snapshot
+ * doesn't list keeps it.
+ */
+function useCIAnswers(view: ConfigView, send: Send): CIAnswersValue {
+  const results = useContext(ActionResults);
+  // The last action sent for each project's step.
+  const [sent, setSent] = useState<Record<string, { project: string; id: number }>>({});
+  // The snapshot each answer was last checked against: a new one drops the answers it reads again.
+  const [seen, setSeen] = useState(view);
+  if (seen !== view) {
+    const read = new Set((view.local_ci ?? []).map((s) => s.project));
+    setSeen(view);
+    setSent((s) => Object.fromEntries(Object.entries(s).filter(([, a]) => !(results.has(a.id) && read.has(a.project)))));
+  }
+  const answered = new Map<string, CISetup>();
+  const hosted = new Set<string>();
+  for (const { project, id } of Object.values(sent).sort((a, b) => b.id - a.id)) {
+    const r = results.get(id);
+    const report = (r as { ci?: CIReport } | undefined)?.ci;
+    const setups = isSetupOf(r, project) ? [r] : (report?.projects ?? []);
+    for (const s of setups) {
+      if (!answered.has(s.project)) {
+        answered.set(s.project, s);
+      }
+      if (report && s.mode === 'hosted' && s.steps.length > 0) {
+        hosted.add(s.project);
+      }
+    }
+  }
+  return {
+    act: (project, step, argv) => {
+      const id = send(argv);
+      setSent((s) => ({ ...s, [`${project}:${step}`]: { project, id } }));
+    },
+    setupOf: (read) => answered.get(read.project) ?? read,
+    hosted: [...hosted].map((p) => answered.get(p)!),
+  };
 }
 
 const SCOPES: Scope[] = ['project', 'all'];
@@ -338,6 +395,7 @@ function AllCIMode({ view, send, goTo }: { view: ConfigView; send: Send; goTo: (
       <CINote />
       {dialog}
       <ChangeReport report={report} send={send} all />
+      <AnsweredHosted report={report} send={send} />
       <CISetups setups={view.local_ci ?? []} send={send} />
     </section>
   );
@@ -379,6 +437,7 @@ function ProjectCIMode({ view, project, send, focus }: { view: ConfigView; proje
       <CINote />
       {dialog}
       <ChangeReport report={report} send={send} />
+      <AnsweredHosted only={project.id} report={report} send={send} />
       <CISetups setups={(view.local_ci ?? []).filter((s) => s.project === project.id)} send={send} />
     </section>
   );
@@ -412,6 +471,22 @@ function ChangeReport({ report, send, all }: { report?: CIReport; send: Send; al
   );
 }
 
+/** Each project a card's change of the mode put on GitHub-hosted CI with something to say, that the choice's own report doesn't show. */
+function AnsweredHosted({ only, report, send }: { only?: string; report?: CIReport; send: Send }) {
+  const { hosted } = useContext(CIAnswers);
+  const shown = hosted.filter((s) => (only === undefined || s.project === only) && !report?.projects.some((p) => p.project === s.project && p.steps.length > 0));
+  if (shown.length === 0) {
+    return null;
+  }
+  return (
+    <div className="ci-report" role="status">
+      {shown.map((s) => (
+        <CISetupCard key={s.project} setup={s} send={send} />
+      ))}
+    </div>
+  );
+}
+
 /** Each project whose next run uses Local CI, with its setup. */
 function CISetups({ setups, send }: { setups: CISetup[]; send: Send }) {
   if (setups.length === 0) {
@@ -433,28 +508,15 @@ const STEP_WORDS: Record<CIStep['status'], string> = { done: 'Done', missing: 'M
  * One project's CI setup: Local CI ready or not ready, never simply on, and
  * each step with its status and fix. A step ProdCaptain can do has a button,
  * which asks first, in Go's words, when it changes the repository on GitHub;
- * a step that needs a pull request shows the text to add. A step's action
- * that answers with the project's setup, as ci variable does, shows that
- * setup until a later read of it comes in.
+ * a step that needs a pull request shows the text to add. What a step's
+ * action answered shows in place of the setup read, until a later read of it
+ * comes in (useCIAnswers).
  */
 function CISetupCard({ setup: read, send }: { setup: CISetup; send?: Send }) {
-  const results = useContext(ActionResults);
+  const answers = useContext(CIAnswers);
   const [asking, setAsking] = useState<CIStep>();
-  // The last action sent for each step, so that another step's action never drops its answer.
-  const [sent, setSent] = useState<Record<string, number>>({});
-  const answered = Object.values(sent)
-    .sort((a, b) => b - a)
-    .map((id) => results.get(id))
-    .find((r): r is CISetup => isSetupOf(r, read.project));
-  const setup = answered ?? read;
-  // A read that comes in after an action's answer is the later one; one that comes in before it is not.
-  useEffect(() => setSent((s) => Object.fromEntries(Object.entries(s).filter(([, id]) => !results.has(id)))), [read]);
-  const act = (step: string, argv: string[]) => {
-    const id = send?.(argv);
-    if (id !== undefined) {
-      setSent((s) => ({ ...s, [step]: id }));
-    }
-  };
+  const setup = answers.setupOf(read);
+  const act = (step: string, argv: string[]) => answers.act(read.project, step, argv);
   const title =
     setup.mode === 'local'
       ? `${setup.project}: Local CI is ${setup.ready ? 'ready' : 'not ready'}`

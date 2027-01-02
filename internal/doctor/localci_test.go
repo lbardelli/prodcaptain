@@ -328,8 +328,9 @@ func TestSetupForNamesEachStep(t *testing.T) {
 		!strings.Contains(target.Steps[0].Message, ".github/workflows/ci.yml run on pull requests on another event, whatever the mode") ||
 		strings.Contains(target.Steps[0].Message, "already uses only the checks") ||
 		!strings.Contains(target.Steps[0].Fix, "run the pull requests' checks in a workflow on pull_request") ||
+		!target.Steps[0].PullRequest || target.Steps[0].Text != LocalCIGate ||
 		!slices.Equal(target.Steps[0].Action, []string{"profile", "set", "ci.mode", "--profile=target", "--", "hosted"}) {
-		t.Errorf("a repository whose only pull-request workflow is on pull_request_target: %+v; want the workflow step missing, naming the file, and not saying hosted CI uses only the Mac's checks", target)
+		t.Errorf("a repository whose only pull-request workflow is on pull_request_target: %+v; want the workflow step missing, naming the file, as a pull request with the gate's text, and not saying hosted CI uses only the Mac's checks", target)
 	}
 
 	back := SetupFor(ctx, env, project("back", gated, ""), profile.CIHosted)
