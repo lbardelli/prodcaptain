@@ -430,3 +430,51 @@ func TestAChildItsDriverRunsIsLeftAlone(t *testing.T) {
 		t.Errorf("the children that used the VM = %q, want %q: child-1 got it again once what it left was stopped", used, want)
 	}
 }
+
+// TestAnEarlierChildsLeftoversAreStoppedFirst (R1-2): an issue recorded
+// ready while its child still records the VM it started, as when that
+// child's cleanup failed after its outcome was recorded, doesn't leave the VM
+// to the next issue: while it can't be stopped, the next issue's step fails
+// with the resume, naming that child, and drives nothing; once limactl
+// works, the resume stops it and the next child gets the VM.
+func TestAnEarlierChildsLeftoversAreStoppedFirst(t *testing.T) {
+	w := newRuntimeWorld(t)
+	f := w.f
+	dir := w.childHoldsTheVM(t, 1, runs.Info{Status: runs.Completed})
+	led := f.ledger(t)
+	led.Repo, led.Milestone = "o/r", Milestone{Number: 6}
+	led.Items = append(led.Items, Item{Issue: 1, Title: "Issue 1", State: StateReady, Child: "child-1", Left: true})
+	f.setLedger(t, led)
+	var used []string
+	f.children.drive = w.useAndExit(t, &used, nil)
+
+	w.breakLimactl(t, true)
+	res, it := w.deliver(t, 2)
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "its run child-1, which delivers #1, started could not be stopped") ||
+		!strings.Contains(res.Outcome.Next, "`prodcaptain resume m-1`") {
+		t.Fatalf("#2 while #1's run still holds the VM = %+v; want failed, naming child-1 and the resume", res.Outcome)
+	}
+	if n := f.children.count(); n != 0 || it.State != StateDelivering {
+		t.Errorf("#2's child was driven %d times, #2 %s; want none, still in delivery", n, it.State)
+	}
+	if got := w.vmStub.State(t); got != lima.StatusRunning {
+		t.Errorf("the VM is %q; want child-1's still running, as it couldn't be stopped", got)
+	}
+	if _, found, err := lima.ReadRecord(dir); !found || err != nil {
+		t.Errorf("child-1's runtime.json: %t, %v; want it kept, so the resume stops the VM", found, err)
+	}
+
+	w.breakLimactl(t, false)
+	res, it, err := w.call(t, context.Background(), 2)
+	if err != nil || res.Outcome.Status != steps.StatusOK || it.State != StateReady {
+		t.Fatalf("#2 resumed = %+v, %s (%s), %v; want ok and ready: its run got the VM", res.Outcome, it.State, it.Reason, err)
+	}
+	if want := "child-2"; strings.Join(used, " ") != want {
+		t.Errorf("the children that used the VM = %q, want %q", used, want)
+	}
+	for _, name := range []string{lima.RecordFile, devices.RecordFile} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("child-1's %s: %v; want it gone, with what it recorded stopped", name, err)
+		}
+	}
+}

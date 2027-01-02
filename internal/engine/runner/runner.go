@@ -73,6 +73,10 @@ type Options struct {
 	// AgentStarted is called once each agent step's agent has started, with
 	// the step's path and the role, CLI and model it runs as and on.
 	AgentStarted func(path string, run model.AgentRun)
+	// KeepLock leaves the run lock held when the run ends: the caller
+	// releases it (runlock.Delete) once it has finished with the run, as a
+	// driver does after it has stopped what the run started.
+	KeepLock bool
 	// preparedHash is the hash of the workflows a resume was prepared from.
 	preparedHash string
 	// Context is the run's context. Canceling it stops the run: the running
@@ -429,6 +433,8 @@ type runState struct {
 	runner               exec.ProcessRunner
 	glob                 exec.GlobExpander
 	postFinalizationHook PostFinalizationHook
+	// keepLock leaves the run lock to the caller (Options.KeepLock).
+	keepLock bool
 }
 
 //nolint:gocognit,funlen // Setup validates, locks, and initializes one run in order.
@@ -1050,7 +1056,9 @@ func finalizeRun(rs *runState, result WorkflowResult) {
 		}
 	}
 
-	runlock.Delete(rs.sessionDir)
+	if !rs.keepLock {
+		runlock.Delete(rs.sessionDir)
+	}
 }
 
 // classifyRunFailure uses the terminating crash origin for infrastructure
@@ -1259,6 +1267,7 @@ func ExecuteFromHandle(h *RunHandle, opts *Options) WorkflowResult {
 		if opts.UIStepHandler != nil {
 			h.rs.ctx.UIStepHandler = opts.UIStepHandler
 		}
+		h.rs.keepLock = opts.KeepLock
 	}
 	result := executeSteps(h.rs, h.startIndex)
 	finalizeRun(h.rs, result)

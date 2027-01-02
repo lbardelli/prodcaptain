@@ -258,6 +258,9 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 			}
 			return finishErr
 		},
+		// The driver lets the run's lock go only once it has ended what the
+		// run started (below).
+		KeepLock: true,
 		CheckLocked: func() error {
 			if err := check(); err != nil {
 				return err
@@ -315,7 +318,12 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 		return summary, refuse(run, dir, seen, err, at)
 	}
 	// The engine holds the run lock now, and the groups an earlier driver
-	// left have ended.
+	// left have ended. The driver holds it until it has ended the check
+	// service and stopped what the run started in the project's VM and on
+	// its test devices, after the run's end is recorded: whoever takes the
+	// lock then, such as a milestone run cleaning up after its child
+	// (runs.Idle, #82), finds no driver still using them.
+	defer runlock.Delete(dir)
 	self := identity(os.Getpid())
 	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
 		l.Status, l.StatusReason, l.Park, l.Driver, l.Groups = model.StatusRunning, "", nil, &self, nil

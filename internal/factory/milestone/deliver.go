@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -62,7 +63,8 @@ func QuotaDelay(n int) time.Duration {
 //
 // Before each drive of the child, and before it acts on the child's status,
 // the run stops what it started itself, and what the child left, in the
-// project's VM and on its test devices (release, #82).
+// project's VM and on its test devices (release, #82); and first, what the
+// children of its other issues still record there (earlier).
 //
 // After each issue, the worktree is clean and at origin/<base>, detached
 // (leave). A resume of the milestone run resumes a child that may resume,
@@ -74,6 +76,9 @@ func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	m.keepAwake(ctx)
+	if res, stop, err := m.earlier(ctx, it); stop || err != nil {
+		return res, err
+	}
 	if it.State != StateDelivering {
 		// Its outcome is recorded, maybe by an earlier version that
 		// didn't clean up after the child first.
@@ -158,6 +163,40 @@ func (m *milestoneRun) childDir(it *Item) string {
 	return dir
 }
 
+// earlier stops what the child runs of the ledger's other issues still
+// record in the project's VM and on its test devices, each under its run
+// lock, as idle does for its own (R1-2). Their outcomes are recorded, but a
+// child's own cleanup may have failed after that, or an earlier version
+// recorded it without cleaning up, and the next child would be refused what
+// they left. A child whose folder records nothing is passed over, with no
+// lock taken.
+func (m *milestoneRun) earlier(ctx context.Context, it *Item) (steps.Result, bool, error) {
+	for i := range m.ledger.Items {
+		x := &m.ledger.Items[i]
+		if x.Issue == it.Issue {
+			continue
+		}
+		if dir := m.childDir(x); dir != "" && records(dir) {
+			if _, res, stop, err := m.idle(ctx, x, dir); stop || err != nil {
+				return res, true, err
+			}
+		}
+	}
+	return steps.Result{}, false, nil
+}
+
+// records says whether the run in dir records something it started in the
+// project's VM or on its test devices; a record it can't read counts, so
+// its cleanup reports why.
+func records(dir string) bool {
+	for _, name := range []string{lima.RecordFile, devices.RecordFile} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
 // idle reads the status of the child run in dir under its run lock and,
 // when no driver runs it, releases what it and the milestone run left
 // (release) before it lets the lock go, so no driver of the child starts
@@ -209,7 +248,7 @@ func (m *milestoneRun) release(ctx context.Context, it *Item, dir string) (res s
 	if err := errors.Join(errs...); err != nil {
 		return steps.Result{Outcome: steps.Failed(
 			fmt.Sprintf("the project's VM or test devices that this run or its run %s, which delivers #%d, started could not be stopped: %v", it.Child, it.Issue, err),
-			fmt.Sprintf("fix what the error names, or stop them as it says, then `%s`, which stops what is left before it goes on with #%d", m.resume(), it.Issue))}, true, nil
+			fmt.Sprintf("fix what the error names, or stop them as it says, then `%s`, which stops what is left before it goes on", m.resume()))}, true, nil
 	}
 	return steps.Result{}, false, nil
 }
