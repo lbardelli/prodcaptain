@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -318,6 +319,17 @@ func TestSetupForNamesEachStep(t *testing.T) {
 		t.Errorf("a workflow whose on: is a map naming pull_request, with the gate: %+v; want ready, naming the file", s)
 	}
 
+	// origin/main not fetched: the steps that don't read the workflows are still read and named, each with its fix.
+	gh.On(t, "variable list --repo o/unfetched", ghtest.Reply{Stdout: `[]`})
+	gh.On(t, "api --include repos/o/unfetched/rules/branches/main", ghtest.Reply{Stdout: `[{"type": "required_status_checks"}]`})
+	unfetched := project("unfetched", gated, "")
+	git(t, unfetched.Worktree, "update-ref", "-d", "refs/remotes/origin/main")
+	u := SetupFor(ctx, env, unfetched, profile.CILocal)
+	if got := steps(u); u.Ready || got[StepWorkflow].Status != StepMissing || !strings.Contains(got[StepWorkflow].Fix, "git fetch origin main") ||
+		got[StepVariable].Status != StepMissing || got[StepHostedCI].Status != StepWarning || got[StepRequiredCheck].Status != StepDone || len(got[StepGate].ID) != 0 {
+		t.Errorf("origin/main not fetched, with the variable and hosted_ci missing: %+v; want the fetch, the variable and hosted_ci each named, the ruleset read, and no gate step", u)
+	}
+
 	// A workflow's name can hold a space; it is read by its exact path.
 	spaced := files("spaced", map[string]string{".github/workflows/PR checks.yml": gated}, allowed)
 	if s := SetupFor(ctx, env, spaced, profile.CILocal); !s.Ready || !strings.Contains(steps(s)[StepGate].Message, ".github/workflows/PR checks.yml on origin/main") {
@@ -419,5 +431,43 @@ func TestLocalCIGateIsTheGuides(t *testing.T) {
 	block.WriteString("\n   ```\n")
 	if !strings.Contains(string(guide), block.String()) {
 		t.Errorf("docs/user-guide.md doesn't show the Local CI gate as doctor.LocalCIGate gives it, in a yaml block of its setup list:\n%s", block.String())
+	}
+}
+
+// The gate's script fails a job that didn't pass by itself, not by the
+// shell's errexit: a workflow can give its steps a shell without it, as
+// defaults.run.shell: bash {0} does.
+func TestLocalCIGateFailsWithoutErrexit(t *testing.T) {
+	t.Parallel()
+	_, script, ok := strings.Cut(LocalCIGate, "        run: |\n")
+	if !ok {
+		t.Fatal("LocalCIGate has no run: | block")
+	}
+	var run strings.Builder
+	for _, line := range strings.SplitAfter(script, "\n") {
+		run.WriteString(strings.TrimPrefix(line, "          "))
+	}
+	for _, c := range []struct {
+		onMac, onGitHub, local string
+		want                   int
+	}{
+		{"success", "success", "false", 0},
+		{"success", "failure", "false", 1},
+		{"success", "success failure", "false", 1},
+		{"skipped", "success", "false", 1},
+		{"cancelled", "success", "false", 1},
+	} {
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-c", run.String())
+		cmd.Env = []string{"ON_MAC=" + c.onMac, "ON_GITHUB=" + c.onGitHub, "LOCAL=" + c.local, "PATH=" + os.Getenv("PATH")}
+		err := cmd.Run()
+		got := 0
+		if exit, isExit := err.(*exec.ExitError); isExit {
+			got = exit.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if got != c.want {
+			t.Errorf("the gate without errexit, ON_MAC=%q ON_GITHUB=%q LOCAL=%s: exit %d; want %d", c.onMac, c.onGitHub, c.local, got, c.want)
+		}
 	}
 }

@@ -175,6 +175,11 @@ function actions(m: Mounted): Omit<Extract<WebviewMessage, { type: 'action' }>, 
 }
 
 /** The id of the last action the webview posted. */
+/** Answers the last action posted, as the shim does once it succeeds. */
+function answerLast(m: Mounted, result: unknown = {}): void {
+  deliver({ type: 'result', envelope: { v: 1, result }, id: lastActionId(m) });
+}
+
 function lastActionId(m: Mounted): number {
   const posted = m.posted.filter((p) => p.type === 'action');
   const last = posted[posted.length - 1];
@@ -1048,8 +1053,15 @@ describe('webview', function () {
         assert.equal(actions(m).length, 0, 'nothing sent');
         choose(select('project'), 'local');
         click(m.container.querySelector('.dialog .confirm-ci-local')!);
+        // CI changes go one at a time: each waits for the last to answer.
+        assert.equal(select('project').disabled, true, 'no other change while one waits');
+        assert.equal(m.container.querySelector('[data-scope="project"] .ci-busy') !== null, true, 'it says why');
+        answerLast(m);
+        assert.equal(select('project').disabled, false);
         choose(select('project'), 'hosted');
+        answerLast(m);
         choose(select('project'), '');
+        answerLast(m);
 
         // The project overrides the settings' mode: its own value shows, and All projects says so.
         const local = structuredClone(config);
@@ -1135,26 +1147,25 @@ describe('webview', function () {
         assert.equal(actions(m).length, 0);
         click(card('project', 'sample')!.querySelector('[data-step="variable"] button')!);
         click(m.container.querySelector('.dialog .confirm-ci-variable')!);
-        // Confirmed a second time before the first answers.
-        click(card('project', 'sample')!.querySelector('[data-step="variable"] button')!);
-        click(m.container.querySelector('.dialog .confirm-ci-variable')!);
-        // Allowing hosted_ci changes nothing on GitHub: no question.
+        // While it waits, no other CI change can be sent, from this card or any other control: each would read what this one changes.
+        const buttons = () => Array.from(m.container.querySelectorAll('.ci-step-action')).map((b) => (b as HTMLButtonElement).disabled);
+        assert.deepEqual(buttons(), [true, true], 'every step button waits');
+        click(card('project', 'sample')!.querySelector('[data-step="hosted_ci"] button')!);
+        assert.equal(actions(m).length, 1, 'a click on a waiting button sends nothing');
+        // The variable action's answer shows on the card; then hosted_ci can be allowed, with no question, as it changes nothing on GitHub.
+        const answer = structuredClone(view.local_ci[0]);
+        answer.steps[0] = { id: 'variable', status: 'done', message: 'the Actions variable PRODCAPTAIN_CI of o/sample is local' };
+        answerLast(m, answer);
+        const variableStatus = () => card('project', 'sample')?.querySelector('[data-step="variable"] .ci-step-status')?.textContent;
+        assert.equal(variableStatus(), 'Done');
+        assert.equal(card('project', 'sample')?.querySelector('[data-step="variable"] button') === null, true, 'no button once the variable is set');
         click(card('project', 'sample')!.querySelector('[data-step="hosted_ci"] button')!);
         assert.equal(m.container.querySelector('.dialog') === null, true);
         assert.deepEqual(actions(m).map(spawned), [
           ['ci', 'variable', 'local', '--profile=sample', '--confirm=o/sample', '--json'],
-          ['ci', 'variable', 'local', '--profile=sample', '--confirm=o/sample', '--json'],
           ['setup', '--allow=hosted_ci', '--profile=sample', '--json'],
         ]);
-        // The first variable action's answer shows on the card though the second hasn't answered and hosted_ci was sent after it, and stays once hosted_ci answers.
-        const [setting, , allowing] = m.posted.filter((p) => p.type === 'action').map((p) => (p as Extract<WebviewMessage, { type: 'action' }>).id);
-        const answer = structuredClone(view.local_ci[0]);
-        answer.steps[0] = { id: 'variable', status: 'done', message: 'the Actions variable PRODCAPTAIN_CI of o/sample is local' };
-        deliver({ type: 'result', envelope: { v: 1, result: answer }, id: setting });
-        const variableStatus = () => card('project', 'sample')?.querySelector('[data-step="variable"] .ci-step-status')?.textContent;
-        assert.equal(variableStatus(), 'Done');
-        assert.equal(card('project', 'sample')?.querySelector('[data-step="variable"] button') === null, true, 'no button once the variable is set');
-        deliver({ type: 'result', envelope: { v: 1, result: { allowed: 'hosted_ci' } }, id: allowing });
+        answerLast(m, { allowed: 'hosted_ci' });
         assert.equal(variableStatus(), 'Done');
 
         // All projects lists every project on Local CI, each card with what its actions answered.
@@ -1262,7 +1273,7 @@ describe('webview', function () {
         deliver({ type: 'result', envelope: { v: 1, result: { key: 'ci.mode', value: 'hosted', ci: report } }, id: sent.id });
         assert.equal(
           m.container.querySelector('[data-scope="all"] .ci-report p')?.textContent,
-          'GitHub-hosted CI now applies to sample, other: each project that sets no mode of its own.',
+          'When you chose GitHub-hosted CI, it applied to sample, other: each project that set no mode of its own.',
         );
         assert.equal(m.container.querySelector('[data-scope="all"] .ci-report .ci-setup[data-project="sample"]') === null, true, 'a project with nothing to do is only named');
         const other = m.container.querySelector('[data-scope="all"] .ci-report .ci-setup[data-project="other"]')!;
@@ -1280,6 +1291,8 @@ describe('webview', function () {
         const card = () => m.container.querySelector('[data-scope="all"] .ci-setup[data-project="other"]');
         const last = () => (m.posted.filter((p) => p.type === 'action').pop() as Extract<WebviewMessage, { type: 'action' }>).id;
         const deleting = last();
+        // While the deletion waits, the mode can't change: a report read before the deletion would outrank its answer.
+        assert.equal((m.container.querySelector('[data-scope="all"] [data-key="ci.mode"] select') as HTMLSelectElement).disabled, true, 'the mode waits for the deletion');
         deliver({ type: 'result', envelope: { v: 1, error: { kind: 'invalid_input', message: 'HTTP 403' } }, id: deleting });
         assert.equal(card()?.querySelector('[data-step="variable"] button')?.textContent, 'Delete the variable');
         click(card()!.querySelector('[data-step="variable"] button')!);
@@ -1402,7 +1415,7 @@ describe('webview', function () {
         const button = (scope: string) => m.container.querySelector(`[data-scope="${scope}"] .ci-setup[data-project="sample"] [data-step="variable"] button`)?.textContent;
         assert.equal(button('project'), 'Delete the variable', "This project shows the newer report, not the card's earlier answer");
         allProjects(m);
-        assert.equal(m.container.querySelector('[data-scope="all"] .ci-report p')?.textContent, 'GitHub-hosted CI now applies to sample: each project that sets no mode of its own.');
+        assert.equal(m.container.querySelector('[data-scope="all"] .ci-report p')?.textContent, 'When you chose GitHub-hosted CI, it applied to sample: each project that set no mode of its own.');
         assert.equal(button('all'), 'Delete the variable', 'All projects still shows the warning it answered while This project showed');
       });
 

@@ -203,7 +203,8 @@ func SetupFor(ctx context.Context, e Env, p *profile.Profile, mode string) CISet
 		}
 	} else {
 		s.Steps = RepositorySteps(ctx, e, p)
-		if !slices.ContainsFunc(s.Steps, func(st CIStep) bool { return st.ID == StepWorkflow }) && s.Repo != "" {
+		// A repository with no workflow on pull_request gets GitHub-hosted CI as its fix, and no hosted_ci step; one whose workflows can't be read still gets it.
+		if !slices.ContainsFunc(s.Steps, func(st CIStep) bool { return st.ID == StepWorkflow && len(st.Action) > 0 }) && s.Repo != "" {
 			s.Steps = append(s.Steps, hostedCIStep(p))
 		}
 	}
@@ -314,7 +315,7 @@ func RepositorySteps(ctx context.Context, e Env, p *profile.Profile) []CIStep {
 	}
 	guide := "the user guide's Local CI setup"
 
-	workflows, others, err := pullRequestWorkflows(p.Worktree, base)
+	workflows, others, unread := pullRequestWorkflows(p.Worktree, base)
 	hosted := CIStep{
 		ID:     StepWorkflow,
 		Status: StepMissing,
@@ -322,10 +323,12 @@ func RepositorySteps(ctx context.Context, e Env, p *profile.Profile) []CIStep {
 		Action: []string{"profile", "set", profile.CIModeKey, "--profile=" + p.ID, "--", profile.CIHosted},
 		Label:  "Use GitHub-hosted CI",
 	}
+	var steps []CIStep
 	switch {
-	case err != nil:
-		return []CIStep{{ID: StepWorkflow, Status: StepMissing, Message: fmt.Sprintf("cannot read the workflows of origin/%s: %v", base, err),
-			Fix: "fetch it with git fetch origin " + base + " in " + p.Worktree}}
+	case unread != nil:
+		// The steps that don't read the workflows are read all the same: the variable and the ruleset.
+		steps = append(steps, CIStep{ID: StepWorkflow, Status: StepMissing, Message: fmt.Sprintf("cannot read the workflows of origin/%s: %v", base, unread),
+			Fix: "fetch it with git fetch origin " + base + " in " + p.Worktree})
 	case len(workflows) == 0 && len(others) > 0:
 		// Another pull-request event runs its jobs whatever the mode: Local CI skips none of them.
 		hosted.Message = fmt.Sprintf("no workflow on origin/%s runs on pull_request, the event whose jobs Local CI replaces in %s; "+
@@ -339,7 +342,6 @@ func RepositorySteps(ctx context.Context, e Env, p *profile.Profile) []CIStep {
 		return []CIStep{hosted}
 	}
 
-	var steps []CIStep
 	vars, err := readVariables(ctx, e, p, repo)
 	switch {
 	case err != nil:
@@ -361,6 +363,7 @@ func RepositorySteps(ctx context.Context, e Env, p *profile.Profile) []CIStep {
 	}
 
 	// The gate counts only in a workflow that runs on pull requests: the text anywhere else gates nothing.
+	// Workflows that can't be read say nothing of it: the workflow step names that, and no gate step is given.
 	var gated []string
 	for file, text := range workflows {
 		if strings.Contains(text, profile.LocalCIContext) {
@@ -369,6 +372,7 @@ func RepositorySteps(ctx context.Context, e Env, p *profile.Profile) []CIStep {
 	}
 	slices.Sort(gated)
 	switch {
+	case unread != nil:
 	case len(gated) == 0:
 		steps = append(steps, CIStep{
 			ID:     StepGate,
@@ -435,12 +439,12 @@ const LocalCIGate = `# In each job whose checks are the profile's required check
           for result in $ON_MAC; do
             case "$result" in
               success) ;;
-              skipped) test "$LOCAL" = true ;;
+              skipped) test "$LOCAL" = true || exit 1 ;;
               *) exit 1 ;;
             esac
           done
           for result in $ON_GITHUB; do
-            test "$result" = success
+            test "$result" = success || exit 1
           done
           if [ "$LOCAL" != true ]; then
             exit

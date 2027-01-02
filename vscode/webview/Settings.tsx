@@ -24,11 +24,11 @@
 //
 // This project's Review setup opens the project's setup view, inside
 // Settings (J1.7, issue 350): Setup.tsx.
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Host } from './App';
 import type { CIReport, CISetup, CIStep, Connection, ConfigProject, ConfigView, ValueSource } from './protocol';
-import { ActionResults, ConfirmDialog, Send, Setting } from './parts';
+import { ActionOutcomes, ActionResults, ConfirmDialog, Send, Setting } from './parts';
 
 type Scope = 'project' | 'all';
 
@@ -99,8 +99,8 @@ export function Settings({ view, send, host, connection }: { view: ConfigView; s
  * cards' steps, and the choices of the mode.
  */
 interface CIAnswersValue {
-  /** Sends an action whose answer is a setup, as ci variable gives it, or a change of the mode's report, as profile set gives it. */
-  act: (argv: string[]) => number;
+  /** Sends an action whose answer is a setup, as ci variable gives it, or a change of the mode's report, as profile set gives it; nothing while busy. */
+  act: (argv: string[]) => number | undefined;
   /** Sends a choice of the mode from the scope named key, whose report that scope shows. */
   choose: (key: string, argv: string[]) => void;
   /** The last choice of the mode sent from each scope, by its key. */
@@ -109,9 +109,11 @@ interface CIAnswersValue {
   setupOf: (read: CISetup) => CISetup;
   /** Each project an answer put on GitHub-hosted CI with something to say, such as a variable still set to local, with its newest answer while that says hosted. */
   hosted: CISetup[];
+  /** Whether a CI action is waiting for its answer: no other is sent until it comes, so no answer rests on a read the other's change made stale. */
+  busy: boolean;
 }
 
-const CIAnswers = createContext<CIAnswersValue>({ act: () => 0, choose: () => undefined, choices: {}, setupOf: (read) => read, hosted: [] });
+const CIAnswers = createContext<CIAnswersValue>({ act: () => undefined, choose: () => undefined, choices: {}, setupOf: (read) => read, hosted: [], busy: false });
 
 /** The setups an action answered: its own, or each project of the report a change of the mode gave. */
 function setupsOf(answer: unknown): CISetup[] {
@@ -127,10 +129,15 @@ function setupsOf(answer: unknown): CISetup[] {
  * answer holds until a later read of its project's setup, a snapshot's
  * local_ci that lists the project, comes in after it: the panel posts after an
  * action's outcome only a read that started once the action had finished. A
- * project the snapshot doesn't list keeps it.
+ * project the snapshot doesn't list keeps it. The CI actions go one at a
+ * time: each reads GitHub and the settings that another could change.
  */
 function useCIAnswers(view: ConfigView, send: Send): CIAnswersValue {
   const results = useContext(ActionResults);
+  const outcomes = useContext(ActionOutcomes);
+  // The last CI action sent, set as it is sent: a second one in the same moment sees it.
+  const last = useRef<number | undefined>(undefined);
+  const busy = last.current !== undefined && !outcomes.has(last.current);
   // Every action sent: one still waiting for its answer never hides an earlier one's.
   const [sent, setSent] = useState<number[]>([]);
   const [choices, setChoices] = useState<Record<string, number>>({});
@@ -164,7 +171,11 @@ function useCIAnswers(view: ConfigView, send: Send): CIAnswersValue {
     }
   }
   const act = (argv: string[]) => {
+    if (last.current !== undefined && !outcomes.has(last.current)) {
+      return undefined;
+    }
     const id = send(argv);
+    last.current = id;
     setSent((s) => [...s, id]);
     return id;
   };
@@ -172,11 +183,14 @@ function useCIAnswers(view: ConfigView, send: Send): CIAnswersValue {
     act,
     choose: (key, argv) => {
       const id = act(argv);
-      setChoices((c) => ({ ...c, [key]: id }));
+      if (id !== undefined) {
+        setChoices((c) => ({ ...c, [key]: id }));
+      }
     },
     choices,
     setupOf: (r) => answered.get(r.project) ?? r,
     hosted: [...flagged].map((p) => answered.get(p)!).filter((s) => s.mode === 'hosted'),
+    busy,
   };
 }
 
@@ -403,20 +417,20 @@ function useCIChoice(key: string, notice: string | undefined, command: string[])
       }}
     />
   ) : null;
-  return { choose, dialog, report, kept };
+  return { choose, dialog, report, kept, busy: answers.busy };
 }
 
 /** Where CI runs for all projects: the settings' mode, and the open project's own when it overrides it. */
 function AllCIMode({ view, send, goTo }: { view: ConfigView; send: Send; goTo: (key: string) => void }) {
   const mode = view.ci?.mode ?? 'hosted';
-  const { choose, dialog, report, kept } = useCIChoice('all', view.local_ci_notice, ['config', 'set', CI_MODE_KEY]);
+  const { choose, dialog, report, kept, busy } = useCIChoice('all', view.local_ci_notice, ['config', 'set', CI_MODE_KEY]);
   return (
     <section className="section ci-mode">
       <h2>Where CI runs</h2>
       <form className="setting" data-key={CI_MODE_KEY} onSubmit={(e) => e.preventDefault()}>
         <label>
           <span className="setting-label">mode</span>
-          <select key={`${mode}:${kept}`} defaultValue={mode} aria-label="Where CI runs, all projects" onChange={(e) => choose(e.target.value, e.target.value === 'local')}>
+          <select key={`${mode}:${kept}`} defaultValue={mode} aria-label="Where CI runs, all projects" disabled={busy} onChange={(e) => choose(e.target.value, e.target.value === 'local')}>
             {Object.entries(CI_MODES).map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
@@ -427,6 +441,7 @@ function AllCIMode({ view, send, goTo }: { view: ConfigView; send: Send; goTo: (
         <Overridden project={view.project} settingKey={CI_MODE_KEY} goTo={goTo} />
       </form>
       <CINote />
+      <CIBusy busy={busy} />
       {dialog}
       <ChangeReport report={report} />
       <AnsweredHosted view={view} send={send} />
@@ -442,7 +457,7 @@ function ProjectCIMode({ view, project, send, focus }: { view: ConfigView; proje
   const next = text(v?.value) || 'hosted';
   // Same as all projects asks too when all projects use Local CI.
   const inherits = view.ci?.mode === 'local' ? 'local' : 'hosted';
-  const { choose, dialog, kept } = useCIChoice(`project:${project.id}`, view.local_ci_notice, ['profile', 'set', CI_MODE_KEY, `--profile=${project.id}`]);
+  const { choose, dialog, kept, busy } = useCIChoice(`project:${project.id}`, view.local_ci_notice, ['profile', 'set', CI_MODE_KEY, `--profile=${project.id}`]);
   return (
     <section className="section ci-mode">
       <h2>Where CI runs</h2>
@@ -453,6 +468,7 @@ function ProjectCIMode({ view, project, send, focus }: { view: ConfigView; proje
             key={`${own}:${kept}`}
             defaultValue={own}
             aria-label="Where CI runs, this project"
+            disabled={busy}
             autoFocus={focus}
             onChange={(e) => choose(e.target.value, next !== 'local' && (e.target.value === 'local' || (e.target.value === '' && inherits === 'local')))}
           >
@@ -469,6 +485,7 @@ function ProjectCIMode({ view, project, send, focus }: { view: ConfigView; proje
         </span>
       </form>
       <CINote />
+      <CIBusy busy={busy} />
       {dialog}
       <AnsweredHosted view={view} only={project.id} send={send} />
       <CISetups setups={(view.local_ci ?? []).filter((s) => s.project === project.id)} send={send} own />
@@ -476,18 +493,32 @@ function ProjectCIMode({ view, project, send, focus }: { view: ConfigView; proje
   );
 }
 
-/** What a choice of the mode for all projects answered: each project it applies to, named. */
+/** While a CI change waits for its answer, the others wait for it. */
+function CIBusy({ busy }: { busy: boolean }) {
+  return busy ? (
+    <p className="quiet ci-busy" role="status">
+      Waiting for the last change to answer: CI changes go one at a time.
+    </p>
+  ) : null;
+}
+
+/**
+ * What the last choice of the mode for all projects answered: each project it
+ * applied to then, named. A project may have set its own mode since: This
+ * project and each project's setup say what its next run uses.
+ */
 function ChangeReport({ report }: { report?: CIReport }) {
   if (!report) {
     return null;
   }
   const names = report.projects.map((p) => p.project);
+  const mode = CI_MODES[report.mode] ?? report.mode;
   return (
     <div className="ci-report" role="status">
       <p className="quiet">
         {names.length === 0
-          ? 'No project takes this from your settings: each sets its own.'
-          : `${CI_MODES[report.mode]} now applies to ${names.join(', ')}: each project that sets no mode of its own.`}
+          ? `When you chose ${mode}, no project took it from your settings: each set its own.`
+          : `When you chose ${mode}, it applied to ${names.join(', ')}: each project that set no mode of its own.`}
       </p>
     </div>
   );
@@ -550,6 +581,7 @@ function CISetupCard({ setup: read, send, own }: { setup: CISetup; send?: Send; 
   const act = (argv: string[]) => {
     answers.act(argv);
   };
+
   const offered = (st: CIStep) => st.status !== 'done' && st.action !== undefined && st.action.length > 0 && send !== undefined && (own === true || st.action[0] !== 'profile');
   const title =
     setup.mode === 'local'
@@ -578,7 +610,7 @@ function CISetupCard({ setup: read, send, own }: { setup: CISetup; send?: Send; 
               </>
             ) : null}
             {offered(st) ? (
-              <button className="ci-step-action" data-action={st.id} onClick={() => (st.confirm ? setAsking(st) : act(st.action!))}>
+              <button className="ci-step-action" data-action={st.id} disabled={answers.busy} onClick={() => (st.confirm ? setAsking(st) : act(st.action!))}>
                 {st.label ?? 'Do it'}
               </button>
             ) : null}

@@ -871,7 +871,7 @@ The keys are the `roles.<role>.<field>`, `budgets.<name>` and `ci.mode` keys abo
 **In VS Code**, Settings has two scopes, and the tabs at the top say which one you change:
 
 - **This project: *id*** is the profile of the open folder. **Where CI runs** offers *Same as all projects*, *GitHub-hosted CI* and *Local CI*, and says which mode the next run uses and where it comes from. On Local CI, the project's setup shows under it, ready or not ready, each step with its fix (see [Local CI setup](#local-ci-setup)). Each role field and budget shows the project's own value, which you can change and save, and under it the value the next run will use and where it comes from: this project, your settings or the default. **Remove** takes the project's value away, so your setting or the default applies again. When the project lists its own models, it says so; when its values would refuse a run, it says why.
-- **All projects** is your settings, as `config set` changes them, with your accounts, model lists and **Where CI runs**, *GitHub-hosted CI* or *Local CI*, under which each project on Local CI shows its setup, and a change names every project it applies to. A step whose fix is changing a project's own mode, such as **Use GitHub-hosted CI**, has its button only under This project, for the open project; here its fix names the command. A setting the open project overrides says so, with the project's value, and **Go to it** opens that value under This project.
+- **All projects** is your settings, as `config set` changes them, with your accounts, model lists and **Where CI runs**, *GitHub-hosted CI* or *Local CI*, under which each project on Local CI shows its setup, and a change names every project it applies to. A step whose fix is changing a project's own mode, such as **Use GitHub-hosted CI**, has its button only under This project, for the open project; here its fix names the command. In either scope, CI changes go one at a time: while one waits for its answer, Settings says so, and the others wait with it. A setting the open project overrides says so, with the project's value, and **Go to it** opens that value under This project.
 
 The arrow keys, Home and End move between the two tabs, and each field's name tells a screen reader its scope. With no folder open, or a folder no profile names, Settings shows only All projects and says why.
 
@@ -1688,12 +1688,12 @@ prodcaptain watch --json                            # a line each time a run or 
              for result in $ON_MAC; do
                case "$result" in
                  success) ;;
-                 skipped) test "$LOCAL" = true ;;
+                 skipped) test "$LOCAL" = true || exit 1 ;;
                  *) exit 1 ;;
                esac
              done
              for result in $ON_GITHUB; do
-               test "$result" = success
+               test "$result" = success || exit 1
              done
              if [ "$LOCAL" != true ]; then
                exit
