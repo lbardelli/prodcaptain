@@ -323,10 +323,16 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 	// its test devices, after the run's end is recorded: whoever takes the
 	// lock then, such as a milestone run cleaning up after its child
 	// (runs.Idle, #82), finds no driver still using them.
-	defer runlock.Delete(dir)
+	defer func() {
+		// It has: the run no longer records it as ending (finish).
+		if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Ending = nil }); err != nil {
+			fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
+		}
+		runlock.Delete(dir)
+	}()
 	self := identity(os.Getpid())
 	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
-		l.Status, l.StatusReason, l.Park, l.Driver, l.Groups = model.StatusRunning, "", nil, &self, nil
+		l.Status, l.StatusReason, l.Park, l.Driver, l.Ending, l.Groups = model.StatusRunning, "", nil, &self, nil, nil
 	}); err != nil {
 		fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
 	}
@@ -475,7 +481,9 @@ var writeClosedMarker = runlock.WriteClosedMarker
 
 // finish records how the run ended, and closes a completed run with the
 // closed marker. A run that failed on its account's usage limit is parked as
-// quota (quotaPark). The engine calls it while it still holds the run lock.
+// quota (quotaPark). The engine calls it while it still holds the run lock,
+// which the driver keeps until it has stopped what the run started: the run
+// records the driver as ending meanwhile, so Stop waits for it.
 func finish(dir, runID string, s runner.PostFinalizationSummary) error {
 	park := s.Park
 	if park == nil && s.Failure.Kind == model.FailureQuota {
@@ -488,7 +496,7 @@ func finish(dir, runID string, s runner.PostFinalizationSummary) error {
 		park = quotaPark(&s, runID, currentStep(&state))
 	}
 	err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
-		l.Driver, l.Park, l.StatusReason = nil, park, ""
+		l.Ending, l.Driver, l.Park, l.StatusReason = l.Driver, nil, park, ""
 		switch {
 		case park != nil:
 			l.Status = model.StatusParked

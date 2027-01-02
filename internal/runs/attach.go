@@ -205,7 +205,7 @@ func finishAttach(dir, runID string, park model.Park, s runner.PostFinalizationS
 			reason = "the run went past step " + park.Step + " without running it; run prodcaptain resume " + runID + " to continue it"
 		}
 		return stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
-			l.Driver, l.Park = nil, nil
+			l.Ending, l.Driver, l.Park = l.Driver, nil, nil // as finish records it
 			l.Status, l.StatusReason = model.StatusStopped, reason
 		})
 	}

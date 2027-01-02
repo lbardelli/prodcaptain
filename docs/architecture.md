@@ -83,7 +83,7 @@ Rules:
    - `answer`, for a form question, an interactive step's question, or its proposal to finish;
    - `resume --attach`, for an interactive step in a terminal;
    - `resume`, for anything else.
-5. **Stopping.** `prodcaptain stop` sends SIGTERM to the driver. The driver cancels its context, and the agent's process group gets SIGTERM, then SIGKILL after 3 s. The run records `stopped`.
+5. **Stopping.** `prodcaptain stop` sends SIGTERM to the driver. The driver cancels its context, and the agent's process group gets SIGTERM, then SIGKILL after 3 s. The run records `stopped`. Once a run's end is recorded, its driver still holds the run lock while it stops what the run started, and `state.json` records it as ending (#82). `stop` then sends no signal, and waits up to 5 minutes, beside its own wait, for the driver to let the run go; it then reports how the run ended, or that the driver is still stopping what the run started.
 6. **A crashed driver.** `state.json` still says `running`, but no lock is held, so the run shows as `interrupted`.
    - The driver records each agent child's process group and start time in `state.json`.
    - `stop` and `resume` kill an orphaned group only when that start time matches, so a reused PID is never killed.

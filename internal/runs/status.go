@@ -66,6 +66,9 @@ type Info struct {
 	Actions []string `json:"actions"`
 
 	driver *model.ProcessIdentity
+	// ending is the driver that holds the run's lock after it recorded how
+	// the run ended, while it stops what the run started.
+	ending *model.ProcessIdentity
 	stamp  string // the observation's
 	events int64  // the length of the event log's complete lines at the observation
 	// eventsErr is why the observation has no such length.
@@ -184,6 +187,8 @@ func describe(run Run, dir string, s observation) Info {
 		info.Status, info.PID, info.Reason = Running, s.pid, ""
 		if l.Driver != nil {
 			info.PID = l.Driver.PID
+		} else if l.Ending != nil && l.Ending.PID == s.pid {
+			info.ending = l.Ending
 		}
 		if s.eventsErr == nil {
 			if step := runningStep(dir, s.events); step != "" {
